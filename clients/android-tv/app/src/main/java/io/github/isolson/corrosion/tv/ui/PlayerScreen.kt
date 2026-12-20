@@ -86,6 +86,8 @@ import io.github.isolson.corrosion.tv.domain.PlaybackPlan
 import io.github.isolson.corrosion.tv.domain.PlayerInfo
 import io.github.isolson.corrosion.tv.domain.PlaybackReporter
 import io.github.isolson.corrosion.tv.domain.PlaybackReporter.Companion.TICKS_PER_MS
+import io.github.isolson.corrosion.tv.domain.StreamVariant
+import io.github.isolson.corrosion.tv.domain.hasUnsupportedRequiredTrack
 import io.github.isolson.corrosion.tv.domain.isIncompatibleError
 import io.github.isolson.corrosion.tv.domain.nextToPlay
 import kotlinx.coroutines.CancellationException
@@ -150,6 +152,30 @@ private fun ErrorCard(message: String, onRetry: (() -> Unit)?, onClose: () -> Un
     }
 }
 
+private fun mediaItemFor(url: String, subtitles: List<io.github.isolson.corrosion.tv.domain.Subtitle>, item: Item): MediaItem {
+    val subs = subtitles.map {
+        val path = Uri.parse(it.url).path.orEmpty().lowercase()
+        val mime = when {
+            path.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
+            path.endsWith(".ass") || path.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+            else -> MimeTypes.TEXT_VTT
+        }
+        MediaItem.SubtitleConfiguration.Builder(Uri.parse(it.url))
+            .setMimeType(mime)
+            .setLanguage(it.language)
+            .setLabel(it.label)
+            .build()
+    }
+    val info = PlayerInfo.of(item)
+    val metadata = MediaMetadata.Builder()
+        .setTitle(info.title)
+        .setSubtitle(info.subtitle)
+        .setDescription(info.description)
+        .setGenre(info.genre)
+        .build()
+    return MediaItem.Builder().setUri(url).setSubtitleConfigurations(subs).setMediaMetadata(metadata).build()
+}
+
 @OptIn(UnstableApi::class)
 @Composable
 private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (errorCode: Int) -> Unit) {
@@ -160,35 +186,17 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
         PlaybackReporter(plan.itemId, plan.playSessionId, plan.mediaSourceId, { p, r -> graph.api.report(p, r) }, SystemClock::elapsedRealtime)
     }
     val player = remember(plan) {
-        val subs = plan.subtitles.map {
-            val path = Uri.parse(it.url).path.orEmpty().lowercase()
-            val mime = when {
-                path.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
-                path.endsWith(".ass") || path.endsWith(".ssa") -> MimeTypes.TEXT_SSA
-                else -> MimeTypes.TEXT_VTT
-            }
-            MediaItem.SubtitleConfiguration.Builder(Uri.parse(it.url))
-                .setMimeType(mime)
-                .setLanguage(it.language)
-                .setLabel(it.label)
-                .build()
-        }
-        val info = PlayerInfo.of(item)
-        val metadata = MediaMetadata.Builder()
-            .setTitle(info.title)
-            .setSubtitle(info.subtitle)
-            .setDescription(info.description)
-            .setGenre(info.genre)
-            .build()
         buildPlayer(context, graph.client.anonymousHeaders()).apply {
             setMediaItem(
-                MediaItem.Builder().setUri(plan.url).setSubtitleConfigurations(subs).setMediaMetadata(metadata).build(),
+                mediaItemFor(plan.url, plan.subtitles, item),
                 plan.startTicks / TICKS_PER_MS,
             )
             playWhenReady = true
             prepare()
         }
     }
+    var activeVariantId by remember(player) { mutableStateOf(plan.variants.firstOrNull()?.id ?: plan.mediaSourceId) }
+    var failedVariantIds by remember(player) { mutableStateOf(emptySet<String>()) }
     var isPlaying by remember(player) { mutableStateOf(player.playWhenReady) }
     var isMuted by remember(player) { mutableStateOf(player.volume == 0f) }
     var positionMs by remember(player) { mutableLongStateOf(plan.startTicks / TICKS_PER_MS) }
@@ -204,9 +212,28 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     // Reports run on the app scope so `/Stopped` still sends after this screen is gone.
     fun report(block: suspend PlaybackReporter.() -> Unit) = graph.appScope.launch { reporter.block() }
 
+    fun trySwitchFallback(): Boolean {
+        val failed = activeVariantId?.let { failedVariantIds + it } ?: failedVariantIds
+        failedVariantIds = failed
+        val next = plan.nextFallback(activeVariantId, failed) ?: return false
+        val resumeMs = player.currentPosition.coerceAtLeast(0L)
+        val shouldPlay = player.playWhenReady
+        activeVariantId = next.id
+        reporter.mediaSourceId = next.id
+        hasSubtitles = next.subtitles.isNotEmpty()
+        player.setMediaItem(mediaItemFor(next.url, next.subtitles, item), resumeMs)
+        player.playWhenReady = shouldPlay
+        player.prepare()
+        return true
+    }
+
     fun syncTracks(tracks: Tracks) {
+        val active: StreamVariant? = plan.variants.firstOrNull { it.id == activeVariantId } ?: plan.variants.firstOrNull()
+        if (hasUnsupportedRequiredTrack(tracks, active?.hasVideo ?: true, active?.hasAudio ?: false)) {
+            if (trySwitchFallback()) return
+        }
         val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
-        hasSubtitles = plan.subtitles.isNotEmpty() || textGroups.isNotEmpty()
+        hasSubtitles = (active?.subtitles ?: plan.subtitles).isNotEmpty() || textGroups.isNotEmpty()
         subtitlesOn = textGroups.any { it.isSelected } &&
             !player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
     }
@@ -250,6 +277,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                if (isIncompatibleError(error.errorCode) && trySwitchFallback()) return
                 val t = ticks()
                 report { stop(t) }
                 onError(error.errorCode)

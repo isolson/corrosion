@@ -137,6 +137,8 @@ public struct PlaybackInfoRequest: Encodable, Sendable {
 
 public struct MediaSource: Decodable, Hashable, Sendable {
     public var id: String?
+    public var name: String?
+    public var bitrate: Int64?
     public var container: String?
     public var directStreamUrl: String?
     public var transcodingUrl: String?
@@ -149,7 +151,7 @@ public struct MediaSource: Decodable, Hashable, Sendable {
     public var mediaStreams: [MediaStream]
 
     enum CodingKeys: String, CodingKey {
-        case id = "Id", container = "Container", directStreamUrl = "DirectStreamUrl"
+        case id = "Id", name = "Name", bitrate = "Bitrate", container = "Container", directStreamUrl = "DirectStreamUrl"
         case transcodingUrl = "TranscodingUrl", transcodingSubProtocol = "TranscodingSubProtocol"
         case supportsDirectPlay = "SupportsDirectPlay", supportsDirectStream = "SupportsDirectStream"
         case supportsTranscoding = "SupportsTranscoding"
@@ -159,6 +161,8 @@ public struct MediaSource: Decodable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         id = try c.decodeIfPresent(String.self, forKey: .id)
+        name = try c.decodeIfPresent(String.self, forKey: .name)
+        bitrate = try c.decodeIfPresent(Int64.self, forKey: .bitrate)
         container = try c.decodeIfPresent(String.self, forKey: .container)
         directStreamUrl = try c.decodeIfPresent(String.self, forKey: .directStreamUrl)
         transcodingUrl = try c.decodeIfPresent(String.self, forKey: .transcodingUrl)
@@ -189,6 +193,28 @@ public struct PlaybackInfoResponse: Decodable, Sendable {
     }
 }
 
+/// One playable version returned by `PlaybackInfo`, ordered highest bitrate first.
+public struct StreamVariant: Hashable, Identifiable, Sendable {
+    public var id: String
+    public var label: String
+    public var bitrate: Int64?
+    public var url: URL
+    public var subtitles: [SubtitleTrack]
+    public var hasVideo: Bool
+    public var hasAudio: Bool
+
+    public init(id: String, label: String, bitrate: Int64? = nil, url: URL, subtitles: [SubtitleTrack] = [],
+                hasVideo: Bool = true, hasAudio: Bool = true) {
+        self.id = id
+        self.label = label
+        self.bitrate = bitrate
+        self.url = url
+        self.subtitles = subtitles
+        self.hasVideo = hasVideo
+        self.hasAudio = hasAudio
+    }
+}
+
 /// Everything the player needs for one VOD title.
 public struct Presentation: Hashable, Sendable {
     public var item: Item
@@ -197,14 +223,17 @@ public struct Presentation: Hashable, Sendable {
     public var playSessionId: String?
     public var mediaSourceId: String?
     public var subtitles: [SubtitleTrack]
+    public var variants: [StreamVariant]
 
-    public init(item: Item, url: URL, startTicks: Ticks, playSessionId: String?, mediaSourceId: String?, subtitles: [SubtitleTrack]) {
+    public init(item: Item, url: URL, startTicks: Ticks, playSessionId: String?, mediaSourceId: String?,
+                subtitles: [SubtitleTrack], variants: [StreamVariant] = []) {
         self.item = item
         self.url = url
         self.startTicks = startTicks
         self.playSessionId = playSessionId
         self.mediaSourceId = mediaSourceId
         self.subtitles = subtitles
+        self.variants = variants
     }
 }
 
@@ -214,6 +243,14 @@ public extension Presentation {
         let code = language.lowercased()
         let streams = item.mediaStreams.filter { ($0.language ?? "").lowercased() == code }
         return subtitles.first { track in streams.contains { $0.index == track.id } }
+    }
+
+    /// Next lower-bitrate variant after `currentId` that has not already failed decode.
+    func nextFallback(after currentId: String?, excluding failed: Set<String>) -> StreamVariant? {
+        guard variants.count > 1 else { return nil }
+        let start = currentId.flatMap { id in variants.firstIndex { $0.id == id } }.map { $0 + 1 } ?? 1
+        guard start < variants.count else { return nil }
+        return variants[start...].first { !failed.contains($0.id) }
     }
 }
 

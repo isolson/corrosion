@@ -9,7 +9,7 @@ import io.github.isolson.corrosion.tv.data.PlaybackReport
 class PlaybackReporter(
     private val itemId: String,
     private val playSessionId: String?,
-    private val mediaSourceId: String?,
+    @Volatile var mediaSourceId: String?,
     private val send: suspend (path: String, report: PlaybackReport) -> Unit,
     private val clock: () -> Long,
     private val intervalMs: Long = 15_000,

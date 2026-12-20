@@ -154,6 +154,33 @@ class PlaybackTest {
         assertEquals(PlayerInfo("Tides", "S2 E3 · Undertow", null, null, null), PlayerInfo.of(episode))
     }
 
+    @Test fun multiSourceVodPreservesVariantsAndFallbackChain() = runBlocking {
+        server.enqueue(
+            json(
+                """{"PlaySessionId":"ps2","MediaSources":[
+                {"Id":"src1","Name":"Film","Bitrate":12000000,"Container":"mp4",
+                 "DirectStreamUrl":"/Videos/m1/stream?Static=true",
+                 "MediaStreams":[{"Type":"Video","Codec":"hevc","Index":0},{"Type":"Audio","Codec":"eac3","Index":1}]},
+                {"Id":"fb1","Name":"720p","Bitrate":1800000,"Container":"mp4",
+                 "DirectStreamUrl":"/Videos/m1/stream?Static=true&MediaSourceId=fb1",
+                 "MediaStreams":[{"Type":"Video","Codec":"h264","Index":0},{"Type":"Audio","Codec":"aac","Index":1},
+                   {"Type":"Subtitle","Index":2,"IsExternal":true,"Language":"eng",
+                    "DeliveryUrl":"/Videos/m1/fb1/Subtitles/2/Stream.vtt"}]}
+                ]}""",
+            ),
+        )
+        val plan = playback().vod(Item(id = "m1")) as PlaybackPlan.Vod
+        assertEquals(2, plan.variants.size)
+        assertEquals("src1", plan.variants[0].id)
+        assertEquals("fb1", plan.variants[1].id)
+        assertEquals(server.base() + "/Videos/m1/stream?Static=true&MediaSourceId=fb1&api_key=tok", plan.variants[1].url)
+        assertEquals(server.base() + "/Videos/m1/fb1/Subtitles/2/Stream.vtt?api_key=tok", plan.variants[1].subtitles.single().url)
+        assertFalse("StreamVariant.toString hides api_key", plan.variants[1].toString().contains("api_key"))
+        val next = plan.nextFallback("src1", setOf("src1"))
+        assertEquals("fb1", next?.id)
+        assertNull(plan.nextFallback("fb1", setOf("src1", "fb1")))
+    }
+
     @Test fun profileNarrowsWithRuntimeSupport() {
         val dp = DeviceProfile.build { it != "dts" && it != "av1" }["DeviceProfile"]!!.jsonObject["DirectPlayProfiles"]!!
             .jsonArray[0].jsonObject

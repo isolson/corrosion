@@ -235,43 +235,53 @@ public final class CorrosionClient: Sendable {
 
     // MARK: Playback
 
-    /// Negotiates playback and builds the stream URL. Uses direct play when supported
+    /// Negotiates playback and builds stream URLs for playable variants. Uses direct play when supported
     /// (Corrosion's `DirectStreamUrl` or Jellyfin's `SupportsDirectPlay`), falls back to
     /// Jellyfin's HLS `TranscodingUrl` when offered, and throws `.incompatible` otherwise.
     public func presentation(for item: Item, profile: DeviceProfile = .apple, fromStart: Bool = false) async throws -> Presentation {
         let start: Ticks = fromStart ? 0 : item.positionTicks
         let request = PlaybackInfoRequest(deviceProfile: profile, startTimeTicks: start > 0 ? start : nil)
         let info: PlaybackInfoResponse = try await send("Items/\(item.id)/PlaybackInfo", method: "POST", body: request)
-        guard info.errorCode == nil, let source = info.mediaSources.first else { throw CorrosionError.incompatible }
-        let directAllowed: Bool = {
-            if source.supportsDirectPlay == true || source.supportsDirectStream == true { return true }
-            if source.supportsDirectPlay == false || source.supportsDirectStream == false { return false }
-            return true // Both omitted (Corrosion direct-play response).
-        }()
-        let path: String
-        if let direct = source.directStreamUrl, !direct.isEmpty, directAllowed {
-            path = direct
-        } else if source.supportsDirectPlay == true {
-            var q = "Static=true&MediaSourceId=\(source.id ?? item.id)&DeviceId=\(identity.deviceId)"
-            if let playSessionId = info.playSessionId, !playSessionId.isEmpty {
-                q += "&PlaySessionId=\(playSessionId)"
+        guard info.errorCode == nil, !info.mediaSources.isEmpty else { throw CorrosionError.incompatible }
+        let extra = token.map { ["api_key": $0] } ?? [:]
+        var variants: [StreamVariant] = []
+        for (idx, source) in info.mediaSources.enumerated() {
+            let directAllowed: Bool = {
+                if source.supportsDirectPlay == true || source.supportsDirectStream == true { return true }
+                if source.supportsDirectPlay == false || source.supportsDirectStream == false { return false }
+                return true // Both omitted (Corrosion direct-play response).
+            }()
+            let path: String
+            if let direct = source.directStreamUrl, !direct.isEmpty, directAllowed {
+                path = direct
+            } else if source.supportsDirectPlay == true {
+                var q = "Static=true&MediaSourceId=\(source.id ?? item.id)&DeviceId=\(identity.deviceId)"
+                if let playSessionId = info.playSessionId, !playSessionId.isEmpty {
+                    q += "&PlaySessionId=\(playSessionId)"
+                }
+                path = "/Videos/\(item.id)/stream?\(q)"
+            } else if let transcode = source.transcodingUrl, !transcode.isEmpty {
+                path = transcode
+            } else {
+                continue
             }
-            path = "/Videos/\(item.id)/stream?\(q)"
-        } else if let transcode = source.transcodingUrl, !transcode.isEmpty {
-            path = transcode
-        } else {
-            throw CorrosionError.incompatible
+            guard let url = absolute(path, extra: extra) else { continue }
+            let subs = source.mediaStreams.filter { $0.type == "Subtitle" && !($0.deliveryUrl ?? "").isEmpty }
+                .compactMap { stream -> SubtitleTrack? in
+                    guard let delivery = stream.deliveryUrl, let url = absolute(delivery, extra: extra) else { return nil }
+                    return SubtitleTrack(id: stream.index, label: stream.label, url: url)
+                }
+            let sid = source.id ?? item.id
+            let base = idx == 0 ? "Original" : (source.name ?? "Fallback")
+            let label = source.bitrate.map { "\(base) · \(String(format: "%.1f", Double($0) / 1_000_000)) Mbps" } ?? base
+            let hasVideo = source.mediaStreams.isEmpty || source.mediaStreams.contains { $0.type == "Video" }
+            let hasAudio = source.mediaStreams.contains { $0.type == "Audio" }
+            variants.append(StreamVariant(id: sid, label: label, bitrate: source.bitrate, url: url, subtitles: subs,
+                                          hasVideo: hasVideo, hasAudio: hasAudio))
         }
-        let tokenExtra = token.map { ["api_key": $0] } ?? [:]
-        guard let url = absolute(path, extra: tokenExtra) else { throw CorrosionError.invalidURL }
-        // A subtitle with a DeliveryUrl is deliverable as WebVTT, sidecar or embedded text.
-        let subtitles = source.mediaStreams.filter { $0.type == "Subtitle" && !($0.deliveryUrl ?? "").isEmpty }
-            .compactMap { stream -> SubtitleTrack? in
-                guard let delivery = stream.deliveryUrl, let url = absolute(delivery, extra: tokenExtra) else { return nil }
-                return SubtitleTrack(id: stream.index, label: stream.label, url: url)
-            }
-        return Presentation(item: item, url: url, startTicks: start, playSessionId: info.playSessionId,
-                            mediaSourceId: source.id, subtitles: subtitles)
+        guard let first = variants.first else { throw CorrosionError.incompatible }
+        return Presentation(item: item, url: first.url, startTicks: start, playSessionId: info.playSessionId,
+                            mediaSourceId: info.mediaSources.first { ($0.id ?? item.id) == first.id }?.id, subtitles: first.subtitles, variants: variants)
     }
 
     /// Tunes a channel. Corrosion returns a lease-authorized `/Videos/{id}/live.m3u8` in `TranscodingUrl`

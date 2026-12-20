@@ -160,6 +160,31 @@ import Testing
         #expect(t.requests("POST", "/ScheduledTasks/Running/task-guide").count == 1)
     }
 
+    @Test func multiSourcePresentationPreservesFallbacksAndNextFallbackChain() async throws {
+        let t = MockTransport()
+        t.respond("POST", "/Items/m1/PlaybackInfo", body: """
+        {"PlaySessionId":"ps2","MediaSources":[
+          {"Id":"m1","Name":"Harbor Lights","Bitrate":12000000,"Container":"mp4","SupportsDirectPlay":true,
+           "DirectStreamUrl":"/Videos/m1/stream?Static=true",
+           "MediaStreams":[{"Index":0,"Type":"Video","Codec":"hevc"},{"Index":1,"Type":"Audio","Codec":"eac3"}]},
+          {"Id":"fb1","Name":"720p","Bitrate":1800000,"Container":"mp4","SupportsDirectPlay":true,
+           "DirectStreamUrl":"/Videos/m1/stream?Static=true&MediaSourceId=fb1",
+           "MediaStreams":[{"Index":0,"Type":"Video","Codec":"h264"},{"Index":1,"Type":"Audio","Codec":"aac"},
+             {"Index":2,"Type":"Subtitle","IsExternal":true,"Language":"eng","DeliveryUrl":"/Videos/m1/fb1/Subtitles/2/Stream.vtt"}]}
+        ]}
+        """)
+        let item = Fixtures.decode(Fixtures.item("m1", name: "Harbor Lights", type: "Movie"))
+        let p = try await CorrosionClient.mock(t).presentation(for: item)
+        #expect(p.variants.count == 2)
+        #expect(p.variants[0].id == "m1")
+        #expect(p.variants[1].id == "fb1")
+        #expect(p.variants[1].url.absoluteString == "https://tv.example.com/Videos/m1/stream?Static=true&MediaSourceId=fb1&api_key=tok-123")
+        #expect(p.variants[1].subtitles.first?.url.absoluteString == "https://tv.example.com/Videos/m1/fb1/Subtitles/2/Stream.vtt?api_key=tok-123")
+        let next = p.nextFallback(after: "m1", excluding: ["m1"])
+        #expect(next?.id == "fb1")
+        #expect(p.nextFallback(after: "fb1", excluding: ["m1", "fb1"]) == nil)
+    }
+
     @Test func incompatibleStreamIsAClearError() async {
         let t = MockTransport()
         t.respond("POST", "/Items/x/PlaybackInfo", body: "{\"ErrorCode\":\"NoCompatibleStream\",\"MediaSources\":[]}")

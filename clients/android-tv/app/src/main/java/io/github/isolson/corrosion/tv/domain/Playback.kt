@@ -16,6 +16,20 @@ data class Subtitle(val url: String, val language: String?, val label: String?) 
 }
 
 @Immutable
+data class StreamVariant(
+    val id: String,
+    val label: String,
+    val bitrate: Long? = null,
+    val url: String,
+    val subtitles: List<Subtitle> = emptyList(),
+    val hasVideo: Boolean = true,
+    val hasAudio: Boolean = true,
+) {
+    /** The URL carries `api_key`. */
+    override fun toString() = "StreamVariant(id=$id, label=$label, bitrate=$bitrate)"
+}
+
+@Immutable
 sealed interface PlaybackPlan {
     @Immutable
     data class Vod(
@@ -25,9 +39,19 @@ sealed interface PlaybackPlan {
         val mediaSourceId: String?,
         val playSessionId: String?,
         val startTicks: Long,
+        val variants: List<StreamVariant> = emptyList(),
     ) : PlaybackPlan {
         /** The URL carries `api_key`. */
         override fun toString() = "Vod(itemId=$itemId, mediaSourceId=$mediaSourceId, startTicks=$startTicks)"
+
+        /** Next lower-bitrate variant after [currentId] not already in [failedIds]. */
+        fun nextFallback(currentId: String?, failedIds: Set<String>): StreamVariant? {
+            if (variants.size < 2) return null
+            val idx = currentId?.let { id -> variants.indexOfFirst { it.id == id } } ?: 0
+            val start = if (idx >= 0) idx + 1 else 1
+            if (start >= variants.size) return null
+            return variants.subList(start, variants.size).firstOrNull { it.id !in failedIds }
+        }
     }
 
     /** `NoCompatibleStream`: "Can't play this title on this device." */
@@ -78,6 +102,23 @@ const val PLAYBACK_FAILED = "Playback stopped. Check the connection and try agai
 fun isIncompatibleError(errorCode: Int): Boolean =
     errorCode in 4000..4999 || errorCode == 3003 // ERROR_CODE_DECODING_*, PARSING_CONTAINER_UNSUPPORTED
 
+/**
+ * Detects audio-only or video-only playback on frame 0 when the container has video/audio tracks
+ * that ExoPlayer could not decode (`isSupported == false` for every group of that type).
+ */
+fun hasUnsupportedRequiredTrack(
+    tracks: androidx.media3.common.Tracks,
+    expectsVideo: Boolean,
+    expectsAudio: Boolean,
+): Boolean {
+    if (tracks.groups.isEmpty()) return false
+    val videoGroups = tracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_VIDEO }
+    if (expectsVideo && videoGroups.isNotEmpty() && videoGroups.none { it.isSupported }) return true
+    val audioGroups = tracks.groups.filter { it.type == androidx.media3.common.C.TRACK_TYPE_AUDIO }
+    if (expectsAudio && audioGroups.isNotEmpty() && audioGroups.none { it.isSupported }) return true
+    return false
+}
+
 /** What the live player does with an ExoPlayer error. */
 enum class LiveErrorAction { Recover, Fail }
 
@@ -114,35 +155,50 @@ class Playback(
 
     suspend fun vod(item: Item): PlaybackPlan {
         val info = api.playbackInfo(item.id, profile)
-        val source = info.mediaSources.firstOrNull()
-        if (info.errorCode != null || source == null) return PlaybackPlan.Incompatible
-        val directAllowed = when {
-            source.supportsDirectPlay == true || source.supportsDirectStream == true -> true
-            source.supportsDirectPlay == false || source.supportsDirectStream == false -> false
-            else -> true // Both omitted (Corrosion direct-play response).
-        }
-        val path = when {
-            !source.directStreamUrl.isNullOrEmpty() && directAllowed -> source.directStreamUrl
-            source.supportsDirectPlay == true -> buildString {
-                append("/Videos/").append(item.id).append("/stream?Static=true")
-                append("&MediaSourceId=").append(source.id ?: item.id)
-                append("&DeviceId=").append(api.deviceId)
-                if (!info.playSessionId.isNullOrEmpty()) append("&PlaySessionId=").append(info.playSessionId)
+        if (info.errorCode != null || info.mediaSources.isEmpty()) return PlaybackPlan.Incompatible
+        val variants = info.mediaSources.mapIndexedNotNull { idx, source ->
+            val directAllowed = when {
+                source.supportsDirectPlay == true || source.supportsDirectStream == true -> true
+                source.supportsDirectPlay == false || source.supportsDirectStream == false -> false
+                else -> true // Both omitted (Corrosion direct-play response).
             }
-            !source.transcodingUrl.isNullOrEmpty() -> source.transcodingUrl
-            else -> return PlaybackPlan.Incompatible
+            val path = when {
+                !source.directStreamUrl.isNullOrEmpty() && directAllowed -> source.directStreamUrl
+                source.supportsDirectPlay == true -> buildString {
+                    append("/Videos/").append(item.id).append("/stream?Static=true")
+                    append("&MediaSourceId=").append(source.id ?: item.id)
+                    append("&DeviceId=").append(api.deviceId)
+                    if (!info.playSessionId.isNullOrEmpty()) append("&PlaySessionId=").append(info.playSessionId)
+                }
+                !source.transcodingUrl.isNullOrEmpty() -> source.transcodingUrl
+                else -> return@mapIndexedNotNull null
+            }
+            val subs = source.mediaStreams
+                .filter { it.type == "Subtitle" && !it.deliveryUrl.isNullOrEmpty() }
+                .map { Subtitle(api.withApiKey(it.deliveryUrl!!), it.language, it.displayTitle) }
+            val base = if (idx == 0) "Original" else (source.name ?: "Fallback")
+            val label = source.bitrate?.let { "$base · ${"%.1f".format(it / 1_000_000.0)} Mbps" } ?: base
+            val hasVideo = source.mediaStreams.isEmpty() || source.mediaStreams.any { it.type == "Video" }
+            val hasAudio = source.mediaStreams.any { it.type == "Audio" }
+            StreamVariant(
+                id = source.id ?: item.id,
+                label = label,
+                bitrate = source.bitrate,
+                url = api.withApiKey(path),
+                subtitles = subs,
+                hasVideo = hasVideo,
+                hasAudio = hasAudio,
+            )
         }
-        // Every text track the server delivers: sidecar files and, as WebVTT, tracks embedded in the container.
-        val subs = source.mediaStreams
-            .filter { it.type == "Subtitle" && !it.deliveryUrl.isNullOrEmpty() }
-            .map { Subtitle(api.withApiKey(it.deliveryUrl!!), it.language, it.displayTitle) }
+        val first = variants.firstOrNull() ?: return PlaybackPlan.Incompatible
         return PlaybackPlan.Vod(
             itemId = item.id,
-            url = api.withApiKey(path),
-            subtitles = subs,
-            mediaSourceId = source.id,
+            url = first.url,
+            subtitles = first.subtitles,
+            mediaSourceId = info.mediaSources.first { (it.id ?: item.id) == first.id }.id,
             playSessionId = info.playSessionId,
             startTicks = item.userData.positionTicks,
+            variants = variants,
         )
     }
 

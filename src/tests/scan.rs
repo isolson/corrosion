@@ -115,6 +115,7 @@ fn unchanged_files_reuse_cached_probes_and_changes_are_detected() {
         library::scan(
             std::slice::from_ref(&movies),
             std::slice::from_ref(&shows),
+            &[],
             cache,
             &Default::default(),
             &[],
@@ -276,6 +277,7 @@ fn single_listing_scanner_rejects_symlinked_media_art_subtitles_and_nfo() {
     let scan = library::scan(
         std::slice::from_ref(&root),
         &[],
+        &[],
         &Default::default(),
         &Default::default(),
         &[],
@@ -393,6 +395,7 @@ fn unreadable_roots_keep_their_index_and_empty_roots_do_not() {
         library::scan(
             std::slice::from_ref(&movies),
             std::slice::from_ref(&shows),
+            &[],
             &prev.probes,
             &prev.nfos,
             &prev.items,
@@ -403,6 +406,7 @@ fn unreadable_roots_keep_their_index_and_empty_roots_do_not() {
     let first = library::scan(
         std::slice::from_ref(&movies),
         std::slice::from_ref(&shows),
+        &[],
         &Default::default(),
         &Default::default(),
         &[],
@@ -609,6 +613,7 @@ fn scan_benchmark() {
         let scan = library::scan(
             std::slice::from_ref(&movies),
             std::slice::from_ref(&shows),
+            &[],
             &cache,
             &nfos,
             &[],
@@ -646,6 +651,7 @@ fn hidden_files_and_folders_are_never_indexed() {
     let scan = library::scan(
         std::slice::from_ref(&root),
         &[],
+        &[],
         &Default::default(),
         &Default::default(),
         &[],
@@ -679,6 +685,7 @@ fn parent_backdrop_links_only_when_the_series_is_no_stricter() {
         let scan = library::scan(
             &[],
             std::slice::from_ref(&shows),
+            &[],
             &Default::default(),
             &Default::default(),
             &[],
@@ -729,6 +736,7 @@ fn unchanged_nfos_are_not_reread_and_changes_or_symlinks_invalidate_them() {
         library::scan(
             std::slice::from_ref(&movies),
             std::slice::from_ref(&shows),
+            &[],
             &prev.probes,
             &prev.nfos,
             &prev.items,
@@ -1213,6 +1221,7 @@ fn items_carry_chapters_only_when_the_file_has_them() {
     let scan = library::scan(
         std::slice::from_ref(&movies),
         &[],
+        &[],
         &Default::default(),
         &Default::default(),
         &[],
@@ -1572,6 +1581,7 @@ async fn version_1_library_cache_serves_immediately_and_reuses_probes_and_nfos()
     let scan = library::scan(
         &app.cfg.movies,
         &app.cfg.shows,
+        &app.cfg.fallbacks,
         &probes,
         &nfos,
         &prev,
@@ -1649,6 +1659,7 @@ fn mp4_audio_skips_commentary_named_only_in_the_handler() {
     fs::write(&path, mp4_atom(b"moov", &moov)).unwrap();
     let scan = library::scan(
         &[dir.path().to_owned()],
+        &[],
         &[],
         &Default::default(),
         &Default::default(),

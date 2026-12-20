@@ -27,6 +27,8 @@ Guidance for agents deploying and operating Corrosion over operator-provided SSH
 }
 ```
 
+Set [`fallbacks`](multi-version-contract.md) to read-only directories that mirror the library layout. Store alternate encodings there for clients that cannot play the original.
+
 ### Automatic scans and genre rules
 
 Both settings are optional. Add either or both to the server configuration.

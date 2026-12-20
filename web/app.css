@@ -1828,7 +1828,8 @@ select:focus {
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
 }
-.cc {
+.cc,
+.qual {
   position: relative;
 }
 .menu {
@@ -2561,6 +2562,17 @@ select:focus {
 }
 .device .btn {
   flex: none;
+}
+.device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.device .btn[aria-pressed="true"] {
+  background: rgba(10, 132, 255, 0.28);
+  color: var(--text);
 }
 
 /* Invite sheet */

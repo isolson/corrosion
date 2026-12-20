@@ -180,3 +180,374 @@ async fn commentary_never_replaces_an_unplayable_film_track() {
     let got = s.post(&path, profile("aac")).await;
     assert_eq!(got["MediaSources"][0]["DefaultAudioStreamIndex"], 1);
 }
+
+#[tokio::test]
+async fn fallbacks_root_negotiates_streams_and_enforces_rating_caps() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    let shows = dir.path().join("Shows/Drama/Season 1");
+    let fallbacks = dir.path().join("Fallbacks");
+    let fb_movies = fallbacks.join("Movies");
+    let fb_shows = fallbacks.join("Shows/Drama/Season 1");
+    fs::create_dir_all(&movies).unwrap();
+    fs::create_dir_all(&shows).unwrap();
+    fs::create_dir_all(&fb_movies).unwrap();
+    fs::create_dir_all(&fb_shows).unwrap();
+
+    // Primary files: HEVC + AC-3 in MP4 (high-tier fixture) plus an R-rated title.
+    let primary_bytes = include_bytes!("../../tests/fixtures/hevc-ac3.mp4");
+    let fallback_bytes = include_bytes!("../../tests/fixtures/h264-aac.mp4");
+    fs::write(movies.join("film.mp4"), primary_bytes).unwrap();
+    fs::write(
+        movies.join("film.nfo"),
+        "<movie><title>The Film</title><mpaa>PG</mpaa><runtime>90</runtime></movie>",
+    )
+    .unwrap();
+    fs::write(
+        movies.join("film.en.srt"),
+        "1\n00:00:01,000 --> 00:00:02,000\nHello",
+    )
+    .unwrap();
+    fs::write(movies.join("adult.mp4"), primary_bytes).unwrap();
+    fs::write(
+        movies.join("adult.nfo"),
+        "<movie><title>Adult Film</title><mpaa>R</mpaa><runtime>90</runtime></movie>",
+    )
+    .unwrap();
+    fs::write(shows.join("S01E01.mp4"), primary_bytes).unwrap();
+    fs::write(
+        shows.join("S01E01.nfo"),
+        "<episodedetails><title>Pilot</title><mpaa>G</mpaa><runtime>45</runtime><season>1</season><episode>1</episode></episodedetails>",
+    )
+    .unwrap();
+
+    // Fallbacks: labeled movie fallback, exact-stem R-rated fallback, and episode fallback.
+    fs::write(fb_movies.join("film - 720p.mp4"), fallback_bytes).unwrap();
+    fs::write(fb_movies.join("adult.mp4"), fallback_bytes).unwrap();
+    fs::write(fb_shows.join("S01E01.mp4"), fallback_bytes).unwrap();
+
+    // A symlink inside the fallbacks tree must never be indexed.
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(
+        fb_movies.join("film - 720p.mp4"),
+        fb_movies.join("film - evil.mp4"),
+    )
+    .unwrap();
+
+    let cfg = json!({
+        "movies": [movies],
+        "shows": [dir.path().join("Shows")],
+        "fallbacks": [fallbacks],
+        "state": dir.path().join("state.json"),
+        "api_key": id(),
+    });
+    let app = Server::new(serde_json::from_value(cfg).unwrap());
+    app.scan_now();
+    let base = serve(app.clone().router()).await;
+    let http = reqwest::Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(5))
+        .build()
+        .unwrap();
+    let req = |method: &str, path: &str, token: &str| {
+        http.request(method.parse().unwrap(), format!("{base}{path}"))
+            .header(
+                "authorization",
+                format!("MediaBrowser Client=\"Roku\", Device=\"Roku\", Version=\"1.0\", Token=\"{token}\""),
+            )
+    };
+    let key = app.cfg.api_key.clone();
+    let items: V = req(
+        "GET",
+        "/Items?IncludeItemTypes=Movie,Episode&Recursive=true",
+        &key,
+    )
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    let list = items["Items"].as_array().unwrap();
+    let film = list.iter().find(|i| i["Name"] == "The Film").unwrap();
+    let adult = list.iter().find(|i| i["Name"] == "Adult Film").unwrap();
+    let ep = list.iter().find(|i| i["Name"] == "Pilot").unwrap();
+
+    // Primary + 1 fallback (symlink ignored), subtitles inherited by fallback.
+    assert_eq!(film["MediaSourceCount"], 2);
+    assert_eq!(film["MediaSources"].as_array().unwrap().len(), 2);
+    assert_eq!(ep["MediaSources"].as_array().unwrap().len(), 2);
+    let film_id = film["Id"].as_str().unwrap();
+    let fb_src = film["MediaSources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["Id"] != film_id)
+        .unwrap();
+    let fb_id = fb_src["Id"].as_str().unwrap();
+    assert_eq!(fb_src["Name"], "720p");
+    assert_eq!(
+        fb_src["DirectStreamUrl"],
+        format!("/Videos/{film_id}/stream?Static=true&MediaSourceId={fb_id}")
+    );
+    let fb_sub = fb_src["MediaStreams"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["Type"] == "Subtitle")
+        .unwrap();
+    let sub_url = fb_sub["DeliveryUrl"].as_str().unwrap();
+    assert!(sub_url.starts_with(&format!("/Videos/{film_id}/{fb_id}/Subtitles/")));
+    let sub_body = req("GET", sub_url, &key)
+        .send()
+        .await
+        .unwrap()
+        .text()
+        .await
+        .unwrap();
+    assert!(sub_body.contains("WEBVTT") && sub_body.contains("Hello"));
+
+    // 1. Capable client gets both sources; browser (H.264 + AAC only) gets fallback automatically.
+    let all_ok: V = req("POST", &format!("/Items/{film_id}/PlaybackInfo"), &key)
+        .json(&json!({"DeviceProfile":{"DirectPlayProfiles":[
+            {"Type":"Video","Container":"mp4","VideoCodec":"hevc,h264","AudioCodec":"ac3,aac"}
+        ]}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(all_ok["MediaSources"].as_array().unwrap().len(), 2);
+
+    let browser: V = req("POST", &format!("/Items/{film_id}/PlaybackInfo"), &key)
+        .json(&json!({"DeviceProfile":{"DirectPlayProfiles":[
+            {"Type":"Video","Container":"mp4","VideoCodec":"h264","AudioCodec":"aac"}
+        ]}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(browser["MediaSources"].as_array().unwrap().len(), 1);
+    assert_eq!(browser["MediaSources"][0]["Id"], fb_id);
+
+    // 2. Explicit MediaSourceId selects that exact variant.
+    let explicit: V = req(
+        "POST",
+        &format!("/Items/{film_id}/PlaybackInfo?MediaSourceId={fb_id}"),
+        &key,
+    )
+    .json(&json!({}))
+    .send()
+    .await
+    .unwrap()
+    .json()
+    .await
+    .unwrap();
+    assert_eq!(explicit["MediaSources"].as_array().unwrap().len(), 1);
+    assert_eq!(explicit["MediaSources"][0]["Id"], fb_id);
+
+    // 3. Streaming serves exact primary vs fallback bytes via both ?MediaSourceId and legacy /Videos/{source_id}/stream, preserving api_key query auth.
+    let got_primary = http
+        .get(format!(
+            "{base}/Videos/{film_id}/stream?Static=true&api_key={key}"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(got_primary.as_ref(), primary_bytes);
+
+    let got_fb_query = http
+        .get(format!(
+            "{base}/Videos/{film_id}/stream?Static=true&MediaSourceId={fb_id}&api_key={key}"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(got_fb_query.as_ref(), fallback_bytes);
+
+    let got_fb_path = http
+        .get(format!(
+            "{base}/Videos/{fb_id}/stream?Static=true&api_key={key}"
+        ))
+        .send()
+        .await
+        .unwrap()
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(got_fb_path.as_ref(), fallback_bytes);
+
+    // 4. Legacy client reporting progress with source_id updates parent Item watch state.
+    let status = req("POST", "/Sessions/Playing/Progress", &key)
+        .json(&json!({"ItemId": fb_id, "PositionTicks": 2_000_000u64}))
+        .send()
+        .await
+        .unwrap()
+        .status();
+    assert_eq!(status, 204);
+    let refreshed: V = req("GET", &format!("/Items/{film_id}"), &key)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(refreshed["UserData"]["PlaybackPositionTicks"], 2_000_000u64);
+
+    // 5. Parental rating cap blocks the R-rated item's fallback on EVERY stream route.
+    let kid: V = req("POST", "/account/users", &key)
+        .json(&json!({"Username": "kid", "MaxParentalRatingScore": 10}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let pw: V = req("POST", "/account/passwords", &key)
+        .json(&json!({"user_id": kid["Id"], "device_label": "Kid TV"}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let login: V = http
+        .post(format!("{base}/Users/AuthenticateByName"))
+        .json(&json!({"Username": "kid", "Pw": pw["Password"]}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let kid_token = login["AccessToken"].as_str().unwrap();
+    let adult_id = adult["Id"].as_str().unwrap();
+    let adult_fb_id = adult["MediaSources"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|s| s["Id"] != adult_id)
+        .unwrap()["Id"]
+        .as_str()
+        .unwrap();
+    for blocked in [
+        format!("/Videos/{adult_id}/stream?Static=true&MediaSourceId={adult_fb_id}"),
+        format!("/Videos/{adult_fb_id}/stream?Static=true"),
+        format!("/Videos/{adult_fb_id}/original"),
+        format!("/Items/{adult_id}/Download?MediaSourceId={adult_fb_id}"),
+    ] {
+        let code = req("GET", &blocked, kid_token)
+            .send()
+            .await
+            .unwrap()
+            .status()
+            .as_u16();
+        assert_eq!(code, 404, "{blocked} must be blocked for capped user");
+    }
+
+    // 6. CodecProfiles (e.g. Width <= 1280) and per-device compatibility overrides select fallback.
+    let mut patched = app.items.read().unwrap().to_vec();
+    for it in patched.iter_mut().filter(|i| i.data()["Id"] == film_id) {
+        it.set_test_source_limits(None, 12_000_000, 3840, 2160);
+        it.set_test_source_limits(Some(fb_id), 1_800_000, 1280, 720);
+    }
+    *app.items.write().unwrap() = Arc::new(library::Catalog::new(patched));
+
+    let capped_res: V = req("POST", &format!("/Items/{film_id}/PlaybackInfo"), &key)
+        .json(&json!({"DeviceProfile":{
+            "DirectPlayProfiles":[{"Type":"Video","Container":"mp4","VideoCodec":"hevc,h264","AudioCodec":"ac3,aac"}],
+            "CodecProfiles":[{"Type":"Video","Codec":"hevc","Conditions":[
+                {"Condition":"LessThanEqual","Property":"Width","Value":"1920","IsRequired":true}
+            ]}]
+        }}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(capped_res["MediaSources"].as_array().unwrap().len(), 1);
+    assert_eq!(capped_res["MediaSources"][0]["Id"], fb_id);
+
+    // Native token cannot mutate device compat (403); admin/web session can.
+    let pw_id = pw["id"].as_str().unwrap();
+    let denied = req("POST", &format!("/account/devices/{pw_id}"), kid_token)
+        .json(&json!({"h264_only": true}))
+        .send()
+        .await
+        .unwrap()
+        .status()
+        .as_u16();
+    assert_eq!(denied, 403);
+
+    // Admin enables h264_only on the app password -> propagates to kid's live session!
+    let updated: V = req("POST", &format!("/account/devices/{pw_id}"), &key)
+        .json(&json!({"h264_only": true}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(updated["compat"]["h264_only"], true);
+
+    // Even if kid's device sends an overly broad DeviceProfile claiming HEVC, server hands it H.264 fallback only!
+    let forced: V = req("POST", &format!("/Items/{film_id}/PlaybackInfo"), kid_token)
+        .json(&json!({"DeviceProfile":{"DirectPlayProfiles":[
+            {"Type":"Video","Container":"mp4","VideoCodec":"hevc,h264","AudioCodec":"ac3,aac"}
+        ]}}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(forced["MediaSources"].as_array().unwrap().len(), 1);
+    assert_eq!(forced["MediaSources"][0]["Id"], fb_id);
+
+    // Setting max_bitrate below even the fallback rejects cleanly; clearing restores it.
+    let _: V = req("POST", &format!("/account/devices/{pw_id}"), &key)
+        .json(&json!({"max_bitrate": 500_000u64}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let too_tight: V = req("POST", &format!("/Items/{film_id}/PlaybackInfo"), kid_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(too_tight["ErrorCode"], "NoCompatibleStream");
+
+    let _: V = req("POST", &format!("/account/devices/{pw_id}"), &key)
+        .json(&json!({"h264_only": false, "max_bitrate": null}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let restored: V = req("POST", &format!("/Items/{film_id}/PlaybackInfo"), kid_token)
+        .json(&json!({}))
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    assert_eq!(restored["MediaSources"].as_array().unwrap().len(), 2);
+}

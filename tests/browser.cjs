@@ -2337,7 +2337,9 @@ async function test() {
   await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
   const base = "http://127.0.0.1:" + provider.address().port;
   const tuner = { playlists: [base + "/list"], guides: [base + "/guide"] };
+  const fbFolder = fs.mkdtempSync(tmpdir() + "/corrosion-fb-");
   fs.copyFileSync("tests/fixtures/blue.webm", folder + "/Blue.webm");
+  fs.copyFileSync("tests/fixtures/blue.webm", fbFolder + "/Blue - 720p.webm");
   fs.writeFileSync(
     folder + "/config",
     JSON.stringify({
@@ -2348,6 +2350,7 @@ async function test() {
       listen: "127.0.0.1:" + port,
       state: folder + "/state",
       movies: [folder],
+      fallbacks: [fbFolder],
     }),
     { mode: 0o600 },
   );
@@ -2415,6 +2418,27 @@ async function test() {
     await page.waitForFunction(
       () => document.querySelector("video").currentTime > 0,
     );
+    // Multi-version quality menu shows Auto + Original + 720p and switches MediaSourceId cleanly.
+    await page.locator('[data-ui="quality-btn"]').waitFor();
+    await page.click('[data-ui="quality-btn"]');
+    const qMenu = page.locator('[data-ui="quality-menu"]');
+    await qMenu.waitFor();
+    assert.equal(await qMenu.locator('[data-ui="quality-option"]').count(), 3);
+    await qMenu.locator('[data-ui="quality-option"]').filter({ hasText: /720p/ }).last().click();
+    await page.waitForFunction(() => document.querySelector("video").src.includes("MediaSourceId="));
+    // Re-open in Auto mode and verify decode error triggers automatic fallback to 720p.
+    await page.click("#stop");
+    await page.click('[data-ui="detail-play"]');
+    await page.waitForFunction(() => document.querySelector("video").currentTime > 0);
+    await page.evaluate(() => {
+      const v = document.querySelector("video");
+      Object.defineProperty(v, "error", { configurable: true, value: { code: MediaError.MEDIA_ERR_DECODE } });
+      v.dispatchEvent(new Event("error"));
+      delete v.error;
+    });
+    await page.waitForFunction(() => document.querySelector("video").src.includes("MediaSourceId="));
+    await page.getByText(/Switched to 720p for compatibility/).waitFor();
+    await page.waitForFunction(() => !document.querySelector("video").paused && document.querySelector("video").readyState >= 3);
     // Advancing playback clears a spinner left from a stall that never fired "playing".
     await page.evaluate(() => (document.getElementById("player").dataset.loading = ""));
     await page.waitForFunction(() => !("loading" in document.getElementById("player").dataset));
@@ -2765,6 +2789,7 @@ async function test() {
     app.kill();
     provider.close();
     fs.rmSync(folder, { recursive: true, force: true });
+    fs.rmSync(fbFolder, { recursive: true, force: true });
   }
 }
 // Required by a screenshot script: share the mock, do not run the flow.

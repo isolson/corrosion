@@ -1,0 +1,122 @@
+<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink"
+     width="900" height="900" viewBox="196 182 900 900" role="img" aria-labelledby="title">
+  <title id="title">Corrosion — weathered marine paint on rusted steel</title>
+  <defs>
+    <path id="hull" d="M257 310 Q257 235 321 204 Q373 178 431 210 L944 507 C1029 555 1029 664 944 714 L430 1011 C347 1059 257 998 257 913Z"/>
+    <path id="mark" d="M361 350 Q361 289 417 321 L861 577 Q921 611 861 646 L417 902 Q361 934 361 871Z"/>
+    <linearGradient id="paint" x2=".23" y2="1">
+      <stop stop-color="#fff0c9"/><stop offset=".32" stop-color="#dbe0c8"/>
+      <stop offset=".62" stop-color="#a5c2bf"/><stop offset="1" stop-color="#678887"/>
+    </linearGradient>
+    <linearGradient id="hullRust" x2=".25" y2="1">
+      <stop stop-color="#f29331"/><stop offset=".42" stop-color="#b34814"/>
+      <stop offset=".7" stop-color="#813113"/><stop offset="1" stop-color="#321812"/>
+    </linearGradient>
+    <filter id="weathering" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".012 .01" seed="12" numOctaves="5"/>
+      <feColorMatrix values="0 0 0 0 .46  0 0 0 0 .17  0 0 0 0 .04  3 0 0 0 -1.42"/>
+    </filter>
+    <linearGradient id="stain" x2="0" y2="1">
+      <stop stop-color="#702308" stop-opacity=".84"/>
+      <stop offset=".45" stop-color="#a9470c" stop-opacity=".53"/>
+      <stop offset="1" stop-color="#bb5515" stop-opacity="0"/>
+    </linearGradient>
+    <filter id="chips" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".065 .038" numOctaves="4" seed="18" result="wear"/>
+      <feDisplacementMap in="SourceGraphic" in2="wear" scale="29" xChannelSelector="G" yChannelSelector="R"/>
+    </filter>
+    <!-- Irregular flakes and the waterline share the same erosion field. -->
+    <filter id="erode" color-interpolation-filters="sRGB" x="-25%" y="-25%" width="150%" height="150%">
+      <feTurbulence type="fractalNoise" baseFrequency=".024 .042" numOctaves="5" seed="15" result="salt"/>
+      <feDisplacementMap in="SourceGraphic" in2="salt" scale="99" xChannelSelector="R" yChannelSelector="G"/>
+    </filter>
+    <filter id="pits" color-interpolation-filters="sRGB">
+      <!-- Broad iron oxide blooms with fine relief lit from the upper left. -->
+      <feTurbulence type="fractalNoise" baseFrequency=".011 .006" numOctaves="6" seed="19" result="bloom"/>
+      <feTurbulence type="fractalNoise" baseFrequency=".115" numOctaves="3" seed="9" result="grit"/>
+      <feComposite in="bloom" in2="grit" operator="arithmetic" k2=".76" k3=".24" result="rock"/>
+      <feColorMatrix values="1 0 0 0 0  1 0 0 0 0  1 0 0 0 0  0 0 0 0 1"/>
+      <feComponentTransfer result="oxide">
+        <feFuncR type="table" tableValues=".05 .1 .14 .17 .35 .84 1 .68 .3 .22 .1"/>
+        <feFuncG type="table" tableValues=".02 .03 .04 .05 .075 .21 .48 .24 .08 .04 .02"/>
+        <feFuncB type="table" tableValues=".01 .01 .01 .02 .025 .04 .12 .05 .02 .02 .01"/>
+      </feComponentTransfer>
+      <feColorMatrix in="rock" values="0 0 0 0 0  0 0 0 0 0  0 0 0 0 0  2.5 0 0 0 -.75"/>
+      <feDiffuseLighting surfaceScale="2.2" diffuseConstant="1.25" result="relief">
+        <feDistantLight azimuth="225" elevation="42"/>
+      </feDiffuseLighting>
+      <feBlend in="oxide" in2="relief" mode="multiply"/>
+    </filter>
+    <filter id="grain" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".46" numOctaves="3" seed="2"/>
+      <feColorMatrix type="saturate" values="0"/>
+    </filter>
+
+    <!-- A straight torch cut with fine surface wear and three shallow nicks. -->
+    <filter id="torch" color-interpolation-filters="sRGB">
+      <feTurbulence type="fractalNoise" baseFrequency=".018" numOctaves="3" seed="25" result="slag"/>
+      <feDisplacementMap in="SourceGraphic" in2="slag" scale="7" xChannelSelector="R" yChannelSelector="B"/>
+    </filter>
+    <g id="plate" filter="url(#torch)">
+      <use xlink:href="#hull" fill="white"/>
+      <path fill="black" d="M248 595L257 603L262 612L258 618L249 628Z
+                            M662 331L674 356L683 359L696 351Z
+                            M505 979L519 957L528 951L536 952L553 950Z"/>
+    </g>
+    <mask id="scorch">
+      <rect x="180" y="130" width="920" height="980" fill="white"/>
+      <use xlink:href="#hull" transform="translate(546 610) scale(.95) translate(-546 -610)" fill="black" filter="url(#chips)"/>
+    </mask>
+    <mask id="metal"><use xlink:href="#plate"/></mask>
+    <mask id="recess"><use xlink:href="#plate" x="5" y="8"/></mask>
+    <!-- The paint is a stencil on the plate. Gaps reveal the rust beneath. -->
+    <mask id="stencil" maskUnits="userSpaceOnUse" x="180" y="120" width="910" height="1010">
+      <use xlink:href="#mark" fill="white" filter="url(#chips)"/>
+      <g fill="black" filter="url(#erode)">
+        <path d="M298 295H485L432 342L398 334L378 427L329 439Z
+                 M584 385L694 436L659 482L626 470Z
+                 M306 813L382 864L436 842L471 856L542 823L594 818L696 868L316 974Z
+                 M771 690L816 638L876 650L905 734L739 720Z"/>
+        <circle cx="396" cy="580" r="17"/><circle cx="584" cy="644" r="10"/>
+        <circle cx="528" cy="445" r="9"/>
+      </g>
+    </mask>
+    <mask id="remnants">
+      <g fill="white" filter="url(#erode)">
+        <path d="M242 271L306 251L341 283L292 346L316 427L248 496Z
+                 M420 188L544 235L554 290L505 302L467 266Z
+                 M835 428L958 497L964 537L886 505Z"/>
+      </g>
+    </mask>
+    <g id="sheet">
+      <rect x="190" y="150" width="880" height="920" fill="url(#paint)"/>
+      <rect x="190" y="150" width="880" height="920" filter="url(#weathering)" opacity=".26"/>
+    </g>
+    <radialGradient id="night">
+      <stop stop-color="#16282c"/><stop offset="1" stop-color="#04090e"/>
+    </radialGradient>
+  </defs>
+  <rect x="200" y="150" width="860" height="935" mask="url(#recess)" fill="#341a12"/>
+  <g mask="url(#metal)">
+    <rect x="190" y="150" width="880" height="920" fill="url(#hullRust)"/>
+    <rect x="190" y="150" width="880" height="920" filter="url(#pits)" opacity=".62"/>
+    <rect x="190" y="150" width="880" height="920" filter="url(#weathering)" opacity=".32"/>
+    <use xlink:href="#sheet" mask="url(#remnants)" opacity=".8"/>
+    <use xlink:href="#sheet" mask="url(#stencil)"/>
+    <!-- Plate seams and oxide trails below the fasteners. -->
+    <path d="M245 478H932 M227 724H950 M714 466V268 M558 725V1004" fill="none" stroke="#35150e" stroke-width="3" opacity=".31"/>
+    <path d="M245 482H932 M227 728H950" fill="none" stroke="#ffdfa2" stroke-width="2" opacity=".21"/>
+    <g fill="url(#stain)">
+      <path d="M373 380Q384 368 412 354L404 395L402 468L393 421L389 451Z"/>
+      <path d="M608 431L640 446L629 476L624 560L616 514L618 485Z"/>
+      <path d="M382 597L400 603L391 658Z"/>
+    </g>
+    <path d="M294 469H781 M300 715H840" stroke="#261612" stroke-width="7" stroke-linecap="round" stroke-dasharray=".1 44" opacity=".55"/>
+    <path d="M181 794L330 846L487 866L721 780L982 688L1040 1090H184Z" fill="#211617" filter="url(#erode)" opacity=".46"/>
+    <rect x="200" y="150" width="860" height="935" filter="url(#grain)" opacity=".42"/>
+    <g mask="url(#scorch)">
+      <rect x="190" y="150" width="880" height="920" fill="#1e1414" opacity=".67"/>
+      <rect x="190" y="150" width="880" height="920" filter="url(#pits)" opacity=".42"/>
+    </g>
+  </g>
+</svg>

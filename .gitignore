@@ -1,0 +1,13 @@
+/target
+Cargo.lock.bak
+.env
+.env.*
+!.env.example
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+.DS_Store
+__pycache__/
+*.pyc

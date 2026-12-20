@@ -1,0 +1,360 @@
+use super::*;
+use chrono::{DateTime, Utc};
+use rand::{Rng, rngs::OsRng};
+use subtle::ConstantTimeEq;
+
+#[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
+#[serde(rename_all = "snake_case")]
+pub(super) enum Kind {
+    PasskeyWeb,
+    OidcWeb,
+    QuickConnect,
+    AppPassword,
+    ApiKey,
+    #[default]
+    Legacy,
+}
+
+#[derive(Default, Clone, Serialize, Deserialize)]
+#[serde(default)]
+pub(super) struct Client {
+    app_name: String,
+    device_name: String,
+    version: String,
+}
+fn short(s: &str) -> String {
+    s.trim().chars().take(80).collect()
+}
+impl Client {
+    pub(super) fn native(r: &Call) -> Self {
+        Self {
+            app_name: short(r.field("Client")),
+            device_name: short(r.field("Device")),
+            version: short(r.field("Version")),
+        }
+    }
+    pub(super) fn web(r: &Call) -> Self {
+        let ua = r.header("user-agent");
+        let browser = [
+            ("Edg/", "Edge"),
+            ("Firefox/", "Firefox"),
+            ("Chrome/", "Chrome"),
+            ("Safari/", "Safari"),
+        ]
+        .into_iter()
+        .find(|(part, _)| ua.contains(part))
+        .map_or("Web browser", |(_, name)| name);
+        let platform = ["iPhone", "iPad", "Android", "Macintosh", "Windows", "Linux"]
+            .into_iter()
+            .find(|part| ua.contains(part));
+        Self {
+            app_name: "Corrosion Web".into(),
+            device_name: platform.map_or_else(|| browser.into(), |os| format!("{browser} on {os}")),
+            version: short(r.field("Version")),
+        }
+    }
+    pub(super) fn defaults(mut self, app: &str, device: &str) -> Self {
+        if self.app_name.is_empty() {
+            self.app_name = app.into()
+        }
+        if self.device_name.is_empty() {
+            self.device_name = device.into()
+        }
+        self
+    }
+    pub(super) fn exchange(self, r: &Call) -> Self {
+        let mut client = Self::native(r).defaults(&self.app_name, &self.device_name);
+        if client.version.is_empty() {
+            client.version = self.version
+        }
+        client
+    }
+    pub(super) fn preview(&self, code: &str, expires: DateTime<Utc>) -> V {
+        json!({"DeviceName":self.device_name,"AppName":self.app_name,"AppVersion":self.version,"ExpiresAt":expires,"Code":code})
+    }
+}
+
+#[derive(Serialize, Deserialize, Clone)]
+pub(super) struct Device {
+    pub(super) uid: String,
+    label: String,
+    pub(super) app: bool,
+    pub(super) id: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) app_password_id: Option<String>,
+    #[serde(default)]
+    kind: Kind,
+    #[serde(default)]
+    client: Client,
+    #[serde(default)]
+    created_at: Option<DateTime<Utc>>,
+    #[serde(default)]
+    last_used_at: Option<DateTime<Utc>>,
+}
+
+fn password() -> String {
+    const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+    let mut out = String::with_capacity(19);
+    for i in 0..16 {
+        if i > 0 && i % 4 == 0 {
+            out.push('-');
+        }
+        out.push(ALPHABET[OsRng.gen_range(0..ALPHABET.len())] as char);
+    }
+    out
+}
+
+impl Device {
+    fn new(uid: &str, id: String, kind: Kind, client: Client) -> Self {
+        let now = Utc::now();
+        Self {
+            uid: uid.into(),
+            label: client.device_name.clone(),
+            app: false,
+            app_password_id: None,
+            id,
+            kind,
+            client,
+            created_at: Some(now),
+            last_used_at: Some(now),
+        }
+    }
+    fn web(&self) -> bool {
+        matches!(self.kind, Kind::PasskeyWeb | Kind::OidcWeb | Kind::ApiKey)
+    }
+    // Browser sessions end after 30 idle days. A session without a timestamp fails closed.
+    pub(super) fn expired(&self, now: DateTime<Utc>) -> bool {
+        self.web()
+            && self
+                .last_used_at
+                .or(self.created_at)
+                .is_none_or(|t| (now - t).num_seconds() >= SESSION_IDLE)
+    }
+    pub(super) fn has_provenance(&self) -> bool {
+        self.app
+            || match self.kind {
+                Kind::Legacy => false,
+                Kind::AppPassword => self.app_password_id.is_some(),
+                _ => true,
+            }
+    }
+    fn metadata(&self, user: &User, title: &V, connected: bool) -> V {
+        let kind = if self.app {
+            Kind::AppPassword
+        } else {
+            self.kind
+        };
+        json!({
+            "id":self.id, "user_id":self.uid, "username":user.name, "kind":kind,
+            "app_name":self.client.app_name, "device_name":self.client.device_name,
+            "device_label":self.label, "created_at":self.created_at,
+            "last_used_at":self.last_used_at, "last_active_at":self.last_used_at,
+            "connected":connected, "ever_connected":self.last_used_at.is_some(),
+            "app_password_id":self.app_password_id, "now_playing":title
+        })
+    }
+    fn enrich(&self, session: &mut V, user: &User) {
+        let title = &session["NowPlayingItem"]["Name"];
+        let meta = self.metadata(user, title, true);
+        session["Client"] = json!(self.client.app_name);
+        session["DeviceName"] = json!(self.client.device_name);
+        session["ApplicationVersion"] = json!(self.client.version);
+        session["UserName"] = json!(user.name);
+        session["LastActivityDate"] = json!(self.last_used_at);
+        session
+            .as_object_mut()
+            .unwrap()
+            .extend(meta.as_object().unwrap().clone());
+    }
+}
+impl Db {
+    pub fn session_user(&self, a: &App, owner: &str) -> Option<&str> {
+        if owner == hash(&a.cfg.api_key) {
+            Some(ADMIN)
+        } else {
+            self.devices
+                .get(owner)
+                .filter(|d| !d.app && self.users.contains_key(&d.uid))
+                .filter(|d| !d.expired(Utc::now()))
+                .filter(|d| d.kind != Kind::OidcWeb || a.oidc_enabled())
+                .map(|d| d.uid.as_str())
+        }
+    }
+    pub fn identify(&mut self, a: &App, r: &Call) -> Option<String> {
+        let token = r.token();
+        let owner = hash(token);
+        let uid = self.session_user(a, &owner)?.to_owned();
+        let cookie = r.session_cookie() == token;
+        if owner == hash(&a.cfg.api_key) {
+            // The master key serves loopback automation only, never proxied public traffic.
+            if cookie || r.public() || !r.ip.is_loopback() {
+                return None;
+            }
+            let client = Client::native(r).defaults("API client", "Automation");
+            let api = self.api.get_or_insert_with(|| {
+                Device::new(ADMIN, session_id(token), Kind::ApiKey, client.clone())
+            });
+            // A status poll must not relabel the client that started playback.
+            if !matches!(
+                r.path.as_str(),
+                "/Sessions" | "/account/devices" | "/account"
+            ) {
+                api.label = client.device_name.clone();
+                api.client = client;
+            }
+            api.last_used_at = Some(Utc::now());
+        } else {
+            let d = self.devices.get_mut(&owner)?;
+            if cookie && !d.web() {
+                return None;
+            }
+            let now = Utc::now();
+            if !d.web() {
+                d.last_used_at = Some(now);
+            } else if d
+                .last_used_at
+                .is_none_or(|t| (now - t).num_seconds() >= 3600)
+            {
+                // Refresh browser sessions at most hourly, so browsing does not rewrite state.
+                d.last_used_at = Some(now);
+                self.touched = true;
+            }
+        }
+        Some(uid)
+    }
+
+    pub(super) fn issue(&mut self, uid: &str, kind: Kind, client: Client) -> Result<String> {
+        if !self.users.contains_key(uid) {
+            return Err(NO);
+        }
+        let token = id() + &id();
+        self.devices.insert(
+            hash(&token),
+            Device::new(uid, session_id(&token), kind, client),
+        );
+        Ok(token)
+    }
+
+    pub(super) fn mint_password(&mut self, uid: &str, label: &str) -> Result {
+        let user = self.users.get(uid).ok_or(NO)?;
+        let pw = password();
+        let mut d = Device::new(
+            uid,
+            id(),
+            Kind::AppPassword,
+            Client::default().defaults("Jellyfin", label),
+        );
+        d.app = true;
+        d.last_used_at = None;
+        let mut result = d.metadata(user, &V::Null, false);
+        result["Password"] = json!(pw);
+        self.devices.insert(hash(&pw), d);
+        ok(result)
+    }
+
+    pub(super) fn check_password(&self, name: &str, pw: &str) -> Result<String> {
+        // Scan fixed-length digests without comparing plaintext or exiting on a matching prefix.
+        let digest = hash(pw);
+        let mut matched = subtle::Choice::from(0);
+        for (key, d) in &self.devices {
+            if d.app {
+                matched |= key.as_bytes().ct_eq(digest.as_bytes());
+            }
+        }
+        if !bool::from(matched) {
+            return Err(NO);
+        }
+        let d = self.devices.get(&digest).ok_or(NO)?;
+        if !self
+            .users
+            .get(&d.uid)
+            .ok_or(NO)?
+            .name
+            .eq_ignore_ascii_case(name)
+        {
+            return Err(NO);
+        }
+        Ok(digest)
+    }
+
+    pub(super) fn app_login(&mut self, a: &App, r: &Call, digest: &str) -> Result {
+        // Recheck revocation under the write lock before issuing a session.
+        let d = self.devices.get_mut(digest).filter(|d| d.app).ok_or(NO)?;
+        d.last_used_at = Some(Utc::now());
+        d.client = Client::native(r).defaults("Jellyfin", &d.label);
+        let uid = d.uid.clone();
+        let client = d.client.clone();
+        let password_id = d.id.clone();
+        self.native_login(a, r, &uid, Some(password_id), client)
+    }
+
+    pub(super) fn native_login(
+        &mut self,
+        a: &App,
+        r: &Call,
+        uid: &str,
+        app_password_id: Option<String>,
+        client: Client,
+    ) -> Result {
+        let kind = if app_password_id.is_some() {
+            Kind::AppPassword
+        } else {
+            Kind::QuickConnect
+        };
+        let token = self.issue(uid, kind, client)?;
+        let device = self.devices.get_mut(&hash(&token)).ok_or(NO)?;
+        device.app_password_id = app_password_id;
+        let user = self.users.get(uid).ok_or(NO)?;
+        let mut session = r.session(uid, &token);
+        device.enrich(&mut session, user);
+        ok(
+            json!({"AccessToken": token,"User": user.public(a,uid),"ServerId": info()["Id"],"SessionInfo": session}),
+        )
+    }
+
+    pub(super) fn devices_for(&self, a: &App, uid: &str, legacy: bool) -> Vec<V> {
+        let playing = a.playback();
+        let active: std::collections::HashSet<_> = self
+            .devices
+            .values()
+            .filter_map(|d| d.app_password_id.as_deref())
+            .collect();
+        self.devices
+            .values()
+            .chain(self.api.iter().filter(|_| !legacy))
+            .filter(|d| uid == ADMIN || d.uid == uid)
+            .filter_map(|d| {
+                let title = playing
+                    .iter()
+                    .find(|s| s["Id"] == d.id)
+                    .map_or(&V::Null, |s| &s["NowPlayingItem"]["Name"]);
+                let mut meta = d.metadata(
+                    self.users.get(&d.uid)?,
+                    title,
+                    !d.app || active.contains(d.id.as_str()),
+                );
+                meta["Id"] = json!(d.id);
+                meta["Label"] = json!(d.label);
+                meta["App"] = json!(d.app);
+                meta["UserId"] = json!(d.uid);
+                Some(meta)
+            })
+            .collect()
+    }
+
+    pub fn sessions(&self, a: &App) -> Vec<V> {
+        let mut sessions = a.playback();
+        for session in &mut sessions {
+            if let Some(d) = self
+                .devices
+                .values()
+                .chain(self.api.iter())
+                .find(|d| session["Id"] == d.id)
+                && let Some(user) = self.users.get(&d.uid)
+            {
+                d.enrich(session, user);
+            }
+        }
+        sessions
+    }
+}

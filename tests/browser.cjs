@@ -1,0 +1,1719 @@
+// Run after cargo build. Requires playwright-core and its local Chromium build.
+const { chromium } = require("playwright-core");
+const fs = require("node:fs");
+const { spawn } = require("node:child_process");
+const { randomUUID } = require("node:crypto");
+const { tmpdir } = require("node:os");
+const assert = require("node:assert/strict");
+const net = require("node:net");
+
+
+// ---- Wave 2 UI regressions: Search, A–Z, Load more, BlurHash, hero mix, image widths ----
+const PNG = Buffer.from(
+  "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==",
+  "base64",
+);
+// A wide 200x50 RGBA PNG: a 4:1 channel logo must fit inside its tile.
+const WIDE = (() => {
+  const zlib = require("node:zlib");
+  const crc = (b) => {
+    let c = ~0;
+    for (const x of b) {
+      c ^= x;
+      for (let k = 0; k < 8; k++) c = (c >>> 1) ^ (0xedb88320 & -(c & 1));
+    }
+    return ~c >>> 0;
+  };
+  const chunk = (t, d) => {
+    const body = Buffer.concat([Buffer.from(t), d]);
+    const n = Buffer.alloc(4), c = Buffer.alloc(4);
+    n.writeUInt32BE(d.length);
+    c.writeUInt32BE(crc(body));
+    return Buffer.concat([n, body, c]);
+  };
+  const ihdr = Buffer.alloc(13);
+  ihdr.writeUInt32BE(200, 0);
+  ihdr.writeUInt32BE(50, 4);
+  ihdr.set([8, 6, 0, 0, 0], 8);
+  const row = Buffer.concat([Buffer.from([0]), Buffer.alloc(200 * 4, 255)]);
+  const raw = Buffer.concat(Array.from({ length: 50 }, () => row));
+  return Buffer.concat([Buffer.from([137, 80, 78, 71, 13, 10, 26, 10]), chunk("IHDR", ihdr), chunk("IDAT", zlib.deflateSync(raw)), chunk("IEND", Buffer.alloc(0))]);
+})();
+// Malformed values the UI must shrug off, then one valid hash (28 chars) that must paint.
+const HASHES = ["LEHV6n", "!!!!!!!!!!!!!!!!!!!!!!!!!!!!", 12345, null, "LEHV6nWB2yk8pyo0adR*.7kCMdnj"];
+const art = (i) => ({ Backdrop: ["b" + i], Primary: "p" + i });
+const L = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+const library = Array.from({ length: 130 }, (_, i) => ({
+  Id: "mock" + String(i).padStart(3, "0"),
+  Name: i < 10 ? i + " Things" : L[(i - 10) % 26] + " Film " + i,
+  Type: "Movie",
+  ImageTags: { Primary: "p" + i },
+  ImageBlurHashes: { Primary: { ["p" + i]: HASHES[i % HASHES.length] } },
+})).sort((a, b) => a.Name.localeCompare(b.Name));
+const pool = [
+  ...["Movie A", "Movie B"].map((Name, i) => ({ Id: "mockm" + i, Name, Type: "Movie" })),
+  ...["Show A", "Show B"].map((Name, i) => ({ Id: "mocks" + i, Name, Type: "Series", IsFolder: true })),
+].map((x, i) => ({
+  ...x,
+  ImageTags: { Backdrop: "b" + i, Primary: "p" + i },
+  // Backdrop hashes: one wrong length, one bad character, one non-string, one object.
+  ImageBlurHashes: { Backdrop: { ["b" + i]: HASHES[i] }, Primary: "not-a-map" },
+}));
+
+// ---- Live TV picker mock: 16 channels in four M3U groups, wide and square logos, 5 h of overlapping guide ----
+// The first three channels reuse real tuner ids (they tune the fixture stream); the rest never tune.
+const GROUPS = {
+  Sports: [["ESPN", "wide", "#e11d2e"], ["FS1", "wide", "#1f6feb"], ["NFL Network", "wide", "#0b3d91"], ["Golf Channel", "square", "#16a34a"]],
+  News: [["CNN", "wide", "#cc0000"], ["BBC News", "square", "#bb1919"], ["Fox News", "wide", "#003366"], ["Bloomberg", "wide", "#111111"]],
+  Entertainment: [["HBO", "wide", "#111111"], ["AMC", "square", "#ffffff"], ["Comedy Central", "wide", "#f5c518"], ["National Geographic Wild Extra Long Channel Name HD", "wide", "#ffcc00"]],
+  Kids: [["Cartoon Network", "wide", "#ffffff"], ["Nick Jr.", "square", "#ff7a00"], ["Disney Channel", "wide", "#1c3fff"], ["PBS Kids", "square", "#2ec4b6"]],
+};
+const SHOWS = {
+  Sports: ["SportsCenter", "College Football Live", "NFL Total Access", "The Masters Replay", "NBA Today", "UFC Prelims", "Premier League Review"],
+  News: ["The Situation Room", "World News Tonight", "Morning Briefing", "Markets Close", "Anderson Cooper 360", "Newsroom Live", "Global Outlook"],
+  Entertainment: ["Succession", "The Last of Us", "Better Call Saul", "Planet Earth III", "Stand-Up Spotlight", "Mad Men", "Westworld"],
+  Kids: ["Bluey", "Adventure Time", "Paw Patrol", "Wild Kratts", "Gumball", "Arthur", "Daniel Tiger"],
+};
+// A logo as an SVG: "wide" is 3:1, "square" 1:1. `light` draws white lettering with no plate, like a network bug.
+function logoSvg(name, shape, fill, light) {
+  const short = (shape === "wide" && name.length <= 11 ? name : name.replace(/[^A-Za-z]/g, "").slice(0, 3)).toUpperCase();
+  const ink = (hex) => (parseInt(hex.slice(1, 3), 16) * 0.3 + parseInt(hex.slice(3, 5), 16) * 0.6 + parseInt(hex.slice(5, 7), 16) * 0.1 > 150 ? "#111" : "#fff");
+  const [w, h] = shape === "wide" ? [240, 80] : [160, 160];
+  const size = shape === "wide" ? Math.min(58, 220 / (short.length * 0.62)) : 62;
+  return (
+    `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 ${w} ${h}" width="${w}" height="${h}">` +
+    (light ? "" : `<rect width="${w}" height="${h}" rx="${shape === "wide" ? 12 : 80}" fill="${fill}"/>`) +
+    `<text x="${w / 2}" y="${h / 2 + size * 0.35}" text-anchor="middle" font-family="Helvetica, Arial" font-weight="800" font-size="${size}" fill="${light ? "#fff" : ink(fill)}">${short}</text></svg>`
+  );
+}
+function guideMock(real, { hostile = false } = {}) {
+  const T = Date.now(),
+    half = 18e5,
+    base = Math.floor(T / half) * half;
+  const lineup = [],
+    logos = {},
+    guide = [];
+  const order = ["Sports", "News", "Entertainment", "Kids"];
+  // Interleave the groups so a filter has to reach across the list.
+  const flat = [0, 1, 2, 3].flatMap((n) => order.map((g) => [g, GROUPS[g][n]]));
+  flat.forEach(([group, [name, shape, fill]], i) => {
+    const id = i < real.length ? real[i].Id : "fake" + String(i).padStart(2, "0") + "0".repeat(22);
+    const tag = "logo" + i;
+    logos[tag] = logoSvg(name, shape, fill, i % 6 === 5);
+    lineup.push({
+      ...(i < real.length ? real[i] : { Type: "TvChannel", MediaType: "Video", ChannelType: "TV", IsFolder: false }),
+      Id: id,
+      Name: hostile && i === 15 ? "Kids <b>XSS</b> & Co" : name,
+      Number: String(101 + i),
+      Tags: [group],
+      ImageTags: i === 13 ? {} : { Primary: tag },
+    });
+    // Shows of 30-120 min; the airing one started up to 90 min ago, so every channel is mid-show.
+    let t = base - (i % 4) * half;
+    let d = (i % 4 + 2) * half;
+    for (let j = 0; t < T + 6 * 36e5; j++) {
+      const names = SHOWS[group];
+      guide.push({
+        Id: "p" + i + "-" + j,
+        ChannelId: id,
+        Name: names[(i + j) % names.length] + (j % 5 === 4 ? ": The Long Episode Title That Never Quite Ends" : ""),
+        StartDate: new Date(t).toISOString(),
+        EndDate: new Date(t + d).toISOString(),
+      });
+      t += d;
+      d = [2, 1, 3, 4, 2, 1][(i + j) % 6] * half;
+    }
+  });
+  // Channel 14 has no guide at all.
+  const items = guide.filter((p) => p.ChannelId !== lineup[14].Id);
+  const airing = items.filter((p) => Date.parse(p.StartDate) <= T && Date.parse(p.EndDate) > T);
+  return { lineup, airing, guide: items, logos };
+}
+async function routeGuide(page, m) {
+  await page.route("**/LiveTv/Channels*", (route) => route.fulfill({ json: { Items: m.lineup, TotalRecordCount: m.lineup.length } }));
+  await page.route("**/LiveTv/Programs?*", (route) => {
+    const items = route.request().url().includes("IsAiring=true") ? m.airing : m.guide;
+    return route.fulfill({ json: { Items: items, TotalRecordCount: items.length } });
+  });
+  await page.route("**/Items/*/Images/Primary*", (route) => {
+    const svg = m.logos[new URL(route.request().url()).searchParams.get("tag")];
+    return route.fulfill(svg ? { body: svg, contentType: "image/svg+xml" } : { status: 404 });
+  });
+}
+
+async function regressions({ browser, origin, state, vodOnly }) {
+  const open = async (width, setup) => {
+    const context = await browser.newContext({
+      viewport: { width, height: 900 },
+      storageState: state,
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    const seen = { errors: [], channels: 0, images: [], hints: [] };
+    page.on("pageerror", (e) => seen.errors.push(e.message));
+    page.on("console", (m) => m.type() === "error" && seen.errors.push(m.text()));
+    page.on("request", (r) => {
+      const u = new URL(r.url());
+      if (u.pathname === "/LiveTv/Channels") seen.channels++;
+      if (u.pathname === "/Search/Hints") seen.hints.push(u.search);
+    });
+    await page.route("**/*", (route) =>
+      route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort(),
+    );
+    await setup?.(page, seen);
+    await page.goto(origin);
+    await page.locator("#grid").waitFor();
+    return { page, seen, close: () => context.close() };
+  };
+  const focused = (page) => page.evaluate(() => document.activeElement?.dataset?.ui);
+  const hideLive = (page) =>
+    page.route("**/Users/Me", async (route) => {
+      const response = await route.fetch();
+      const me = await response.json();
+      me.Policy = { ...me.Policy, EnableLiveTvAccess: false };
+      await route.fulfill({ response, json: me });
+    });
+  const top = (page) => page.locator('[data-ui="search-top"] strong');
+
+  // Search without Live TV: no guide request, a stale response never wins, keys work.
+  const quiet = await open(1280, hideLive);
+  {
+    const { page, seen } = quiet;
+    await page.keyboard.press("/");
+    await page.waitForFunction(() => document.activeElement?.dataset.ui === "search-input");
+    assert.equal(new URL(page.url()).hash, "#/search");
+    const input = page.locator('[data-ui="search-input"]');
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    await page.route(/\/Search\/Hints\?SearchTerm=sam(&|$)/, async (route) => {
+      await gate;
+      await route.continue();
+    });
+    const held = page.waitForRequest((r) => r.url().includes("SearchTerm=sam"));
+    await input.fill("sam");
+    await held;
+    await input.fill("blue");
+    await top(page).filter({ hasText: "Blue" }).waitFor();
+    release();
+    await page.waitForResponse((r) => r.url().includes("SearchTerm=sam"));
+    await page.waitForTimeout(300);
+    assert.equal(await top(page).textContent(), "Blue", "stale hints overwrote newer results");
+    assert.ok(seen.hints.every((q) => /Limit=36/.test(q)));
+    // Arrow/Enter/Escape: field → result → field, Escape clears, then closes.
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await focused(page), "search-top");
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await focused(page), "search-input");
+    await page.keyboard.press("Escape");
+    assert.equal(await input.inputValue(), "");
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => document.querySelector("#search").hidden);
+    // Enter on a result opens it; Back returns to Search with the results.
+    await page.click('[data-ui="search-entry"]');
+    await input.fill("blue");
+    await top(page).waitFor();
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("Enter");
+    await page.locator('[data-ui="detail-title"]').waitFor();
+    await page.goBack();
+    await top(page).waitFor();
+    assert.equal(seen.channels, 0, "Live TV off: search must not fetch /LiveTv/Channels");
+    assert.deepEqual(seen.errors, []);
+  }
+  await quiet.close();
+
+  // Live TV on: a failed guide fetch is retried, not cached.
+  if (!vodOnly) {
+    let calls = 0;
+    const live = await open(1280, (page) =>
+      page.route("**/LiveTv/Channels", (route) => (calls++ ? route.fallback() : route.abort())),
+    );
+    const { page } = live;
+    await page.keyboard.press("/");
+    const input = page.locator('[data-ui="search-input"]');
+    await input.fill("new");
+    await page.waitForResponse((r) => r.url().includes("SearchTerm=new"));
+    await input.fill("news");
+    await page.locator('[data-ui="search-top"]').filter({ hasText: "News" }).waitFor();
+    assert.equal(calls, 2);
+    assert.equal(live.seen.errors.filter((e) => !/ERR_FAILED/.test(e)).length, 0);
+    await live.close();
+  }
+
+  // Mocked library: mixed hero, hostile BlurHashes, viewport widths, A–Z and Load more.
+  for (const [width, hero, poster] of [[1920, 1920, 480], [390, 780, 280]]) {
+    const mock = await open(width, async (page, seen) => {
+      await page.route("**/Items/*/Images/**", (route) => {
+        seen.images.push(route.request().url());
+        return route.fulfill({ body: PNG, contentType: "image/png" });
+      });
+      await page.route(
+        (u) => u.pathname === "/Items",
+        (route) => {
+          const q = new URL(route.request().url()).searchParams;
+          const types = q.get("IncludeItemTypes");
+          if (types === "Movie,Series")
+            return route.fulfill({ json: { Items: pool, TotalRecordCount: pool.length } });
+          if (types !== "Movie") return route.fallback();
+          const start = +(q.get("StartIndex") || 0);
+          const limit = q.get("Limit") ? +q.get("Limit") : library.length;
+          // Ignores NameStartsWith / NameLessThan, like a server that predates them.
+          return route.fulfill({
+            json: { Items: library.slice(start, start + limit), TotalRecordCount: library.length, StartIndex: start },
+          });
+        },
+      );
+    });
+    const { page, seen } = mock;
+    await page.locator("#grid [data-ui=card]").first().waitFor();
+    const dots = await page.locator(".dot").evaluateAll((d) => d.map((x) => x.ariaLabel));
+    assert.ok(dots.some((d) => /Movie/.test(d)) && dots.some((d) => /Show/.test(d)), "hero is not mixed: " + dots);
+    await page.waitForTimeout(300);
+    const widths = (kind) => seen.images.filter((u) => u.includes("/Images/" + kind)).map((u) => u.match(/maxWidth=(\d+)/)[1]);
+    assert.ok(widths("Backdrop").includes(String(hero)), "hero width " + widths("Backdrop"));
+    assert.ok(widths("Primary").every((w) => w === String(poster)) && widths("Primary").length, "poster width " + widths("Primary"));
+    assert.ok(seen.images.every((u) => /format=jpg/.test(u) && /tag=/.test(u)));
+    // The valid hash paints before the JPEG; malformed ones leave the tile alone.
+    const painted = await page.locator("#grid .art").evaluateAll((a) => a.filter((x) => x.querySelector(":scope > canvas.blur")).length);
+    assert.ok(painted > 0 && painted < 60, "blurhash painted " + painted);
+    if (width === 1920) {
+      assert.equal(await page.locator("#grid [data-ui=card]").count(), 60);
+      await Promise.all([
+        page.waitForRequest((r) => /StartIndex=60/.test(r.url()) && /Limit=60/.test(r.url())),
+        page.click('[data-ui="load-more"]'),
+      ]);
+      await page.waitForFunction(() => document.querySelectorAll("#grid [data-ui=card]").length === 120);
+      await page.click('[data-ui="load-more"]');
+      await page.waitForFunction(() => document.querySelectorAll("#grid [data-ui=card]").length === 130);
+      assert.equal(await page.locator('[data-ui="load-more"]').count(), 0);
+      const names = async () => page.locator("#grid [data-ui=card] strong").allTextContents();
+      await page.locator('[data-ui="az"][data-letter="S"]').click();
+      await page.waitForFunction(() => document.querySelector("#title").textContent.endsWith("· S"));
+      const s = await names();
+      assert.deepEqual(s, library.filter((m) => m.Name.startsWith("S")).map((m) => m.Name));
+      await page.locator('[data-ui="az"][data-letter="#"]').click();
+      await page.waitForFunction(() => document.querySelector("#title").textContent.endsWith("· #"));
+      assert.equal((await names()).length, 10);
+      await page.locator('[data-ui="az"][data-letter=""]').click();
+      await page.waitForFunction(() => document.querySelectorAll("#grid [data-ui=card]").length === 60);
+      // Arrow keys move along the strip; Enter picks.
+      await page.locator('[data-ui="az"][data-letter="G"]').focus();
+      await page.keyboard.press("ArrowRight");
+      assert.equal(await page.evaluate(() => document.activeElement.dataset.letter), "H");
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => document.querySelector("#title").textContent.endsWith("· H"));
+    }
+    assert.deepEqual(seen.errors, []);
+    await mock.close();
+  }
+}
+
+// ---- 1,000 users: admin-only pickers search /account/users instead of drawing 1,000 chips ----
+async function crowdedPickers({ browser, origin, state }) {
+  const people = Array.from({ length: 999 }, (_, i) => {
+    const n = String(i).padStart(3, "0");
+    return { Id: "u" + n, Name: "alice-" + n, Policy: { IsAdministrator: false, MaxParentalRatingScore: i % 2 ? 13 : null } };
+  });
+  const future = () => new Date(Date.now() + 300000).toISOString();
+  for (const width of [1920, 390]) {
+    const context = await browser.newContext({ viewport: { width, height: 900 }, storageState: state });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    const errors = [];
+    const seen = { lookups: [], approve: [], passwords: [], invites: [], revoked: [] };
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (m) => m.type() === "error" && errors.push(m.text()));
+    await page.route("**/*", (route) => (route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort()));
+    let me;
+    const everyone = () => [me, ...people];
+    await page.route(
+      (u) => u.pathname === "/account",
+      async (route) => {
+        const response = await route.fetch();
+        const real = await response.json();
+        me = real.User;
+        await route.fulfill({ response, json: { ...real, Users: everyone().slice(0, 25), UsersTotal: 1000 } });
+      },
+    );
+    let gate = null;
+    await page.route(
+      (u) => u.pathname === "/account/users",
+      async (route) => {
+        const q = new URL(route.request().url()).searchParams;
+        seen.lookups.push(q.toString());
+        const term = (q.get("q") || "").toLowerCase();
+        if (gate?.term === term) await gate.wait;
+        const hits = everyone()
+          .filter((u) => u.Name.toLowerCase().includes(term))
+          .sort((a, b) => (a.Name.toLowerCase() !== term) - (b.Name.toLowerCase() !== term) || !a.Name.toLowerCase().startsWith(term) - !b.Name.toLowerCase().startsWith(term) || a.Name.localeCompare(b.Name));
+        const offset = +(q.get("offset") || 0);
+        await route.fulfill({ json: { Total: hits.length, Items: hits.slice(offset, offset + +(q.get("limit") || 20)) } });
+      },
+    );
+    await page.route("**/account/quickconnect/*", (route) =>
+      route.fulfill({ json: { Code: "123456", DeviceName: "Den TV", AppName: "Neptune", AppVersion: "3.1", ExpiresAt: future() } }),
+    );
+    await page.route("**/QuickConnect/Authorize", (route) => (seen.approve.push(route.request().postDataJSON()), route.fulfill({ json: true })));
+    await page.route("**/account/passwords", (route) => {
+      seen.passwords.push(route.request().postDataJSON());
+      return route.fulfill({ json: { id: "p1", Password: "ABCD-EFGH-JKMN-PQRS", username: "alice-005" } });
+    });
+    let inviteGate = null;
+    await page.route("**/account/invites**", async (route) => {
+      const r = route.request();
+      if (r.method() === "DELETE") return seen.revoked.push(r.url()), route.fulfill({ status: 204 });
+      seen.invites.push(r.postDataJSON());
+      await inviteGate;
+      return route.fulfill({ json: { id: "inv" + seen.invites.length, token: "t".repeat(43), expires_at: future() } });
+    });
+    const tidy = async (label) => {
+      const bad = await page.evaluate(() =>
+        [...document.querySelectorAll("button")]
+          .filter((b) => b.checkVisibility({ visibilityProperty: true }) && b.textContent.trim() && !b.querySelector("svg"))
+          .map((b) => b.textContent.trim()),
+      );
+      assert.deepEqual(bad, [], width + " " + label + ": text buttons without an icon");
+      assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), width + " " + label + ": horizontal overflow");
+    };
+
+    // Quick Connect: a search box, never 1,000 chips; the admin defaults to themself.
+    await page.goto(origin + "/#/connect");
+    await page.locator('[data-ui="connect"]').waitFor();
+    await page.fill("#code", "123456");
+    const profile = page.locator('[data-ui="qc-profile"]');
+    await profile.locator('[data-ui="admin-only"]').getByText("Admin only").waitFor();
+    await profile.getByText("Only administrators can connect a TV for another user.").waitFor();
+    assert.equal(await profile.locator('[data-ui="qc-profile-option"]').count(), 0);
+    assert.equal(await profile.locator('[data-ui="user-pill"]').textContent(), "You · " + me.Name + "Administrator");
+    const search = profile.locator('[data-ui="user-search"]');
+    assert.equal(await search.getAttribute("role"), "combobox");
+    assert.equal(await search.getAttribute("aria-autocomplete"), "list");
+    await search.focus();
+    await profile.getByText("Showing 20 of 1,000 users — type to search").waitFor();
+    assert.equal(await search.getAttribute("aria-expanded"), "true");
+    assert.equal(await profile.locator('[role="option"]').count(), 20);
+    await tidy("quick connect list");
+    // Enter before the first lookup answers neither submits the form nor approves as the admin.
+    let release;
+    await search.blur();
+    gate = { term: "alice-9", wait: new Promise((resolve) => (release = resolve)) };
+    await search.fill("alice-9");
+    assert.equal(await search.getAttribute("aria-expanded"), "false");
+    await search.press("Enter");
+    await page.waitForTimeout(300);
+    assert.deepEqual(seen.approve, [], "Enter during a lookup approved the TV");
+    assert.ok(await page.locator('[data-ui="qc-done"]').isHidden());
+    assert.match(await profile.locator('[data-ui="user-pill"]').textContent(), /^You · /);
+    release();
+    // A slow, older response never replaces a newer one.
+    gate = { term: "alice-7", wait: new Promise((resolve) => (release = resolve)) };
+    await search.fill("alice-7");
+    await page.waitForTimeout(250);
+    await search.fill("alice-742");
+    await profile.locator('[role="option"]').filter({ hasText: "alice-742" }).waitFor();
+    release();
+    gate = null;
+    await page.waitForTimeout(300);
+    assert.deepEqual(await profile.locator('[role="option"] strong').allTextContents(), ["alice-742"]);
+    assert.ok(seen.lookups.some((q) => q === "q=alice-742&limit=20"), seen.lookups.join(" "));
+    await search.press("ArrowDown");
+    await search.press("Enter");
+    assert.equal(await search.getAttribute("aria-expanded"), "false");
+    assert.match(await profile.locator('[data-ui="user-pill"]').textContent(), /^alice-742/);
+    await page.locator('[data-ui="qc-confirm"]').click();
+    await page.locator('[data-ui="qc-done"]').getByText("signing in as alice-742").waitFor();
+    assert.deepEqual(seen.approve, [{ code: "123456", user_id: "u742" }]);
+
+    // App Password: the same search picker drives the account select.
+    await page.getByRole("tab", { name: "App Password" }).click();
+    const owner = page.locator('[data-ui="owner"]');
+    await owner.locator('[data-ui="admin-only"]').waitFor();
+    await owner.getByText("Only administrators can create an app password for another user.").waitFor();
+    assert.ok(await page.locator("#owner").isHidden());
+    const ownerSearch = owner.locator('[data-ui="user-search"]');
+    // With a label filled the form is valid, so only the combobox stops Enter from minting for the old owner.
+    await page.fill("#label", "Den TV");
+    await ownerSearch.fill("alice-9");
+    await ownerSearch.press("Enter");
+    await page.waitForTimeout(300);
+    assert.deepEqual(seen.passwords, [], "Enter during a lookup minted a password");
+    await ownerSearch.fill("alice-005");
+    await owner.locator('[role="option"]').filter({ hasText: "alice-005" }).click();
+    assert.equal(await page.locator("#owner").inputValue(), "u005");
+    await page.click('[data-ui="app-password-create"]');
+    await page.locator("#generated").waitFor();
+    assert.equal(seen.passwords[0].UserId, "u005");
+    await tidy("app password");
+    await page.locator("#creds").getByRole("button", { name: "Done" }).click();
+
+    // Invite: nothing is minted until the admin picks someone; switching or cancelling revokes it.
+    await page.locator('[data-ui="invite-open"]').click();
+    const sheet = page.locator('[data-ui="invite"]');
+    await sheet.locator('[data-ui="admin-only"]').waitFor();
+    assert.deepEqual(seen.invites, []);
+    assert.ok(await sheet.locator('[data-ui="invite-copy"]').isDisabled());
+    await tidy("invite sheet");
+    const inviteSearch = sheet.locator('[data-ui="user-search"]');
+    await inviteSearch.fill("alice-9");
+    await sheet.locator('[role="option"]').filter({ hasText: "alice-900" }).click();
+    await sheet.getByRole("heading", { name: "Invite alice-900" }).waitFor();
+    await sheet.locator('[data-ui="invite-qr"] svg').waitFor();
+    await inviteSearch.fill("alice-901");
+    await inviteSearch.press("Enter");
+    assert.equal(seen.invites.length, 1, "Enter picked a stale option");
+    await sheet.locator('[role="option"]').filter({ hasText: "alice-901" }).waitFor();
+    await inviteSearch.press("Enter");
+    await sheet.getByRole("heading", { name: "Invite alice-901" }).waitFor();
+    await sheet.locator('[data-ui="invite-copy"]:not([disabled])').waitFor();
+    assert.deepEqual(seen.invites, [{ user_id: "u900" }, { user_id: "u901" }]);
+    await sheet.getByRole("button", { name: "Cancel invite" }).click();
+    await page.getByText("Invite cancelled.").waitFor();
+    assert.deepEqual(seen.revoked.map((u) => u.split("/").pop()), ["inv1", "inv2"]);
+    // Cancel while the invite is still being created: it is revoked as soon as it exists.
+    let finish;
+    inviteGate = new Promise((resolve) => (finish = resolve));
+    await page.locator('[data-ui="invite-open"]').click();
+    await sheet.locator('[data-ui="user-search"]').fill("alice-902");
+    await sheet.locator('[role="option"]').filter({ hasText: "alice-902" }).click();
+    await page.waitForFunction(() => document.querySelector('[data-ui="invite-qr"]')?.classList.contains("loading"));
+    await sheet.getByRole("button", { name: "Cancel invite" }).click();
+    await sheet.waitFor({ state: "detached" });
+    finish();
+    inviteGate = null;
+    for (let i = 0; i < 20 && seen.revoked.length < 3; i++) await page.waitForTimeout(50);
+    assert.deepEqual(seen.revoked.map((u) => u.split("/").pop()), ["inv1", "inv2", "inv3"]);
+
+    // Account → Users: a count, a search box and pages of 25.
+    await page.goto(origin + "/");
+    await page.click('[data-tab="Account"]');
+    await page.locator("#usersTitle").getByText("Users · 1,000").waitFor();
+    const rows = page.locator("#users .row");
+    await page.waitForFunction(() => document.querySelectorAll("#users .row").length === 25);
+    await page.locator('[data-ui="users-more"]').click();
+    await page.waitForFunction(() => document.querySelectorAll("#users .row").length === 50);
+    await tidy("users list");
+    assert.equal(await page.locator('[data-ui="users-search"]').getAttribute("placeholder"), "Search 1,000 users…");
+    await page.fill('[data-ui="users-search"]', "alice-74");
+    await page.waitForFunction(() => document.querySelectorAll("#users .row").length === 10);
+    assert.match(await rows.first().textContent(), /^alice-740 · No cap/);
+    assert.ok(await page.locator('[data-ui="users-more"]').isHidden());
+    assert.ok(seen.lookups.some((q) => q === "q=alice-74&limit=25&offset=0"));
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+}
+
+// ---- Live TV player: HUD, channel zapping, touch gestures and the in-player Guide drawer ----
+// The tuner serves one real channel (News); two mock channels share its stream so zapping tunes for real.
+async function liveHud({ browser, origin, state, shots }) {
+  const iso = (ms) => new Date(Date.now() + ms).toISOString();
+  const open = async (viewport, touch) => {
+    const context = await browser.newContext({ viewport, storageState: state, hasTouch: touch });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    const seen = { errors: [], tunes: [], images: [], closed: {}, active: {}, closeDelay: 0 };
+    // A leaked hls instance keeps asking for a lease after the player closed it.
+    page.on("request", (r) => {
+      const id = r.url().match(/LiveStreamId=(\w+)/)?.[1];
+      if (!id) return;
+      if (r.url().includes("/LiveStreams/Close")) seen.closed[id] = Date.now();
+      else (seen.active[id] ??= []).push(Date.now());
+    });
+    page.on("pageerror", (e) => seen.errors.push(e.message));
+    page.on("console", (m) => m.type() === "error" && seen.errors.push(m.text()));
+    const all = (await context.request.get(origin + "/LiveTv/Channels").then((r) => r.json())).Items;
+    const real = all.find((c) => c.Name === "News");
+    const lineup = ["News", "Sports Net", "Movie Channel"].map((n, i) => ({
+      ...all.find((c) => c.Name === n),
+      Number: String(i + 1),
+      ImageTags: [{ Primary: "t-news" }, { Primary: "t-bad" }, {}][i],
+    }));
+    const airing = lineup.map((c, i) => ({
+      Id: "prog" + i,
+      ChannelId: c.Id,
+      Name: ["Evening News", "Match Day", "Late Film"][i],
+      StartDate: iso(-600000),
+      EndDate: iso(600000),
+    }));
+    await page.route("**/*", (route) => (route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort()));
+    await page.route("**/LiveTv/Channels*", (route) => route.fulfill({ json: { Items: lineup, TotalRecordCount: 3 } }));
+    await page.route("**/LiveTv/Programs?*", (route) => route.fulfill({ json: { Items: airing, TotalRecordCount: 3 } }));
+    await page.route("**/Items/*/Images/Primary*", (route) => {
+      const u = new URL(route.request().url());
+      seen.images.push(u.pathname + u.search);
+      // A body that does not decode fires the image's error event without a console error.
+      return route.fulfill(u.searchParams.get("tag") === "t-bad" ? { body: "x", contentType: "image/png" } : { body: WIDE, contentType: "image/png" });
+    });
+    // Slow lease closes widen the rapid-zap race window (seen.closeDelay, ms).
+    await page.route("**/LiveStreams/Close*", async (route) => {
+      if (seen.closeDelay > 0) await new Promise((r) => setTimeout(r, seen.closeDelay));
+      return route.fallback();
+    });
+    page.on("request", (r) => r.url().includes("/PlaybackInfo") && seen.tunes.push(r.url()));
+    await page.goto(origin);
+    await page.click('[data-tab="Live"]');
+    await page.locator('[data-ui="channel"]').first().click();
+    await page.waitForFunction(() => {
+      const v = document.querySelector("video");
+      return !v.paused && v.readyState >= 2;
+    });
+    return { page, seen, context, ids: lineup.map((c) => c.Id), cdp: touch ? await context.newCDPSession(page) : null, close: () => context.close() };
+  };
+  // Segment 404s are the mock provider's ring churn (server side); a leak is requests after Close.
+  const clean = (seen) => {
+    const leaked = Object.keys(seen.closed).filter((id) => (seen.active[id] || []).some((t) => t > seen.closed[id] + 400));
+    assert.deepEqual(leaked, [], "requests for a lease after it was closed (leaked hls instance)");
+    assert.deepEqual(seen.errors.filter((e) => !/status of 404/.test(e)), []);
+  };
+  const title = (page) => page.locator("#player .now-title");
+  const playing = (page) =>
+    page.waitForFunction(() => {
+      const v = document.querySelector("video");
+      window.__t = window.__t ?? [];
+      return !v.paused && v.readyState >= 2;
+    });
+  // The picture keeps moving while an overlay is up.
+  const advancing = async (page) => {
+    const t = await page.locator("video").evaluate((v) => v.currentTime);
+    await page.waitForFunction((t) => { const v = document.querySelector("video"); return !v.paused && v.currentTime > t + 0.3; }, t);
+  };
+  const hud = async (page, label) => {
+    await page.mouse.move(100, 100);
+    // Every visible text button has an icon; nothing overflows sideways.
+    const bad = await page.evaluate(() =>
+      [...document.querySelectorAll("button")]
+        .filter((b) => b.checkVisibility({ visibilityProperty: true }) && b.textContent.trim() && !b.querySelector("svg"))
+        .map((b) => b.textContent.trim()),
+    );
+    assert.deepEqual(bad, [], label + ": text buttons without an icon");
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth), label + ": horizontal overflow");
+    const rects = await page.locator("#player .controls button:visible").evaluateAll((bs) =>
+      bs.map((b) => ({ act: b.dataset.act, h: b.offsetHeight, r: b.getBoundingClientRect().right, l: b.getBoundingClientRect().left })),
+    );
+    for (const b of rects) {
+      assert.equal(b.h, 44, label + ": " + b.act + " is " + b.h + " px tall");
+      assert.ok(b.l >= 0 && b.r <= (await page.evaluate(() => innerWidth)), label + ": " + b.act + " off screen");
+    }
+    return rects;
+  };
+  // The logo image lies completely inside its dark-glass tile, however wide it is.
+  const logoFits = async (page, label) => {
+    await page.waitForFunction(() => document.querySelector("#player .hud-logo img")?.complete);
+    const r = await page.evaluate(() => {
+      const box = document.querySelector("#player .hud-logo").getBoundingClientRect();
+      const img = document.querySelector("#player .hud-logo img").getBoundingClientRect();
+      return { box, img };
+    });
+    const { box, img } = r;
+    assert.ok(img.left >= box.left && img.right <= box.right && img.top >= box.top && img.bottom <= box.bottom, label + ": logo outside tile " + JSON.stringify(r));
+    assert.ok(img.width > 20 && img.height > 5, label + ": logo too small " + JSON.stringify(r));
+  };
+  const swipe = async (page, cdp, [x0, y0], [x1, y1]) => {
+    const at = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+    await at("touchStart", x0, y0);
+    for (let i = 1; i <= 8; i++) await at("touchMove", x0 + ((x1 - x0) * i) / 8, y0 + ((y1 - y0) * i) / 8);
+    await at("touchEnd");
+  };
+
+  // -- desktop 1920x1080: HUD, drawer, keyboard --
+  {
+    const { page, seen, context, ids, close } = await open({ width: 1920, height: 1080 }, false);
+    assert.equal(await title(page).textContent(), "News");
+    await page.mouse.move(300, 300);
+    assert.ok(await page.locator('[data-act="guide"]').isVisible());
+    assert.ok(await page.locator('[data-act="guide"] svg').count());
+    assert.equal(await page.locator('[data-act="guide"]').textContent().then((t) => t.trim()), "Guide");
+    assert.ok(await page.locator('[data-act="ch-prev"]').isVisible());
+    assert.ok(await page.locator('[data-act="ch-next"]').isVisible());
+    assert.ok(await page.locator('[data-act="ch-last"]').isHidden(), "Last Channel waits for a first switch");
+    const pill = page.locator("button.live-pill");
+    assert.ok(await pill.isVisible());
+    assert.match(await pill.textContent(), /LIVE/);
+    assert.match(await page.locator("#player .now-logo img").getAttribute("src"), /format=png&tag=t-news/);
+    await hud(page, "desktop live");
+    await logoFits(page, "desktop");
+    if (shots) await page.waitForTimeout(500).then(() => page.screenshot({ path: shots + "/live-hud-1920.png" }));
+
+    // The Guide button and `g` both open the drawer while the picture keeps playing.
+    await page.mouse.move(300, 300);
+    await page.click('[data-act="guide"]');
+    const drawer = page.locator('[data-ui="live-drawer"]');
+    await drawer.locator('[data-ui="drawer-channel"]').first().waitFor();
+    assert.equal(await drawer.getAttribute("aria-label"), "Channel guide");
+    assert.equal(await drawer.locator('[data-ui="drawer-channel"]').count(), 3);
+    assert.equal(await drawer.locator('[data-ui="drawer-close"] svg').count(), 1);
+    await page.waitForFunction((id) => document.querySelector('[data-ui=live-drawer] [data-id="' + id + '"] .badge'), ids[1]);
+    const rows = drawer.locator('[data-ui="drawer-channel"]');
+    assert.match(await rows.nth(0).locator("img").getAttribute("src"), /\?maxHeight=80&format=png&tag=t-news$/);
+    assert.equal((await rows.nth(1).locator('[data-ui="drawer-logo"]').textContent()).trim(), "2", "broken logo falls back to the number");
+    assert.equal(await rows.nth(1).locator("img").count(), 0);
+    assert.equal((await rows.nth(2).locator('[data-ui="drawer-logo"]').textContent()).trim(), "3");
+    assert.equal(await rows.nth(0).getAttribute("aria-current"), "true");
+    assert.equal(await rows.nth(0).locator(".dr-prog").textContent(), "Evening News");
+    assert.ok((await rows.nth(0).locator(".dr-bar i").evaluate((i) => parseFloat(i.style.width))) > 30);
+    await advancing(page);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    if (shots) await page.waitForTimeout(500).then(() => page.screenshot({ path: shots + "/live-drawer-1920.png" }));
+    // Clicking the playing channel only closes the drawer.
+    const before = seen.tunes.length;
+    await rows.nth(0).click();
+    await page.waitForFunction(() => !("guide" in document.querySelector("#player").dataset));
+    await page.waitForTimeout(300);
+    assert.equal(seen.tunes.length, before, "no re-tune for the playing channel");
+    // `g` opens it, the arrows walk the rows, Enter tunes in place and closes it.
+    await page.keyboard.press("g");
+    await drawer.locator('[data-ui="drawer-channel"]').first().waitFor();
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.id), ids[1]);
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Sports Net");
+    assert.ok(await page.locator("#player").evaluate((p) => "open" in p.dataset), "player stays open");
+    assert.match(await page.locator('[data-ui="zap-banner"]').textContent(), /Ch 2 · Sports Net/);
+    assert.ok(await page.locator('[data-ui="zap-banner"] [data-ui="zap-logo"]').count());
+    await playing(page);
+    assert.ok(await page.locator('[data-act="ch-last"]').isVisible());
+    await hud(page, "desktop live after switch");
+    // Last Channel toggles back and forth.
+    await page.keyboard.press("l");
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "News");
+    await page.mouse.move(300, 300);
+    await page.click('[data-act="ch-last"]');
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Sports Net");
+    // Arrow keys: Down is the next channel, Up the previous; both wrap.
+    await page.keyboard.press("ArrowDown");
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Movie Channel");
+    await page.keyboard.press("PageDown");
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "News");
+    await page.keyboard.press("ArrowUp");
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Movie Channel");
+    await page.mouse.move(300, 300);
+    await page.click('[data-act="ch-next"]');
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "News");
+    await playing(page);
+    // Rapid zaps while the old lease is still closing: each builds on the last, one stream survives.
+    seen.closeDelay = 300;
+    await page.locator("#player").focus();
+    for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowDown");
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Sports Net");
+    seen.closeDelay = 0;
+    await playing(page);
+    const viewers = () => context.request.get(origin + "/LiveTv/Status").then((r) => r.json()).then((j) => j.Viewers.length);
+    for (let i = 0; i < 40 && (await viewers()) !== 1; i++) await page.waitForTimeout(100);
+    assert.equal(await viewers(), 1, "one lease after rapid zaps");
+    await page.waitForTimeout(600);
+    assert.equal(await viewers(), 1);
+    clean(seen);
+    await page.mouse.move(300, 300);
+    await page.click('[data-act="ch-prev"]');
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "News");
+    await playing(page);
+    // Escape closes only the drawer; the second one closes the player.
+    await page.keyboard.press("g");
+    await drawer.locator('[data-ui="drawer-channel"]').first().waitFor();
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !("guide" in document.querySelector("#player").dataset));
+    assert.ok(await page.locator("#player").evaluate((p) => "open" in p.dataset));
+    await advancing(page);
+    // The LIVE button returns to the live edge after a pause.
+    await page.keyboard.press(" ");
+    await page.waitForFunction(() => document.querySelector("video").paused);
+    await page.waitForFunction(() => document.querySelector(".live-pill").hasAttribute("data-behind"));
+    await page.mouse.move(300, 300);
+    await pill.click();
+    await page.waitForFunction(() => !document.querySelector("video").paused);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !document.body.dataset.player);
+    clean(seen);
+    // Let the tuner finish releasing the channel before the next viewer joins it.
+    for (let i = 0; i < 50 && (await viewers()) !== 0; i++) await page.waitForTimeout(100);
+    await page.waitForTimeout(500);
+    await close();
+  }
+
+  // -- phone 390x844: HUD, touch gestures --
+  {
+    const { page, seen, cdp, close } = await open({ width: 390, height: 844 }, true);
+    await page.mouse.move(100, 100);
+    await hud(page, "phone live");
+    await logoFits(page, "phone");
+    assert.ok(await page.locator('[data-act="guide"]').isVisible());
+    // Brand-new player: the dock sits above the iOS URL pill, so the bottom edge keeps breathing room.
+    const gap = await page.evaluate(() => innerHeight - document.querySelector('[data-act="toggle"]').getBoundingClientRect().bottom);
+    assert.ok(gap >= 20, "bottom breathing room " + gap);
+    if (shots) await page.waitForTimeout(500).then(() => page.screenshot({ path: shots + "/live-hud-390.png" }));
+    const same = async (name) => {
+      await page.waitForTimeout(500);
+      assert.equal(await title(page).textContent(), name);
+    };
+    // Edge starts are left to the browser: left, right and bottom edges do nothing.
+    await swipe(page, cdp, [8, 600], [8, 400]);
+    await swipe(page, cdp, [383, 400], [150, 400]);
+    await swipe(page, cdp, [195, 840], [195, 640]);
+    await same("News");
+    assert.equal(await page.locator('[data-ui="live-drawer"]').evaluate((d) => d.inert), true);
+    // Swipe up: next channel, with the zap banner.
+    await swipe(page, cdp, [195, 600], [195, 420]);
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Sports Net");
+    assert.match(await page.locator('[data-ui="zap-banner"]').textContent(), /Ch 2 · Sports Net/);
+    await playing(page);
+    // Swipe down: previous channel.
+    await swipe(page, cdp, [195, 420], [195, 600]);
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "News");
+    await playing(page);
+    // Right-to-left opens the guide; the picture goes on playing.
+    await swipe(page, cdp, [300, 400], [100, 410]);
+    await page.waitForFunction(() => "guide" in document.querySelector("#player").dataset);
+    await page.locator('[data-ui="drawer-channel"]').first().waitFor();
+    await advancing(page);
+    assert.ok(await page.evaluate(() => document.documentElement.scrollWidth <= innerWidth));
+    await page.waitForFunction(() => Math.abs(document.querySelector('[data-ui="live-drawer"]').getBoundingClientRect().right - innerWidth) < 1);
+    // A long channel name ends in an ellipsis; the drawer never scrolls sideways.
+    await page.locator('[data-ui="drawer-channel"] strong').first().evaluate((e) => (e.lastChild.textContent = "US: Cartoon Network (Italian Feed HD Backup)"));
+    const clip = await page.locator('[data-ui="drawer-channel"] strong').first().evaluate((e) => ({ o: getComputedStyle(e).textOverflow, sw: e.scrollWidth, cw: e.clientWidth }));
+    assert.equal(clip.o, "ellipsis");
+    assert.ok(clip.sw > clip.cw, "long name is clipped by the ellipsis");
+    assert.ok(await page.locator('[data-ui="live-drawer"]').evaluate((d) => d.scrollWidth <= d.clientWidth), "drawer overflows sideways");
+    const box = await page.locator('[data-ui="live-drawer"]').boundingBox();
+    assert.ok(Math.abs(box.width - 335.4) < 1 && Math.abs(box.x + box.width - 390) < 1, "drawer is min(380px, 86vw)");
+    if (shots) await page.waitForTimeout(500).then(() => page.screenshot({ path: shots + "/live-drawer-390.png" }));
+    // Swiping up inside the open drawer does not zap; left-to-right closes it.
+    await swipe(page, cdp, [200, 600], [200, 400]);
+    await same("News");
+    await swipe(page, cdp, [150, 300], [330, 310]);
+    await page.waitForFunction(() => !("guide" in document.querySelector("#player").dataset));
+    // A tap on the dimmed backdrop closes it too.
+    await swipe(page, cdp, [300, 400], [100, 410]);
+    await page.waitForFunction(() => "guide" in document.querySelector("#player").dataset);
+    await page.mouse.click(20, 300);
+    await page.waitForFunction(() => !("guide" in document.querySelector("#player").dataset));
+    await page.locator("#player").focus();
+    // Landscape keeps the dock on one row.
+    await page.setViewportSize({ width: 844, height: 390 });
+    await hud(page, "phone landscape");
+    await page.setViewportSize({ width: 390, height: 844 });
+    assert.ok(seen.tunes.length >= 3);
+    clean(seen);
+    // Close the player so the tuner lease goes back before the context is dropped.
+    await page.mouse.move(100, 100);
+    await page.click("#stop");
+    await page.waitForFunction(() => !document.body.dataset.player);
+    await close();
+  }
+}
+
+// ---- Live TV picker, in-player Guide drawer and foldable postures (16 mock channels, 4 M3U groups) ----
+async function liveGuide({ browser, origin, state }) {
+  const seed = await browser.newContext({ storageState: state });
+  const real = (await seed.request.get(origin + "/LiveTv/Channels").then((r) => r.json())).Items;
+  await seed.close();
+  const mock = guideMock(["Sports Net", "News", "Movie Channel"].map((n) => real.find((c) => c.Name === n)), { hostile: true });
+  const open = async (viewport, { query = "", touch = false, init, tab = true } = {}) => {
+    const context = await browser.newContext({ viewport, storageState: state, hasTouch: touch });
+    const page = await context.newPage();
+    page.setDefaultTimeout(8000);
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    page.on("console", (m) => m.type() === "error" && !/status of 404|ERR_FAILED/.test(m.text()) && errors.push(m.text()));
+    await page.route("**/*", (route) => (route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort()));
+    await routeGuide(page, mock);
+    if (init) await page.addInitScript(init);
+    await page.goto(origin + "/" + query);
+    if (tab) {
+      await page.click('[data-tab="Live"]');
+      await page.locator('[data-ui="channel"]').first().waitFor();
+    }
+    return { page, context, errors };
+  };
+  const shown = (page) => page.evaluate(() => [...document.querySelectorAll('[data-ui="channel"]')].filter((b) => !b.hidden).length);
+  const overflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
+  const playing = (page) =>
+    page.waitForFunction(() => {
+      const v = document.querySelector("video");
+      return !v.paused && v.readyState >= 2;
+    });
+  const textButtonsHaveIcons = (page, label) =>
+    page.evaluate(() =>
+      [...document.querySelectorAll("button")]
+        .filter((b) => b.checkVisibility({ visibilityProperty: true }) && b.textContent.trim() && !b.querySelector("svg"))
+        .map((b) => b.textContent.trim()),
+    ).then((bad) => assert.deepEqual(bad, [], label + ": text buttons without an icon"));
+  // The image lies inside its tile's padding box.
+  const fits = async (page, tile, pad, label) => {
+    await page.waitForFunction((t) => document.querySelector(t + " img")?.complete, tile);
+    const r = await page.evaluate((t) => {
+      const box = document.querySelector(t);
+      const img = box.querySelector("img").getBoundingClientRect();
+      const b = box.getBoundingClientRect();
+      return { w: box.offsetWidth, h: box.offsetHeight, pad: parseFloat(getComputedStyle(box).paddingLeft), dl: img.left - b.left, dt: img.top - b.top, dr: b.right - img.right, db: b.bottom - img.bottom };
+    }, tile);
+    assert.equal(r.pad, pad, label + ": tile padding");
+    for (const d of [r.dl, r.dt, r.dr, r.db]) assert.ok(d >= pad - 0.6, label + ": logo touches the tile edge " + JSON.stringify(r));
+    return r;
+  };
+  const stop = async (page) => {
+    await page.click("#stop").catch(() => {});
+    await page.waitForFunction(() => !document.body.dataset.player);
+  };
+
+  // ---- 1920 x 1080: Guide timeline, filter, groups, Grid toggle ----
+  {
+    const { page, context, errors } = await open({ width: 1920, height: 1080 });
+    await page.evaluate(() => localStorage.removeItem("corrosion.live.view"));
+    await page.reload();
+    await page.click('[data-tab="Live"]');
+    await page.locator('[data-ui="channel"]').first().waitFor();
+    const rows = page.locator('[data-ui="channel"]');
+    assert.equal(await rows.count(), 16);
+    assert.equal(await page.locator('[data-ui="live-count"]').textContent(), "16 channels");
+    assert.ok(await page.locator('[data-ui="live-axis"]').isVisible(), "wide screens default to the Guide timeline");
+    assert.equal(await page.locator(".ticks span").count(), 6, "six half-hour columns");
+    const geo = await page.evaluate(() => {
+      const r = [...document.querySelectorAll('[data-ui="channel"]')].map((b) => b.getBoundingClientRect());
+      return { h: r[0].height, fit: r.filter((x) => x.bottom <= innerHeight).length };
+    });
+    assert.ok(geo.h >= 62 && geo.h <= 66, "row is " + geo.h + " px tall");
+    assert.ok(geo.fit >= 11, "only " + geo.fit + " channels fit at 1080p");
+    assert.ok((await overflow(page)) <= 0, "1920: horizontal overflow");
+    // One focusable button per channel; the current block carries the programme and its progress.
+    assert.equal(await page.locator('[data-ui="channel"] [data-ui="channel-program"]').count(), 16);
+    assert.ok((await page.locator('[data-ui="channel"] [data-ui="program-progress"] i').count()) >= 15);
+    assert.ok((await page.locator('[data-ui="channel-next"]').count()) >= 15);
+    assert.equal(await rows.nth(14).locator('[data-ui="channel-program"]').textContent(), "No guide data");
+    assert.equal(await page.locator('[data-ui="channel"] b').count(), 0, "channel names are text, never markup");
+    assert.ok((await rows.nth(15).textContent()).includes("<b>XSS</b>"));
+    const tile = await fits(page, '[data-ui="channel"] .logo', 6, "timeline");
+    assert.equal([tile.w, tile.h].join("x"), "44x44");
+    await textButtonsHaveIcons(page, "live picker");
+    // Later / Earlier / Now move the 3 h window.
+    const ticks = () => page.locator(".ticks span").allTextContents();
+    const first = await ticks();
+    assert.ok(await page.locator('[data-ui="live-now"]').isHidden());
+    await page.click('[aria-label="Later"]');
+    const later = await ticks();
+    assert.notDeepEqual(later, first);
+    assert.equal(later[0], first[2], "Later shifts the axis by one hour");
+    assert.ok(await page.locator('[data-ui="live-now"]').isVisible());
+    await page.click('[data-ui="live-now"]');
+    assert.deepEqual(await ticks(), first);
+    // Filter: name, number, programme; clear button; empty state.
+    const input = page.locator('[data-ui="live-filter"]');
+    assert.ok(await page.locator('[data-ui="live-filter-clear"]').isHidden());
+    await input.fill("espn");
+    assert.equal(await shown(page), 1);
+    assert.equal(await page.locator('[data-ui="live-count"]').textContent(), "1 of 16 channels");
+    assert.ok(await page.locator('[data-ui="live-filter-clear"]').isVisible());
+    await page.click('[data-ui="live-filter-clear"]');
+    assert.equal(await shown(page), 16);
+    assert.equal(await input.inputValue(), "");
+    await input.fill("103");
+    assert.equal(await shown(page), 1, "channel numbers match");
+    await input.fill("World News");
+    assert.ok((await shown(page)) >= 1, "the airing programme matches");
+    await input.fill("zzzz");
+    assert.equal(await shown(page), 0);
+    assert.ok(await page.locator('[data-ui="live-no-match"]').isVisible());
+    await page.click('[data-ui="live-filter-clear"]');
+    assert.ok(await page.locator('[data-ui="live-no-match"]').isHidden());
+    // Categories: All plus four groups; each narrows the list.
+    const pills = page.locator('[data-ui="live-group"]');
+    assert.deepEqual(await pills.allTextContents(), ["All", "Sports", "News", "Entertainment", "Kids"]);
+    await pills.filter({ hasText: "Kids" }).click();
+    assert.equal(await shown(page), 4);
+    assert.equal(await pills.filter({ hasText: "Kids" }).getAttribute("aria-pressed"), "true");
+    assert.equal(await pills.first().getAttribute("aria-pressed"), "false");
+    await pills.filter({ hasText: "News" }).click();
+    assert.equal(await shown(page), 4);
+    await pills.first().click();
+    assert.equal(await shown(page), 16);
+    // Keyboard: `/` focuses the filter, Down walks into the list, Escape clears, Page keys jump.
+    await page.locator("h1.page-title").click();
+    await page.keyboard.press("/");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter");
+    await page.keyboard.type("cnn");
+    assert.equal(await shown(page), 1);
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "channel");
+    await page.keyboard.press("Escape");
+    assert.equal(await shown(page), 16, "Escape clears the filter from the list");
+    assert.equal(await page.locator("#search:visible").count(), 0, "/ must not open Search on this screen");
+    await rows.first().focus();
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.id), await rows.nth(1).getAttribute("data-id"));
+    await page.keyboard.press("PageDown");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.id), await rows.nth(9).getAttribute("data-id"));
+    await page.keyboard.press("PageUp");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.id), await rows.nth(1).getAttribute("data-id"));
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter", "Up from the first row returns to the filter");
+    await input.fill("x");
+    await page.keyboard.press("Escape");
+    assert.equal(await input.inputValue(), "");
+    // Grid view: dense cards, saved choice, no sideways scroll.
+    await page.click('[data-ui="live-view"][data-view="grid"]');
+    assert.equal(await page.locator(".tl").getAttribute("data-view"), "grid");
+    assert.ok(await page.locator('[data-ui="live-axis"]').isHidden().catch(() => true));
+    const grid = await page.evaluate(() => {
+      const r = [...document.querySelectorAll('[data-ui="channel"]')].map((b) => b.getBoundingClientRect());
+      return { cols: new Set(r.map((x) => Math.round(x.left))).size, fit: r.filter((x) => x.bottom <= innerHeight).length, w: r[0].width };
+    });
+    assert.ok(grid.cols >= 4 && grid.fit >= 12 && grid.w >= 280, JSON.stringify(grid));
+    assert.ok((await overflow(page)) <= 0, "1920 grid: horizontal overflow");
+    assert.equal(await page.evaluate(() => localStorage.getItem("corrosion.live.view")), "grid");
+    assert.equal(await page.locator('[data-ui="channel"] [data-ui="program-progress"]').count(), 16);
+    await fits(page, '[data-ui="channel"] .logo', 6, "grid");
+    await textButtonsHaveIcons(page, "live grid");
+    await page.reload();
+    await page.click('[data-tab="Live"]');
+    await page.locator('[data-ui="channel"]').first().waitFor();
+    assert.equal(await page.locator(".tl").getAttribute("data-view"), "grid", "the view survives a reload");
+    await page.click('[data-ui="live-view"][data-view="timeline"]');
+    assert.equal(await page.locator(".tl").getAttribute("data-view"), "timeline");
+    assert.equal(await page.evaluate(() => localStorage.getItem("corrosion.live.view")), "timeline");
+    assert.deepEqual(errors, []);
+
+    // The axis keeps keyboard focus when it is rebuilt (the 60 s refresh rebuilds it too).
+    await page.locator('[aria-label="Later"]').focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Later");
+    // Pressing Later again reaches +2h and disables it: focus moves to an enabled axis button, not <body>.
+    const onAxis = () => page.evaluate(() => { const a = document.activeElement; return a.tagName === "BUTTON" && !!a.closest(".axis") && !a.disabled; });
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator('[aria-label="Later"]').isDisabled(), true);
+    assert.ok(await onAxis(), "focus fell off the axis at +2h");
+    // Now disappears at 0; Earlier disables at 0. Neither strands focus.
+    await page.locator('[data-ui="live-now"]').focus();
+    await page.keyboard.press("Enter");
+    assert.ok(await page.locator('[data-ui="live-now"]').isHidden());
+    assert.ok(await onAxis(), "focus fell off the axis when Now vanished");
+    await page.locator('[aria-label="Later"]').focus();
+    await page.keyboard.press("Enter");
+    await page.locator('[aria-label="Earlier"]').focus();
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator('[aria-label="Earlier"]').isDisabled(), true);
+    assert.ok(await onAxis(), "focus fell off the axis at Now");
+    // Refresh channels keeps the typed filter, and a group that vanished never traps the list.
+    let channelsNow = mock.lineup;
+    await page.route("**/LiveTv/Channels*", (route) => route.fulfill({ json: { Items: channelsNow, TotalRecordCount: channelsNow.length } }));
+    const reload = async () => {
+      await page.click('[data-ui="refresh-channels"]');
+      await page.getByText("Channels refreshed.").waitFor();
+    };
+    await input.fill("cnn");
+    await reload();
+    assert.equal(await input.inputValue(), "cnn", "Refresh channels keeps the filter");
+    assert.equal(await shown(page), 1);
+    await input.fill("");
+    await pills.filter({ hasText: "Kids" }).click();
+    assert.equal(await shown(page), 4);
+    channelsNow = mock.lineup.map((c, i) => ({ ...c, Tags: [i % 2 ? "News" : "Sports"] }));
+    await reload();
+    assert.equal(await shown(page), 16, "a vanished group is dropped, not kept as a hidden filter");
+    assert.deepEqual(await pills.allTextContents(), ["All", "Sports", "News"]);
+    assert.equal(await pills.first().getAttribute("aria-pressed"), "true");
+    await pills.filter({ hasText: "News" }).click();
+    channelsNow = mock.lineup.map((c) => ({ ...c, Tags: ["Sports"] }));
+    await reload();
+    assert.equal(await shown(page), 16, "one group left: the pills hide and every channel shows");
+    assert.ok(await page.locator(".pills").isHidden());
+    // A slow reload never pulls focus back from the field the user moved to meanwhile.
+    await page.route("**/LiveTv/Refresh", async (route) => {
+      await new Promise((r) => setTimeout(r, 600));
+      await route.fulfill({ status: 204 });
+    });
+    await page.click('[data-ui="refresh-channels"]');
+    await input.focus();
+    await page.getByText("Channels refreshed.").waitFor();
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter", "reload stole focus");
+    await page.unroute("**/LiveTv/Refresh");
+    channelsNow = mock.lineup;
+    await reload();
+    assert.deepEqual(await pills.allTextContents(), ["All", "Sports", "News", "Entertainment", "Kids"]);
+    assert.equal(await shown(page), 16);
+
+    // ---- in-player Guide drawer ----
+    await rows.first().click();
+    await playing(page);
+    await page.mouse.move(100, 100);
+    await page.click('[data-act="guide"]');
+    const drawer = page.locator('[data-ui="live-drawer"]');
+    const dRows = drawer.locator('[data-ui="drawer-channel"]');
+    await dRows.first().waitFor();
+    assert.equal(await dRows.count(), 16);
+    const filter = drawer.locator('[data-ui="drawer-filter"]');
+    assert.ok(await filter.isVisible());
+    const row = await dRows.first().boundingBox();
+    assert.ok(row.height >= 56 && row.height <= 68, "drawer row is " + row.height + " px");
+    // The tuned row is a raised glass card with a LIVE badge: no edge bar, no play arrow.
+    const active = drawer.locator("[aria-current]");
+    assert.equal(await active.count(), 1);
+    const shadow = await active.evaluate((e) => getComputedStyle(e).boxShadow);
+    assert.ok(!/(^|\s)3px 0px 0px/.test(shadow), "crescent shadow: " + shadow);
+    assert.ok(/inset/.test(shadow), "inner ring: " + shadow);
+    assert.ok(await active.locator('[data-ui="live-badge"]').isVisible());
+    assert.equal(await drawer.locator('[data-ui="live-badge"]').count(), 1);
+    assert.equal(await active.locator(".dr-go").count(), 0, "no play arrow on the playing channel");
+    assert.ok((await dRows.nth(1).locator(".dr-go").count()) === 1);
+    const dTile = await fits(page, '[data-ui="drawer-channel"] .dr-logo', 5, "drawer");
+    assert.equal([dTile.w, dTile.h].join("x"), "42x42");
+    await textButtonsHaveIcons(page, "drawer");
+    assert.ok(await drawer.evaluate((d) => d.scrollWidth <= d.clientWidth), "drawer overflows sideways");
+    // Typing never reaches a player hotkey; the list filters; Escape clears, then closes.
+    const state0 = await page.evaluate(() => ({ muted: document.querySelector("video").muted, paused: document.querySelector("video").paused }));
+    await filter.click();
+    await page.keyboard.type("gmfls ");
+    assert.equal(await filter.inputValue(), "gmfls ");
+    assert.deepEqual(await page.evaluate(() => ({ muted: document.querySelector("video").muted, paused: document.querySelector("video").paused })), state0, "hotkeys fired while typing");
+    assert.equal(await dRows.count(), 0);
+    assert.equal(await drawer.locator('[data-ui="no-match"]').textContent(), "No matching channels");
+    await filter.fill("news");
+    const names = await dRows.evaluateAll((r) => r.map((x) => x.textContent.toLowerCase()));
+    assert.ok(names.length >= 3 && names.every((t) => t.includes("news")), names.join("|"));
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "drawer-channel");
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "drawer-filter");
+    await page.keyboard.press("Escape");
+    assert.equal(await filter.inputValue(), "");
+    assert.equal(await dRows.count(), 16);
+    assert.ok(await page.evaluate(() => "guide" in document.querySelector("#player").dataset), "first Escape only clears the filter");
+    await filter.fill("x");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    assert.ok(await page.evaluate(() => !("guide" in document.querySelector("#player").dataset) && "open" in document.querySelector("#player").dataset), "Escape closes the drawer, not the player");
+    await page.click('[data-act="guide"]');
+    assert.equal(await filter.inputValue(), "", "closing the drawer clears the filter");
+    // Enter tunes the first match.
+    await filter.fill("hbo");
+    await page.keyboard.press("Enter");
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "HBO");
+    assert.ok(await page.evaluate(() => !("guide" in document.querySelector("#player").dataset)));
+    await playing(page);
+    await stop(page);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+
+  // ---- 390 x 844: compact list, no sideways scroll ----
+  {
+    const { page, context, errors } = await open({ width: 390, height: 844 }, { touch: true });
+    assert.equal(await page.locator(".tl").getAttribute("data-view"), "list");
+    assert.ok(await page.locator('[data-ui="live-view"]').first().isHidden(), "the view switcher needs a wide screen");
+    assert.ok(await page.locator('[data-ui="live-axis"]').count() === 0);
+    const m = await page.evaluate(() => {
+      const r = [...document.querySelectorAll('[data-ui="channel"]')].map((b) => b.getBoundingClientRect());
+      return { h: r[0].height, fit: r.filter((x) => x.bottom <= innerHeight).length };
+    });
+    assert.ok(m.fit >= 8 && m.h <= 76, JSON.stringify(m));
+    assert.ok((await overflow(page)) <= 0, "390: horizontal overflow");
+    assert.equal(await page.locator('[data-ui="live-group"]').count(), 5);
+    const t = await fits(page, '[data-ui="channel"] .logo', 6, "phone");
+    assert.equal(t.w, 46);
+    // No play circle takes room from the row.
+    assert.equal(await page.locator('[data-ui="channel"] .tune').first().evaluate((e) => getComputedStyle(e).position), "absolute");
+    await page.locator('[data-ui="live-filter"]').fill("kids");
+    assert.ok((await shown(page)) >= 0);
+    await page.locator('[data-ui="live-filter"]').fill("");
+    await page.locator('[data-ui="live-group"]').filter({ hasText: "Sports" }).click();
+    assert.equal(await shown(page), 4);
+    assert.ok((await overflow(page)) <= 0);
+    await textButtonsHaveIcons(page, "phone list");
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+
+  // ---- foldables ----
+  const hinge = (page) =>
+    page.evaluate(() => {
+      const p = document.querySelector("#player");
+      const px = (n) => parseFloat(getComputedStyle(p).getPropertyValue(n));
+      const r = (s) => document.querySelector(s).getBoundingClientRect();
+      return { posture: p.dataset.posture, topBottom: px("--seg-top-h"), botTop: px("--seg-bot-top"), botH: px("--seg-bot-h"), video: r("#player video"), deck: r('[data-ui="duo-deck"]'), vh: innerHeight, vw: innerWidth };
+    });
+  const clearOfHinge = (page, from, to) =>
+    page.evaluate(([from, to]) => {
+      const rect = (e) => e.getBoundingClientRect();
+      return [...document.querySelectorAll("#player *")]
+        .filter((e) => e.checkVisibility({ visibilityProperty: true, opacityProperty: false }) && rect(e).width > 0 && rect(e).height > 0)
+        .filter((e) => rect(e).top < to - 0.5 && rect(e).bottom > from + 0.5 && !e.closest("svg"))
+        .map((e) => e.tagName + "." + e.className);
+    }, [from, to]);
+  // Tuned straight from Search, before the Live screen ever loaded: the deck fills once the lineup arrives.
+  {
+    const { page, context, errors } = await open({ width: 720, height: 1114 }, { query: "?posture=clamshell", touch: true, tab: false });
+    await page.click('[data-ui="search-entry"]');
+    await page.locator('[data-ui="search-input"]').fill("espn");
+    // An exact channel name is the Top Result.
+    await page.locator('[data-ui="search-group"][data-kind="top"] button').click();
+    await playing(page);
+    await page.waitForFunction(() => document.querySelectorAll('[data-ui="deck-channel"]').length === 16);
+    assert.equal(await page.locator('[data-ui="deck-channel"][aria-current]').getAttribute("data-id"), mock.lineup[0].Id);
+    await page.tap('[data-deck="close"]');
+    await page.waitForFunction(() => !document.body.dataset.player);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+  // Surface Duo, clamshell: the picture stays above the hinge, the deck below it.
+  {
+    const { page, context, errors } = await open({ width: 720, height: 1114 }, { query: "?posture=clamshell", touch: true });
+    await page.locator('[data-ui="channel"]').first().tap();
+    await playing(page);
+    const g = await hinge(page);
+    assert.equal(g.posture, "clamshell");
+    assert.equal([g.topBottom, g.botTop, g.botH].join(","), "540,574,540", "Duo geometry: 540 + 34 px hinge + 540");
+    assert.ok(g.video.bottom <= g.topBottom + 0.5 && g.video.top >= 0, "video crosses the hinge " + JSON.stringify(g.video));
+    assert.ok(g.deck.top >= g.botTop - 0.5 && g.deck.bottom <= g.vh + 0.5, "deck crosses the hinge " + JSON.stringify(g.deck));
+    assert.deepEqual(await clearOfHinge(page, g.topBottom, g.botTop), [], "nothing sits on the hinge");
+    assert.ok(await page.locator('[data-act="guide"]').isHidden(), "no drawer button beside a deck");
+    assert.ok(await page.locator("#player .chrome").isHidden(), "the picture screen carries no overlay bar");
+    assert.ok((await overflow(page)) <= 0);
+    await textButtonsHaveIcons(page, "clamshell");
+    // The deck never auto-hides; the chrome does.
+    await page.waitForFunction(() => !document.querySelector("#player").hasAttribute("data-chrome"), null, { timeout: 7000 });
+    assert.ok(await page.locator('[data-ui="duo-deck"]').isVisible(), "deck hid with the chrome");
+    assert.equal(await page.locator('[data-ui="deck-channel"]').count(), 16);
+    assert.equal(await page.locator('[data-ui="deck-title"]').textContent(), "ESPN");
+    assert.equal(await page.locator('[data-ui="deck-live"]').isVisible(), true);
+    const deckRow = await page.locator('[data-ui="deck-channel"]').first().boundingBox();
+    assert.ok(deckRow.height >= 56 && deckRow.height <= 70);
+    await fits(page, '[data-ui="deck-channel"] .dr-logo', 5, "deck");
+    // Filter on the lower screen; typing never mutes or pauses.
+    const deckFilter = page.locator('[data-ui="deck-filter"]');
+    await deckFilter.tap();
+    await page.keyboard.type("mad ");
+    assert.equal(await page.evaluate(() => document.querySelector("video").muted), false);
+    assert.equal(await page.evaluate(() => document.querySelector("video").paused), false);
+    await deckFilter.fill("");
+    await deckFilter.fill("hbo");
+    assert.equal(await page.locator('[data-ui="deck-channel"]').count(), 1);
+    await page.keyboard.press("Escape");
+    assert.equal(await page.locator('[data-ui="deck-channel"]').count(), 16);
+    // Tapping a channel on the lower screen zaps the top screen.
+    await page.locator('[data-ui="deck-channel"]').filter({ hasText: "HBO" }).tap();
+    await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "HBO");
+    await playing(page);
+    assert.equal(await page.locator('[data-ui="deck-title"]').textContent(), "HBO");
+    assert.equal(await page.locator('[data-ui="deck-channel"][aria-current]').getAttribute("data-id"), mock.lineup[2].Id);
+    assert.equal(await page.locator('[data-ui="deck-channel"] [data-ui="live-badge"]').count(), 1);
+    assert.ok((await page.locator('[data-deck="ch-last"]').isVisible()), "Last channel appears after a zap");
+    const g2 = await hinge(page);
+    assert.ok(g2.video.bottom <= g2.topBottom + 0.5 && g2.deck.top >= g2.botTop - 0.5);
+    // Transport lives on the deck, too.
+    await page.locator('[data-deck="mute"]').tap();
+    assert.equal(await page.evaluate(() => document.querySelector("video").muted), true);
+    await page.locator('[data-deck="mute"]').tap();
+    await page.locator('[data-deck="toggle"]').tap();
+    assert.equal(await page.evaluate(() => document.querySelector("video").paused), true);
+    await page.locator('[data-deck="toggle"]').tap();
+    await playing(page);
+    const sizes = await page.locator('[data-ui="duo-deck"] .deck-controls button:visible').evaluateAll((b) => b.map((x) => x.offsetHeight));
+    assert.ok(sizes.length >= 6 && sizes.every((h) => h >= 48), "deck targets: " + sizes);
+    await page.tap('[data-deck="close"]');
+    await page.waitForFunction(() => !document.body.dataset.player);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+  // Foldables that report segments to JS: a Fold's 0 px crease, and a folded tabletop with no segments yet.
+  {
+    const segs = () => {
+      Object.defineProperty(window.visualViewport, "segments", { configurable: true, get: () => [new DOMRect(0, 0, 700, 380), new DOMRect(0, 420, 700, 380)] });
+    };
+    const { page, context } = await open({ width: 700, height: 800 }, { touch: true, init: segs });
+    await page.locator('[data-ui="channel"]').first().tap();
+    await playing(page);
+    const g = await hinge(page);
+    assert.equal([g.posture, g.topBottom, g.botTop, g.botH].join(","), "clamshell,380,420,380", "exact segment boxes win");
+    assert.ok(g.video.bottom <= 380.5 && g.deck.top >= 419.5);
+    await page.tap('[data-deck="close"]');
+    await context.close();
+  }
+  {
+    const fold = () => {
+      Object.defineProperty(navigator, "devicePosture", { configurable: true, value: { type: "folded", addEventListener() {} } });
+    };
+    const { page, context } = await open({ width: 700, height: 800 }, { touch: true, init: fold });
+    await page.locator('[data-ui="channel"]').first().tap();
+    await playing(page);
+    const g = await hinge(page);
+    assert.equal([g.posture, g.topBottom, g.botTop, g.botH].join(","), "clamshell,400,400,400", "folded tabletop splits 50/50");
+    assert.ok(g.video.bottom <= 400.5 && g.deck.top >= 399.5);
+    await page.tap('[data-deck="close"]');
+    await context.close();
+  }
+  // Book: side by side. The picture is left of the fold, the deck right of it.
+  {
+    const { page, context } = await open({ width: 1114, height: 720 }, { query: "?posture=book", touch: true });
+    await page.locator('[data-ui="channel"]').first().tap();
+    await playing(page);
+    const b = await page.evaluate(() => {
+      const p = document.querySelector("#player");
+      const px = (n) => parseFloat(getComputedStyle(p).getPropertyValue(n));
+      const r = (s) => document.querySelector(s).getBoundingClientRect();
+      return { posture: p.dataset.posture, left: px("--seg-left-w"), right: px("--seg-right-left"), video: r("#player video"), deck: r('[data-ui="duo-deck"]') };
+    });
+    assert.equal(b.posture, "book");
+    assert.equal([b.left, b.right].join(","), "540,574");
+    assert.ok(b.video.right <= b.left + 0.5, "picture crosses the fold");
+    assert.ok(await page.locator("#player .chrome").isHidden(), "the picture screen carries no overlay bar");
+    assert.ok(b.deck.left >= b.right - 0.5, "deck crosses the fold");
+    assert.ok(await page.locator('[data-ui="deck-channel"]').first().isVisible());
+    await page.tap('[data-deck="close"]');
+    await context.close();
+  }
+  // Tent: one compact landscape screen. Edge-to-edge picture, 48 px targets clear of the bottom edge.
+  {
+    const { page, context, errors } = await open({ width: 720, height: 540 }, { touch: true });
+    await page.locator('[data-ui="channel"]').first().tap();
+    await playing(page);
+    await page.mouse.move(100, 100);
+    assert.equal(await page.evaluate(() => document.querySelector("#player").dataset.posture), "tent");
+    assert.ok(await page.locator('[data-ui="duo-deck"]').isHidden());
+    await page.waitForFunction(() => getComputedStyle(document.querySelector("#player")).transform === "none");
+    const v = await page.locator("#player video").boundingBox();
+    assert.ok([v.x, v.y].every((n) => Math.abs(n) < 1) && Math.abs(v.width - 720) < 1 && Math.abs(v.height - 540) < 1, "full-bleed picture " + JSON.stringify(v));
+    const t = await page.locator("#player .controls button:visible").evaluateAll((bs) => bs.map((b) => ({ h: b.offsetHeight, w: b.offsetWidth, b: b.getBoundingClientRect().bottom, r: b.getBoundingClientRect().right, l: b.getBoundingClientRect().left })));
+    assert.ok(t.length >= 5);
+    for (const b of t) assert.ok(b.h >= 48 && b.w >= 48 && b.b <= 540 - 12 && b.l >= 0 && b.r <= 720, "tent control " + JSON.stringify(b));
+    assert.ok((await page.locator("#player .live-pill").boundingBox()).height >= 48, "Jump to live is a 48 px target");
+    assert.ok((await overflow(page)) <= 0);
+    await textButtonsHaveIcons(page, "tent");
+    // A short swipe up still zaps: the gesture layer is the same as everywhere else.
+    await page.tap('[data-act="guide"]');
+    await page.locator('[data-ui="drawer-channel"]').first().waitFor();
+    const dr = await page.locator('[data-ui="live-drawer"]').boundingBox();
+    assert.ok(dr.y >= 0 && dr.y + dr.height <= 540 + 0.5, "drawer fits the tent screen");
+    await page.keyboard.press("Escape");
+    await stop(page);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+}
+
+async function test() {
+  const listener = net.createServer();
+  await new Promise((resolve) => listener.listen(0, "127.0.0.1", resolve));
+  const port = listener.address().port;
+  await new Promise((resolve) => listener.close(resolve));
+  const folder = fs.mkdtempSync(tmpdir() + "/corrosion-");
+  const origin = "http://localhost:" + port;
+  const api_key = randomUUID();
+  const hostile = randomUUID();
+  const provider = require("node:http").createServer((req, res) => {
+    if (req.url === "/list")
+      res.end(
+        '#EXTM3U\n#EXTINF:-1 tvg-id="news",News\n' +
+          base +
+          '/channel\n#EXTINF:-1 tvg-id="bad",Failure\n' +
+          base +
+          "/failure?token=" +
+          hostile +
+          '\n#EXTINF:-1 tvg-id="sports",Sports Net\n' +
+          base +
+          '/sports\n#EXTINF:-1 tvg-id="movies",Movie Channel\n' +
+          base +
+          "/movies\n",
+      );
+    else if (req.url === "/guide")
+      res.end(
+        "<tv><programme channel='news' start='20200101000000 +0000' stop='20990101000000 +0000'><title>Today</title></programme></tv>",
+      );
+    else if (req.url.startsWith("/failure")) {
+      res.writeHead(403);
+      res.end(base + "/private?token=" + hostile);
+    } else res.end(fs.readFileSync("tests/fixtures/live.ts"));
+  });
+  await new Promise((resolve) => provider.listen(0, "127.0.0.1", resolve));
+  const base = "http://127.0.0.1:" + provider.address().port;
+  const tuner = { playlists: [base + "/list"], guides: [base + "/guide"] };
+  fs.copyFileSync("tests/fixtures/blue.webm", folder + "/Blue.webm");
+  fs.writeFileSync(
+    folder + "/config",
+    JSON.stringify({
+      tuner: process.env.VOD_ONLY ? { playlists: [] } : tuner,
+      oidc: null,
+      api_key,
+      origin,
+      listen: "127.0.0.1:" + port,
+      state: folder + "/state",
+      movies: [folder],
+    }),
+    { mode: 0o600 },
+  );
+  fs.writeFileSync(folder + "/Sample.mkv", "synthetic");
+  const app = spawn("target/debug/corrosion", [folder + "/config"]);
+  let logs = "";
+  app.stderr.on("data", (b) => (logs += b));
+  let browser;
+  try {
+    browser = await chromium.launch({
+      args: ["--disable-background-networking"],
+    });
+    const page = await browser.newPage({
+      viewport: { width: 390, height: 844 },
+    });
+    page.setDefaultTimeout(4000);
+    await page.route("**/*", (route) =>
+      route
+        .request()
+        .url()
+        .startsWith(origin + "/")
+        ? route.continue()
+        : route.abort(),
+    );
+    const cdp = await page.context().newCDPSession(page);
+    await cdp.send("WebAuthn.enable");
+    await cdp.send("WebAuthn.addVirtualAuthenticator", {
+      options: {
+        protocol: "ctap2",
+        transport: "internal",
+        hasResidentKey: true,
+        hasUserVerification: true,
+        isUserVerified: true,
+        automaticPresenceSimulation: true,
+      },
+    });
+    // Wait for the listener and for the background library scan.
+    for (let i = 0; i < 100; i++) {
+      if (app.exitCode !== null) throw Error("server startup failed");
+      if (
+        await fetch("http://127.0.0.1:" + port + "/health")
+          .then((r) => r.json())
+          .then((h) => h.healthy && !h.scanning)
+          .catch(() => false)
+      )
+        break;
+      await new Promise((resolve) => setTimeout(resolve, 50));
+    }
+    const consoleErrors = [];
+    page.on("console", (m) => m.type() === "error" && consoleErrors.push(m.text()));
+    const liveRequests = [];
+    page.on("request", (req) => {
+      if (/^\/(LiveTv\/|hls\.js|live\.js)/.test(new URL(req.url()).pathname))
+        liveRequests.push(new URL(req.url()).pathname);
+    });
+    await page.goto(origin);
+    assert.ok(await page.locator('[data-ui="sso"]').isHidden());
+    assert.equal(await page.locator("#passwordLogin, #appPassword").count(), 0);
+    await page.getByText("Administrator setup").click();
+    await page.fill("#bootstrap", api_key);
+    await page.click("#setup");
+    // Posters open the detail screen; its Play button starts the title.
+    await page.locator("#grid").getByText("Blue", { exact: true }).click();
+    await page.click('[data-ui="detail-play"]');
+    await page.waitForFunction(
+      () => document.querySelector("video").currentTime > 0,
+    );
+    await page.click("#stop");
+    await page.click('[data-ui="back"]');
+    await page.locator("#grid").getByText("Sample", { exact: true }).click();
+    await page.click('[data-ui="detail-play"]');
+    await page
+      .locator('[data-ui="player-error"]')
+      .getByText(/cannot direct-play/)
+      .waitFor();
+    await page.click("#stop");
+    await regressions({
+      browser,
+      origin,
+      state: await page.context().storageState(),
+      vodOnly: !!process.env.VOD_ONLY,
+    });
+    await crowdedPickers({ browser, origin, state: await page.context().storageState() });
+    if (!process.env.VOD_ONLY)
+      await liveHud({
+        browser,
+        origin,
+        state: await page.context().storageState(),
+        shots: process.env.HUD_SHOTS,
+      });
+    if (!process.env.VOD_ONLY)
+      await liveGuide({ browser, origin, state: await page.context().storageState() });
+    await page.click('[data-tab="Account"]');
+    if (process.env.VOD_ONLY) {
+      await page.locator("#scan").waitFor();
+      for (const selector of ['[data-tab="Live"]', "#refresh", "#check", "#status"])
+        assert.ok(await page.locator(selector).isHidden());
+      assert.deepEqual(liveRequests, []);
+      // Admin sessions render without Live TV: report a VOD session, then reopen Account.
+      const blue = await page.request
+        .get(origin + "/Items?Recursive=true&SearchTerm=Blue")
+        .then((r) => r.json());
+      const progress = await page.request.post(origin + "/Sessions/Playing/Progress", {
+        data: { ItemId: blue.Items.find((i) => i.Name === "Blue").Id, PositionTicks: 0 },
+      });
+      assert.equal(progress.status(), 204);
+      await page.click('[data-tab="Movie"]');
+      await page.click('[data-tab="Account"]');
+      await page.locator("#sessions").getByText(/Playing Blue/).waitFor();
+      assert.ok(await page.locator("#status").isHidden());
+      assert.deepEqual(liveRequests, []);
+      return;
+    }
+    await page.getByText(/Guides healthy/).waitFor();
+    await page.click("#scan");
+    await page.getByText("Library refreshed.").waitFor();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().endsWith("/LiveTv/Refresh") && r.status() === 204,
+      ),
+      page.click("#refresh"),
+    ]);
+    // The admin changes the provider's stream limit without a restart.
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().endsWith("/account/tuner") && r.status() === 200,
+      ),
+      page.selectOption('[data-ui="tuner-slots"]', "3"),
+    ]);
+    await page.locator("#status").getByText("0 / 3 tuners").waitFor();
+    await page.fill("#newname", "Viewer");
+    await page.fill("#cap", "13");
+    await page.click("#user button");
+    await page
+      .locator("#users")
+      .getByText(/Viewer/)
+      .waitFor();
+    // App passwords and devices live in the Connect a TV hub.
+    await page.locator('[data-ui="connect-entry"]:visible').first().click();
+    await page.locator('[data-ui="connect"]').waitFor();
+    await page.getByRole("tab", { name: "App Password" }).click();
+    await page.locator('[data-ui="owner"] [data-ui="admin-only"]').waitFor();
+    await page.selectOption("#owner", { label: "Viewer" });
+    await page.fill("#label", "Test screen");
+    await page.click('[data-ui="app-password-create"]');
+    await page.waitForFunction(() =>
+      /^[A-HJKMNP-Z2-9]{4}(-[A-HJKMNP-Z2-9]{4}){3}$/.test(
+        document.querySelector("#generated")?.textContent ?? "",
+      ),
+    );
+    await page.locator('[data-ui="devices-open"]').click();
+    await page
+      .locator("#devices .row")
+      .filter({ hasText: "Test screen" })
+      .getByText("Revoke")
+      .click();
+    await page
+      .locator("#devices")
+      .getByText(/Test screen/)
+      .waitFor({ state: "detached" });
+    // On a phone the hub's top bar replaces the nav: Back returns to Account.
+    assert.ok(await page.locator('[data-ui="nav"]').isHidden());
+    await page.click('[data-ui="connect-back"]');
+    await page.click('[data-tab="Live"]');
+    // Admins reload channels from the guide.
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().endsWith("/LiveTv/Refresh") && r.status() === 204,
+      ),
+      page.click('[data-ui="refresh-channels"]'),
+    ]);
+    await page.getByText("Channels refreshed.").waitFor();
+    await Promise.all([
+      page.waitForResponse(
+        (r) => r.url().includes("/PlaybackInfo") && r.status() === 200,
+      ),
+      page.locator('[data-ui="channel"]').filter({ hasText: "Today" }).click(),
+    ]);
+    await page.waitForFunction(
+      () => {
+        const v = document.querySelector("video");
+        return !v.paused && v.readyState >= 2;
+      },
+      null,
+      { timeout: 12000 },
+    );
+    const start = await page.locator("video").evaluate((v) => v.currentTime);
+    await page.waitForFunction(
+      (t) => document.querySelector("video").currentTime > t + 0.25,
+      start,
+    );
+    // The player is a full-screen overlay, so read the lease from the API while it plays.
+    const status = await page.request
+      .get(origin + "/LiveTv/Status")
+      .then((r) => r.json());
+    assert.equal(status.Viewers.length, 1);
+    const sessions = await page.request
+      .get(origin + "/Sessions")
+      .then((r) => r.text());
+    assert.ok(sessions.includes("News"));
+    await page.click("#stop");
+    // hls.js must not add its data:,WEBVTT placeholder track, which `media-src` blocks.
+    assert.deepEqual(
+      consoleErrors.filter((e) => /Content Security Policy|WEBVTT|media-src/i.test(e)),
+      [],
+    );
+    await page.click('[data-tab="Account"]');
+    await page.getByText(/0 viewers/).waitFor();
+    const channels = await page.request
+      .get(origin + "/LiveTv/Channels")
+      .then((r) => r.json());
+    const failed = channels.Items.find((c) => c.Name === "Failure");
+    const denied = await page.request.post(
+      origin + "/Items/" + failed.Id + "/PlaybackInfo",
+    );
+    assert.equal(denied.status(), 502);
+    assert.ok(!(await denied.text()).includes(hostile));
+    await page.request.post(
+      origin + "/Items/" + hostile + "/PlaybackInfo?api_key=" + hostile,
+      {
+        headers: {
+          Authorization:
+            'MediaBrowser Client="' +
+            base +
+            '", Device="' +
+            hostile +
+            '", Token="' +
+            hostile +
+            '"',
+        },
+        data: { Password: hostile },
+      },
+    );
+    await page.click("#register");
+    await page.getByText("Passkey saved.").waitFor();
+    const qc = await page.request
+      .post(origin + "/QuickConnect/Initiate", {
+        headers: {
+          Authorization:
+            'MediaBrowser Client="Neptune", Device="Living Room TV", Version="3.1"',
+        },
+      })
+      .then((r) => r.json());
+    // Quick Connect lives on Account and in the hub; the sixth digit previews the TV before anything is approved.
+    await page.fill("#code", qc.Code);
+    const preview = page.locator('[data-ui="qc-device"]');
+    await preview.getByText("Living Room TV").waitFor();
+    await preview.getByText("Neptune · 3.1").waitFor();
+    const exchange = () =>
+      page.request.post(origin + "/Users/AuthenticateWithQuickConnect", {
+        data: { Secret: qc.Secret },
+      });
+    assert.equal((await exchange()).status(), 401);
+    await page.fill("#code", qc.Code.slice(1));
+    assert.ok(await preview.isHidden());
+    await page.fill("#code", qc.Code);
+    await preview.waitFor();
+    // A small household keeps one-tap chips under an explicit Admin only label.
+    await page.locator('[data-ui="qc-profile"] [data-ui="admin-only"]').getByText("Admin only").waitFor();
+    assert.equal(await page.locator('[data-ui="qc-profile-option"]').count(), 2);
+    assert.equal(await page.locator('[data-ui="qc-profile"] [data-ui="user-search"]').count(), 0);
+    await page
+      .locator('[data-ui="qc-profile-option"]')
+      .filter({ hasText: "Viewer" })
+      .click();
+    await page.locator('[data-ui="qc-confirm"]').click();
+    await page.getByText("TV approved.").waitFor();
+    await page.locator('[data-ui="qc-done"]').getByText("put your phone away").waitFor();
+    assert.equal((await (await exchange()).json()).User.Name, "Viewer");
+    await page.click("#logout");
+    await page.fill("#name", "admin");
+    await page.click("#signin");
+    await page.locator("#grid button").first().waitFor();
+    assert.ok(
+      await page.evaluate(
+        () => document.documentElement.scrollWidth <= innerWidth,
+      ),
+    );
+    const account = await page.request
+      .get(origin + "/account")
+      .then((r) => r.json());
+    const viewer = account.Users.find((u) => u.Name === "Viewer").Id;
+    const invite = await page.request
+      .post(origin + "/account/invites", {
+        data: { user_id: viewer },
+      })
+      .then((r) => r.json());
+    const requests = [];
+    let leaked = false;
+    page.on("request", (req) => {
+      if (req.url().includes(invite.token)) leaked = true;
+      if (req.url().startsWith(origin + "/auth/invite/"))
+        requests.push([
+          req.method(),
+          req.url().slice(origin.length),
+          req.postDataJSON()?.token === invite.token,
+        ]);
+    });
+    page.on("console", (msg) => {
+      if (
+        msg.text().includes(invite.token) ||
+        msg.location().url.includes(invite.token)
+      )
+        leaked = true;
+    });
+    await page.goto("about:blank");
+    await page.goto(origin + invite.url);
+    const redeem = page.locator('[data-ui="invite-redeem"]');
+    await redeem.getByText(/Viewer/).waitFor();
+    assert.ok(page.url() === origin + "/");
+    // Exercise the browser's network error reporting while the link is still valid.
+    await page.route(
+      origin + "/auth/invite/start",
+      (route) => route.fulfill({ status: 503 }),
+      { times: 1 },
+    );
+    await redeem.getByRole("button", { name: "Continue with passkey" }).click();
+    await page.getByText("Request failed (503).").waitFor();
+    assert.ok(!leaked);
+    await redeem.getByRole("button", { name: "Continue with passkey" }).click();
+    await page.locator("#home").first().waitFor();
+    const me = await page.request
+      .get(origin + "/Users/Me")
+      .then((r) => r.json());
+    assert.equal(me.Name, "Viewer");
+    assert.ok(!leaked && !logs.includes(invite.token));
+    assert.deepEqual(
+      requests,
+      ["inspect", "start", "start", "finish"].map((action) => [
+        "POST",
+        "/auth/invite/" + action,
+        true,
+      ]),
+    );
+    await page.click('[data-tab="Account"]');
+    await page.locator("#pair").waitFor();
+    // A non-admin previews a TV but never sees the profile picker.
+    const own = await page.request.post(origin + "/QuickConnect/Initiate").then((r) => r.json());
+    await page.fill("#code", own.Code);
+    await page.locator('[data-ui="qc-device"]').waitFor();
+    assert.ok(await page.locator('[data-ui="qc-profile"]').isHidden());
+    assert.equal(await page.locator('[data-ui="admin-only"]:visible').count(), 0);
+    assert.ok(
+      !logs.includes(base) &&
+        !logs.includes(hostile) &&
+        logs
+          .trim()
+          .split("\n")
+          .map(JSON.parse)
+          .some((e) => e.status === 502) &&
+        !logs.includes(api_key) &&
+        !logs.includes(qc.Secret),
+    );
+    assert.ok(
+      logs
+        .trim()
+        .split("\n")
+        .map(JSON.parse)
+        .some((e) => e.route === "/Items" && e.bytes > 0),
+    );
+  } finally {
+    await browser?.close();
+    app.kill();
+    provider.close();
+    fs.rmSync(folder, { recursive: true, force: true });
+  }
+}
+// Required by a screenshot script: share the mock, do not run the flow.
+if (require.main !== module) module.exports = { guideMock, routeGuide };
+else
+test()
+  .then(() => console.log("Browser flow passed"))
+  .catch((e) => {
+    if (process.env.DEBUG_FLOW) console.error(e);
+    console.error(
+      e.name,
+      "Browser flow failed",
+      e.stack.match(/browser.cjs:\d+/)?.[0],
+    );
+    process.exitCode = 1;
+  });

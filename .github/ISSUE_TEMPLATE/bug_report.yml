@@ -1,0 +1,63 @@
+name: Bug report
+description: Report a server defect with a reproducible case.
+labels: [bug]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Redact secrets before you submit. Remove API keys, tokens, cookies, passwords, invite links, setup codes, IPTV M3U/EPG/stream URLs, hostnames and personal media titles.
+        Report security vulnerabilities [privately](https://github.com/isolson/corrosion/security/advisories/new).
+  - type: input
+    id: version
+    attributes:
+      label: Corrosion version or commit
+      placeholder: 0.1.0 or a commit SHA
+    validations:
+      required: true
+  - type: dropdown
+    id: features
+    attributes:
+      label: Build features
+      multiple: true
+      options:
+        - default (live-tv, oidc, jellyfin-import)
+        - core only (--no-default-features)
+        - live-tv
+        - oidc
+        - jellyfin-import
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: OS and architecture
+      placeholder: Debian 12 x86_64 (musl static)
+    validations:
+      required: true
+  - type: input
+    id: client
+    attributes:
+      label: Client app and version
+      placeholder: Web UI in Safari 19, Infuse 8.1, Jellyfin for Roku 2.3
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1.
+        2.
+        3.
+    validations:
+      required: true
+  - type: textarea
+    id: expected
+    attributes:
+      label: Expected and actual result
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: Sanitized requests.jsonl excerpt
+      description: Paste only the relevant lines. Redact all secrets, URLs, tokens and personal names first.
+      render: json

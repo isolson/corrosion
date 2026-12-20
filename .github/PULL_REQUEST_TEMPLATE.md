@@ -1,0 +1,19 @@
+## Gap
+
+<!-- Client, request and expected result. Link the FEATURES.md row. -->
+
+## Fix
+
+## Tests
+
+## Affected builds, migration risk, rollback
+
+## Checklist
+
+- [ ] `cargo fmt --all -- --check`
+- [ ] `cargo clippy --workspace --all-targets --all-features -- -D warnings`
+- [ ] `cargo clippy --workspace --all-targets --no-default-features -- -D warnings`
+- [ ] `cargo test --workspace` for the feature matrix in `CONTRIBUTING.md`
+- [ ] Tests use only synthetic data, temporary directories and loopback mocks
+- [ ] No secrets, tokens, provider URLs, personal hostnames or media titles in code, logs or screenshots
+- [ ] `gitleaks git --redact` is clean

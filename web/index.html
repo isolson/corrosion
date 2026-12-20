@@ -1,0 +1,868 @@
+<!doctype html>
+<html lang="en">
+  <head>
+    <meta charset="utf-8" />
+    <meta
+      name="viewport"
+      content="width=device-width, initial-scale=1, viewport-fit=cover"
+    />
+    <meta name="theme-color" content="#050506" />
+    <meta name="color-scheme" content="dark" />
+    <meta name="apple-mobile-web-app-capable" content="yes" />
+    <meta
+      name="apple-mobile-web-app-status-bar-style"
+      content="black-translucent"
+    />
+    <title>Corrosion • Home cinema</title>
+    <link rel="icon" type="image/svg+xml" href="/icon.svg" />
+    <link rel="icon" type="image/png" sizes="48x48" href="/favicon.png" />
+    <link rel="icon" type="image/png" sizes="32x32" href="/favicon-32.png" />
+    <link rel="apple-touch-icon" sizes="180x180" href="/apple-touch-icon.png" />
+    <link rel="manifest" href="/manifest.webmanifest" />
+    <link rel="stylesheet" href="/app.css" />
+    <link rel="modulepreload" href="/app.js" />
+    <link rel="modulepreload" href="/api.js" />
+    <link rel="modulepreload" href="/ui.js" />
+    <link rel="modulepreload" href="/browse.js" />
+    <link rel="modulepreload" href="/player.js" />
+    <link rel="modulepreload" href="/search.js" />
+    <link rel="modulepreload" href="/account.js" />
+    <link rel="modulepreload" href="/detail.js" />
+    <link rel="modulepreload" href="/connect.js" />
+    <link rel="modulepreload" href="/qr.js" />
+    {{hls}}
+    <script type="module" src="/app.js"></script>
+  </head>
+  <body>
+    <div id="app">
+      <section id="login" data-ui="sign-in" hidden>
+        <div class="sheet" id="signInSheet">
+          <img
+            class="sheet-mark"
+            src="/mark.svg"
+            alt=""
+            width="64"
+            height="64"
+          />
+          <h1>Corrosion</h1>
+          <p class="sheet-sub">Sign in to your home cinema</p>
+          <label class="field"
+            ><span>Account name</span
+            ><input
+              id="name"
+              data-ui="sign-in-name"
+              autocomplete="username webauthn"
+              autocapitalize="none"
+              spellcheck="false"
+          /></label>
+          <button
+            id="signin"
+            data-ui="passkey"
+            data-icon="passkey"
+            class="btn primary fx wide"
+          >
+            Continue with Passkey
+          </button>
+          <a
+            href="/auth/oidc"
+            data-icon="globe"
+            data-ui="sso" {{oidc}}
+            class="btn glass fx wide"
+            >Single Sign-On</a
+          >
+          <details>
+            <summary data-ui="bootstrap-toggle" class="fx">
+              <span class="lbl" data-icon="key">Administrator setup</span>
+            </summary>
+            <div class="disclosure">
+              <label class="field"
+                ><span>API key</span
+                ><input
+                  id="bootstrap"
+                  data-ui="bootstrap-key"
+                  type="password"
+                  autocomplete="off"
+              /></label>
+              <button
+                id="setup"
+                data-ui="bootstrap-submit"
+                data-icon="key"
+                class="btn glass fx wide"
+              >
+                Sign in
+              </button>
+            </div>
+          </details>
+          <p class="sheet-foot">
+            No passkey on this device? Ask a family member for an invite link.
+          </p>
+          <button
+            type="button"
+            id="setupLink"
+            data-ui="setup-link"
+            data-icon="key"
+            class="link-btn fx"
+            hidden
+          >
+            First-time setup
+          </button>
+        </div>
+        <div class="sheet" id="setupSheet" data-ui="setup" hidden>
+          <img
+            class="sheet-mark"
+            src="/mark.svg"
+            alt=""
+            width="64"
+            height="64"
+          />
+          <h1>Set up Corrosion</h1>
+          <p class="sheet-sub">Enter the one-time setup code from your server.</p>
+          <form id="setupForm" class="stack">
+            <input
+              id="setupCode"
+              class="code-input"
+              data-ui="setup-code"
+              aria-label="Setup code"
+              placeholder="XXXXX-XXXXX"
+              autocomplete="one-time-code"
+              autocapitalize="characters"
+              spellcheck="false"
+              maxlength="24"
+              required
+            />
+            <button
+              id="setupSubmit"
+              data-ui="setup-submit"
+              data-icon="passkey"
+              class="btn primary fx wide"
+            >
+              Continue with Passkey
+            </button>
+          </form>
+          <button
+            type="button"
+            id="setupBack"
+            data-ui="setup-back"
+            data-icon="back"
+            class="link-btn fx"
+          >
+            Back to sign in
+          </button>
+        </div>
+        <div class="sheet" id="inviteSheet" data-ui="invite-redeem" hidden></div>
+      </section>
+
+      <div id="home" hidden>
+        <a data-ui="brand" class="brand" href="/" aria-label="Corrosion home"
+          ><img src="/mark.svg" alt="" width="34" height="34" /><span
+            >Corrosion</span
+          ></a
+        >
+        <nav data-ui="nav" aria-label="Sections">
+          <span class="nav-ind" aria-hidden="true"></span>
+          <button data-ui="tab" data-icon="film" data-tab="Movie" class="fx">Movies</button>
+          <button data-ui="tab" data-icon="tv" data-tab="Series" class="fx">Shows</button>
+          <button data-ui="tab" data-icon="live" data-tab="Live" {{live}} class="fx">Live TV</button>
+        </nav>
+        <button
+          data-ui="search-entry"
+          data-icon="search"
+          class="btn glass fx nav-search"
+          aria-keyshortcuts="/"
+          title="Search (/)"
+        >
+          <span class="lbl">Search</span><kbd aria-hidden="true">/</kbd>
+        </button>
+        <button
+          data-ui="connect-entry"
+          class="icon-btn glass fx nav-connect"
+          aria-label="Connect a TV"
+          title="Connect a TV"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <rect x="3" y="4.5" width="18" height="12.5" rx="2.6" />
+            <path d="M8.5 21h7M12 17v4" />
+          </svg>
+        </button>
+        <button
+          data-ui="account-entry"
+          data-tab="Account"
+          class="icon-btn glass fx"
+          aria-label="Account"
+          title="Account"
+        >
+          <svg viewBox="0 0 24 24" aria-hidden="true">
+            <circle cx="12" cy="8" r="4" />
+            <path d="M4 21a8 8 0 0 1 16 0" />
+          </svg>
+        </button>
+
+        <main id="stage">
+          <section id="browse">
+            <div class="skel" data-ui="skeleton" aria-hidden="true">
+              <div class="skel-hero"></div>
+              <div class="skel-rail">
+                <i class="wide"></i><i class="wide"></i><i class="wide"></i>
+              </div>
+              <div class="skel-rail">
+                <i></i><i></i><i></i><i></i><i></i><i></i>
+              </div>
+            </div>
+            <section id="hero" data-ui="hero" aria-label="Featured" hidden>
+              <div class="hero-art" data-ui="hero-backdrop">
+                <img id="backdrop" alt="" fetchpriority="high" /><img alt="" />
+              </div>
+              <div class="hero-scrim" data-ui="hero-scrim"></div>
+              <div class="lockup hero-lockup">
+                <h1 id="feature" data-ui="hero-title"></h1>
+                <p class="meta" data-ui="hero-meta"></p>
+                <p id="overview" data-ui="hero-overview"></p>
+                <div class="actions">
+                  <button
+                    id="watch"
+                    data-ui="hero-play"
+                    class="btn primary fx"
+                  ></button>
+                  <button data-ui="hero-secondary" data-icon="info" class="btn glass fx">
+                    More Info
+                  </button>
+                  <button
+                    data-ui="connect-entry"
+                    class="btn glass fx hero-connect"
+                  >
+                    <svg viewBox="0 0 24 24" aria-hidden="true">
+                      <rect x="3" y="4.5" width="18" height="12.5" rx="2.6" />
+                      <path d="M8.5 21h7M12 17v4" />
+                    </svg>
+                    Connect a TV
+                  </button>
+                </div>
+              </div>
+              <button
+                id="prev"
+                data-ui="hero-prev"
+                class="icon-btn glass fx"
+                aria-label="Previous title"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m15 5-7 7 7 7" />
+                </svg>
+              </button>
+              <button
+                id="next"
+                data-ui="hero-next"
+                class="icon-btn glass fx"
+                aria-label="Next title"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m9 5 7 7-7 7" />
+                </svg>
+              </button>
+              <div
+                class="dots"
+                data-ui="hero-dots"
+                role="tablist"
+                aria-label="Featured titles"
+              ></div>
+            </section>
+            <section id="resume" data-ui="up-next" class="shelf-section" hidden>
+              <h2 class="shelf-title">Up Next</h2>
+              <div class="rail" id="continue"></div>
+            </section>
+            <div id="shelves"></div>
+          </section>
+          <section id="detail" data-ui="detail" hidden></section>
+          <section id="search" data-ui="search" hidden></section>
+          <section id="live" data-ui="guide" hidden></section>
+          <section id="account" data-ui="account" hidden>
+            <header class="account-head">
+              <span class="avatar" aria-hidden="true"></span>
+              <div>
+                <h1 id="username"></h1>
+                <p class="meta">Signed in</p>
+              </div>
+              <button
+                id="register"
+                data-ui="add-passkey"
+                data-icon="passkey"
+                class="btn glass fx"
+              >
+                Add passkey
+              </button>
+              <button
+                id="logout"
+                data-ui="sign-out"
+                data-icon="logout"
+                class="btn glass fx"
+              >
+                Sign out
+              </button>
+            </header>
+            <div class="cards">
+              <article class="panel">
+                <h2>Quick Connect</h2>
+                <div id="accountQc"></div>
+              </article>
+              <article class="panel more">
+                <h2>More ways to connect</h2>
+                <p class="hint">
+                  App passwords, invites and connected devices.
+                </p>
+                <button data-ui="connect-entry" class="btn primary fx wide">
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="3" y="4.5" width="18" height="12.5" rx="2.6" />
+                    <path d="M8.5 21h7M12 17v4" />
+                  </svg>
+                  Connect a TV
+                </button>
+              </article>
+              <section id="operator" class="cards" hidden>
+                <article class="panel">
+                  <h2 id="usersTitle">Users</h2>
+                  <form id="user" class="inline">
+                    <input
+                      id="newname"
+                      aria-label="Account name"
+                      placeholder="New or existing name"
+                      required
+                    />
+                    <input
+                      id="cap"
+                      type="number"
+                      min="0"
+                      placeholder="Rating cap"
+                      aria-label="Rating cap"
+                    />
+                    <button class="btn glass fx" data-icon="check">Save user</button>
+                  </form>
+                  <input
+                    id="usersSearch"
+                    type="search"
+                    data-ui="users-search"
+                    aria-label="Search users"
+                    autocomplete="off"
+                    hidden
+                  />
+                  <div id="users" class="rows" data-ui="users"></div>
+                  <button
+                    type="button"
+                    id="usersMore"
+                    data-ui="users-more"
+                    data-icon="down"
+                    class="btn glass fx wide"
+                    hidden
+                  >
+                    Show more
+                  </button>
+                </article>
+                <article class="panel">
+                  <h2>Server</h2>
+                  <div class="actions">
+                    <button id="scan" data-icon="refresh" class="btn glass fx">
+                      Refresh library
+                    </button>
+                    <button id="refresh" {{live}} data-icon="refresh" class="btn glass fx">
+                      Refresh guide
+                    </button>
+                    <button
+                      id="check" {{live}}
+                      data-ui="check-status"
+                      data-icon="pulse"
+                      class="btn glass fx"
+                    >
+                      Check status
+                    </button>
+                  </div>
+                  <div id="status" {{live}} data-ui="server-status"></div>
+                  <div id="sessions" class="rows"></div>
+                </article>
+              </section>
+            </div>
+          </section>
+          <section id="connect" data-ui="connect" hidden>
+            <header class="hub-head">
+              <button
+                class="icon-btn glass fx"
+                data-ui="connect-back"
+                aria-label="Back"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m15 5-7 7 7 7" />
+                </svg>
+              </button>
+              <h1 data-ui="connect-title">Connect a TV</h1>
+            </header>
+            <div
+              class="segmented"
+              data-ui="connect-mode"
+              role="tablist"
+              aria-label="How the TV signs in"
+              data-group="h"
+            >
+              <span class="seg-thumb" aria-hidden="true"></span>
+              <button
+                role="tab"
+                class="seg-tab"
+                data-ui="connect-mode-option"
+                data-mode="code"
+                data-icon="tv"
+                id="tabCode"
+                aria-controls="paneCode"
+                aria-selected="true"
+              >
+                TV Code
+              </button>
+              <button
+                role="tab"
+                class="seg-tab"
+                data-ui="connect-mode-option"
+                data-mode="password"
+                data-icon="key"
+                id="tabPassword"
+                aria-controls="panePassword"
+                aria-selected="false"
+                tabindex="-1"
+              >
+                App Password
+              </button>
+            </div>
+            <div class="hub-pane" id="paneCode" role="tabpanel" aria-labelledby="tabCode">
+              <div id="hubQc">
+                <div class="qc" id="qcCard">
+                  <div class="qc-intro" id="qcIntro">
+                    <p class="pane-help" data-ui="qc-help">
+                      In <strong>Jellyfin</strong> or <strong>Moonfin</strong> on
+                      the TV, choose Quick Connect and enter the code here.
+                    </p>
+                    <button
+                      type="button"
+                      class="chip host fx"
+                      data-ui="connect-host"
+                      aria-label="Copy server address"
+                    >
+                      <span id="hostText"></span>
+                      <svg viewBox="0 0 24 24" aria-hidden="true">
+                        <rect x="9" y="9" width="11" height="11" rx="2.6" />
+                        <path d="M5 15.5V7a3 3 0 0 1 3-3h8.5" />
+                      </svg>
+                    </button>
+                  </div>
+                  <form id="pair" data-ui="quick-connect" novalidate>
+                    <div
+                      class="qc-keypad"
+                      data-ui="qc-keypad"
+                      role="group"
+                      aria-label="TV code"
+                    >
+                        <input
+                          data-ui="qc-digit"
+                          inputmode="numeric"
+                          pattern="[0-9]"
+                          maxlength="1"
+                          autocomplete="one-time-code"
+                          aria-label="Digit 1"
+                        />
+                        <input
+                          data-ui="qc-digit"
+                          inputmode="numeric"
+                          pattern="[0-9]"
+                          maxlength="1"
+                          autocomplete="one-time-code"
+                          aria-label="Digit 2"
+                        />
+                        <input
+                          data-ui="qc-digit"
+                          inputmode="numeric"
+                          pattern="[0-9]"
+                          maxlength="1"
+                          autocomplete="one-time-code"
+                          aria-label="Digit 3"
+                        />
+                        <input
+                          data-ui="qc-digit"
+                          inputmode="numeric"
+                          pattern="[0-9]"
+                          maxlength="1"
+                          autocomplete="one-time-code"
+                          aria-label="Digit 4"
+                        />
+                        <input
+                          data-ui="qc-digit"
+                          inputmode="numeric"
+                          pattern="[0-9]"
+                          maxlength="1"
+                          autocomplete="one-time-code"
+                          aria-label="Digit 5"
+                        />
+                        <input
+                          data-ui="qc-digit"
+                          inputmode="numeric"
+                          pattern="[0-9]"
+                          maxlength="1"
+                          autocomplete="one-time-code"
+                          aria-label="Digit 6"
+                        />
+                    </div>
+                    <input
+                      id="code"
+                      class="sr"
+                      data-ui="quick-connect-code"
+                      aria-label="TV code"
+                      inputmode="numeric"
+                      pattern="[0-9]{6}"
+                      maxlength="6"
+                      autocomplete="off"
+                      tabindex="-1"
+                    />
+                    <p class="qc-hint" id="qcHint" aria-live="polite"></p>
+                    <div class="qc-device" data-ui="qc-device" hidden></div>
+                    <div class="qc-profile" data-ui="qc-profile" hidden></div>
+                    <button
+                      id="pairSubmit"
+                      data-ui="quick-connect-submit"
+                      class="btn primary fx wide"
+                      disabled
+                    >
+                      <span id="pairLabel" class="lbl" data-icon="next">Continue</span>
+                      <span data-ui="qc-confirm" class="lbl" data-icon="tv" hidden
+                        >Connect this TV</span
+                      >
+                    </button>
+                    <button
+                      type="button"
+                      id="qcReset"
+                      data-icon="x"
+                      class="btn glass fx wide"
+                      hidden
+                    >
+                      Not my TV
+                    </button>
+                    <div class="qc-done" data-ui="qc-done" hidden></div>
+                  </form>
+                </div>
+              </div>
+            </div>
+            <div
+              class="hub-pane"
+              id="panePassword"
+              data-ui="app-connect"
+              role="tabpanel"
+              aria-labelledby="tabPassword"
+              hidden
+            >
+              <div id="appName">
+                <p class="pane-help">
+                  For Channels, Neptune, TellyFlip, Peloton, Infuse and other
+                  apps that ask for a server, username and password.
+                </p>
+                <form id="password" class="stack">
+                  <input
+                    id="label"
+                    data-ui="app-label"
+                    placeholder="Device or app name"
+                    aria-label="Device or app name"
+                    maxlength="60"
+                    autocomplete="off"
+                    required
+                  />
+                  <div class="chips compact" id="presets" data-group="h"></div>
+                  <div class="owner" id="ownerRow" data-ui="owner" hidden>
+                    <label class="signs-in">
+                      <span>Account</span>
+                      <span class="badge admin-only" data-ui="admin-only">Admin only</span>
+                      <select id="owner" aria-label="Account"></select>
+                    </label>
+                    <div id="ownerPicker"></div>
+                    <p class="admin-note">
+                      Only administrators can create an app password for another user.
+                    </p>
+                  </div>
+                  <button
+                    data-ui="app-password-create"
+                    data-icon="plus"
+                    class="btn primary fx wide"
+                  >
+                    Create app password
+                  </button>
+                </form>
+              </div>
+              <div id="creds" class="creds" hidden></div>
+            </div>
+            <div class="list-rows" data-ui="connect-rows" data-group="v">
+              <button
+                type="button"
+                class="list-row fx"
+                data-ui="invite-open"
+                data-icon="userplus"
+                id="inviteRow"
+                hidden
+              >
+                <span>Invite someone with a Passkey</span>
+                <span class="badge admin-only" data-ui="admin-only">Admin only</span>
+                <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+              </button>
+              <button
+                type="button"
+                class="list-row fx"
+                data-ui="devices-open"
+                data-icon="devices"
+                aria-expanded="false"
+                aria-controls="devices"
+              >
+                <span>Connected devices</span>
+                <output data-ui="devices-count">0</output>
+                <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
+              </button>
+            </div>
+            <div id="devices" data-ui="devices" class="devices" hidden></div>
+          </section>
+        </main>
+      </div>
+    </div>
+
+    <section
+      id="player"
+      data-ui="player"
+      aria-label="Player"
+      aria-modal="true"
+      role="dialog"
+      tabindex="-1"
+    >
+      <video playsinline></video>
+      <div class="spinner" aria-hidden="true"></div>
+      <div
+        class="player-error glass"
+        data-ui="player-error"
+        role="alert"
+        hidden
+      ></div>
+      <div class="chrome" data-ui="player-chrome">
+        <div class="chrome-top">
+          <button
+            id="stop"
+            data-ui="player-close"
+            class="icon-btn glass fx"
+            aria-label="Close player"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m15 5-7 7 7 7" />
+            </svg>
+          </button>
+          <div class="now">
+            <span class="now-logo" data-ui="now-logo"
+              ><img src="/mark.svg" alt="" width="24" height="24"
+            /></span>
+            <div>
+              <strong class="now-title"></strong><span class="now-sub"></span>
+            </div>
+          </div>
+          <button
+            type="button"
+            class="live-pill glass fx"
+            data-act="golive"
+            data-ui="live-pill"
+            aria-label="Jump to live"
+            hidden
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <circle cx="12" cy="12" r="6" />
+            </svg>
+            LIVE
+          </button>
+        </div>
+        <div class="chrome-bottom">
+          <div class="scrub" role="slider" tabindex="0" aria-label="Seek">
+            <i class="buf"></i><i class="pos"></i><b></b>
+          </div>
+          <div class="controls">
+            <div class="zone zone-l">
+              <button
+                class="icon-btn glass fx"
+                data-act="back"
+                aria-label="Back 10 seconds"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M3.5 12a8.5 8.5 0 1 0 3-6.5M3 4v4.5h4.5" />
+                  <text x="12" y="15.5" text-anchor="middle">10</text>
+                </svg>
+              </button>
+              <button
+                class="icon-btn big glass fx"
+                data-act="toggle"
+                aria-label="Pause"
+              ></button>
+              <button
+                class="icon-btn glass fx live-only"
+                data-act="ch-prev"
+                data-icon="up"
+                aria-label="Previous channel"
+              ></button>
+              <button
+                class="icon-btn glass fx live-only"
+                data-act="ch-next"
+                data-icon="down"
+                aria-label="Next channel"
+              ></button>
+              <button
+                class="icon-btn glass fx live-only"
+                data-act="ch-last"
+                data-icon="recall"
+                aria-label="Last channel"
+                hidden
+              ></button>
+              <button
+                class="icon-btn glass fx"
+                data-act="fwd"
+                aria-label="Forward 10 seconds"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M20.5 12a8.5 8.5 0 1 1-3-6.5M21 4v4.5h-4.5" />
+                  <text x="12" y="15.5" text-anchor="middle">10</text>
+                </svg>
+              </button>
+              <span class="remaining" aria-live="off"></span>
+            </div>
+            <div class="zone zone-c">
+              <button
+                type="button"
+                class="btn glass fx guide-btn live-only"
+                data-act="guide"
+                data-icon="guide"
+              >
+                Guide
+              </button>
+            </div>
+            <div class="zone zone-r">
+              <div class="cc" hidden>
+                <button
+                  class="icon-btn glass fx"
+                  data-act="cc"
+                  aria-label="Subtitles"
+                  aria-haspopup="true"
+                >
+                  <svg viewBox="0 0 24 24" aria-hidden="true">
+                    <rect x="3" y="5" width="18" height="14" rx="3" />
+                    <path d="M10 10.5a2 2 0 1 0 0 3M16 10.5a2 2 0 1 0 0 3" />
+                  </svg>
+                </button>
+                <div class="menu glass" role="menu" hidden></div>
+              </div>
+              <button
+                class="icon-btn glass fx"
+                data-act="mute"
+                aria-label="Mute"
+              ></button>
+              <button
+                class="icon-btn glass fx"
+                data-act="full"
+                aria-label="Full screen"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+                </svg>
+              </button>
+            </div>
+          </div>
+        </div>
+      </div>
+      <div class="zap" data-ui="zap-banner" role="status" hidden></div>
+      <div class="drawer-scrim" data-ui="drawer-scrim"></div>
+      <aside
+        class="drawer"
+        data-ui="live-drawer"
+        role="dialog"
+        aria-label="Channel guide"
+        inert
+      >
+        <header class="drawer-head">
+          <h2>Guide</h2>
+          <button
+            type="button"
+            class="icon-btn glass fx"
+            data-act="guide-close"
+            data-ui="drawer-close"
+            aria-label="Close guide"
+          >
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="m6 6 12 12M18 6 6 18" />
+            </svg>
+          </button>
+        </header>
+        <label class="filter" data-icon="search">
+          <input
+            type="search"
+            data-ui="drawer-filter"
+            placeholder="Filter channels…"
+            aria-label="Filter channels"
+            autocomplete="off"
+            autocapitalize="off"
+            spellcheck="false"
+          />
+        </label>
+        <div class="drawer-list" data-ui="drawer-list"></div>
+      </aside>
+      <!-- Foldables: the lower screen (stacked) or right screen (book) holds the controls and the channel list. -->
+      <section
+        class="duo-deck"
+        data-ui="duo-deck"
+        aria-label="Playback controls and channels"
+        hidden
+      >
+        <div class="deck-now">
+          <span class="deck-logo" data-ui="deck-now-logo"></span>
+          <div class="deck-meta">
+            <strong data-ui="deck-title"></strong>
+            <span data-ui="deck-sub"></span>
+          </div>
+          <span class="deck-live" data-ui="deck-live" hidden><i></i>LIVE</span>
+        </div>
+        <div class="scrub deck-scrub" role="slider" tabindex="0" aria-label="Seek">
+          <i class="buf"></i><i class="pos"></i><b></b>
+        </div>
+        <div class="deck-controls">
+          <button type="button" class="btn glass fx deck-close" data-deck="close" data-icon="back">
+            Back
+          </button>
+          <button type="button" class="icon-btn glass fx" data-deck="back" aria-label="Back 10 seconds">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M3.5 12a8.5 8.5 0 1 0 3-6.5M3 4v4.5h4.5" />
+              <text x="12" y="15.5" text-anchor="middle">10</text>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn big glass fx" data-deck="toggle" aria-label="Pause"></button>
+          <button type="button" class="icon-btn glass fx" data-deck="fwd" aria-label="Forward 10 seconds">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M20.5 12a8.5 8.5 0 1 1-3-6.5M21 4v4.5h-4.5" />
+              <text x="12" y="15.5" text-anchor="middle">10</text>
+            </svg>
+          </button>
+          <button type="button" class="icon-btn glass fx live-only" data-deck="ch-prev" data-icon="up" aria-label="Previous channel"></button>
+          <button type="button" class="icon-btn glass fx live-only" data-deck="ch-next" data-icon="down" aria-label="Next channel"></button>
+          <button type="button" class="icon-btn glass fx live-only" data-deck="ch-last" data-icon="recall" aria-label="Last channel" hidden></button>
+          <button type="button" class="icon-btn glass fx" data-deck="cc" data-icon="captions" aria-label="Subtitles" hidden></button>
+          <button type="button" class="icon-btn glass fx" data-deck="mute" aria-label="Mute"></button>
+          <button type="button" class="icon-btn glass fx" data-deck="full" aria-label="Full screen">
+            <svg viewBox="0 0 24 24" aria-hidden="true">
+              <path d="M4 9V4h5M20 9V4h-5M4 15v5h5M20 15v5h-5" />
+            </svg>
+          </button>
+        </div>
+        <div class="deck-guide live-only">
+          <label class="filter" data-icon="search">
+            <input
+              type="search"
+              data-ui="deck-filter"
+              placeholder="Filter channels…"
+              aria-label="Filter channels"
+              autocomplete="off"
+              autocapitalize="off"
+              spellcheck="false"
+            />
+          </label>
+          <div class="deck-list" data-ui="deck-list"></div>
+        </div>
+      </section>
+    </section>
+    <p id="message" data-ui="toast" role="status" aria-live="polite"></p>
+  </body>
+</html>

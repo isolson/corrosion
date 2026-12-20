@@ -1,0 +1,95 @@
+# Corrosion outcomes and acceptance criteria
+
+Corrosion is a standalone Rust media and Live TV server targeted at `https://tv.example.com`.
+This document states desired outcomes, hard constraints, and observable acceptance tests. It intentionally leaves internal architecture and design choices to the implementer.
+
+---
+
+## 1. Direct-play VOD (zero VOD transcoding)
+
+### Outcomes
+- Index and serve movie and TV series libraries from configured filesystem directories (reading local `.nfo` metadata, local artwork, external subtitles, and media stream metadata).
+- Serve standard Jellyfin clients used in the household:
+  - **Apple TV / iOS / Android:** Neptune, Channels, TellyFlip, Moonfin, Jellyfin iOS, Jellyfin Android TV.
+  - **Roku:** HEVC-capable Jellyfin Roku client.
+  - **Internal automation:** scheduled jobs (`GET /Sessions`, `POST /Library/Refresh`, `POST /Items/{id}/Refresh`, `GET /System/Info`, `GET /health`).
+- Support core Jellyfin browse and discovery flows across both v10 and v12 route shapes used by those clients:
+  - Library views (`/Users/{id}/Views`, `/UserViews`), item listing and detail (`/Users/{id}/Items`, `/Items`, `/Users/{id}/Items/{id}`, `/Items/{id}`), `/Items/Latest` and `/Users/{id}/Items/Latest`, `/UserItems/Resume` and `/Users/{id}/Items/Resume`, `/Shows/NextUp`, `/Shows/{id}/Seasons`, `/Shows/{id}/Episodes`, `/Items/{id}/Similar`, `/Movies/Recommendations`, `/Genres`, `/Items/Filters`, `/Items/Counts`, `/Search/Hints`.
+  - Artwork delivery (`/Items/{id}/Images/{Primary,Backdrop,Logo,Thumb}`) with requested sizing/format handling.
+  - Clean stub responses for client-polled unused endpoints (`/SyncPlay/List`, `/MediaSegments/{id}`, `/SpecialFeatures`, `/LocalTrailers`, `/ThemeSongs`, `/ThemeMedia`, `/AdditionalParts`).
+- Direct-play video streaming via `GET` and `HEAD /Videos/{id}/stream` with HTTP `206 Partial Content` byte-range seeking and external subtitle delivery (`WebVTT` / `SRT`).
+- Track per-user playback state: played status (`/Users/{id}/PlayedItems/{id}`), resume position and active playback reporting (`/Sessions/Playing`, `/Sessions/Playing/Progress`, `/Sessions/Playing/Stopped`, `/Sessions/Capabilities/Full`), favorites, and optional parental rating caps (`MaxParentalRatingScore`).
+- **Parental rating rule.** Only accounts with no cap (`MaxParentalRatingScore == None`) can see or play unrated movies, series or episodes. Keep library views visible to all users. A season inherits its series rating only if the season has no rating tag. Apply the strictest explicit rating across the series, season and episode. An explicitly unrated season blocks its episodes for every capped user. Treat missing or empty ratings, `NR`, `Unrated`, `Not Rated`, and every unrecognized label (including `TV-PG-BOGUS`) as unrated. Deny them in browse, item details, playback negotiation and streaming for every configured cap, including `0` and `u32::MAX`. A numeric score or parent rating cannot override this rule.
+- Support one-shot read-only import of users and per-user watch state (played, resume position, favorites) from an existing Jellyfin SQLite database (`jellyfin.db`).
+
+### Hard constraint: no VOD transcoding
+- Corrosion does **not** transcode VOD files.
+- During `POST /Items/{id}/PlaybackInfo`, Corrosion evaluates the item's container, video codec, and audio codec against the client's `DeviceProfile.DirectPlayProfiles`.
+- If the client cannot direct-play the item (for example, an HEVC file requested by a non-HEVC device such as a Peloton tablet), `PlaybackInfo` returns a clean Jellyfin incompatibility error (`ErrorCode: "NoCompatibleStream"`, empty `MediaSources`) so the client displays a playback error to the user instead of hanging.
+- Direct requests to VOD HLS transcode routes (`/Videos/{id}/master.m3u8`, `/Videos/{id}/main.m3u8`, `/Videos/{id}/hls1/...`) are rejected cleanly with a clear error status rather than spawning a transcoder.
+
+### Explicit non-goals
+- No VOD transcoding or VOD HLS generation.
+- No music/audio libraries (handled by Navidrome).
+- No trickplay generation, intro-skipper/media segments, user playlists, SyncPlay sessions, or third-party plugin runtime.
+
+---
+
+## 2. Robust Live TV / IPTV
+
+### Outcomes
+- Support M3U tuner sources and multiple prioritized XMLTV EPG guide sources with explicit channel-to-guide mapping.
+- Expose standard Jellyfin Live TV endpoints used by Roku, Android TV, Apple TV (Neptune, TellyFlip, Channels), and the Web UI:
+  - `/LiveTv/Channels`, `/LiveTv/Programs`, `/LiveTv/Programs/Recommended`, `/LiveTv/Programs/{id}`, `/DisplayPreferences/livetv`, live stream playback (`live.m3u8` / segments / direct stream), `/LiveStreams/Close`, and `DELETE /Videos/ActiveEncodings`.
+- Validate downloaded XMLTV data before replacing an existing guide. An HTTP 200 HTML login page, empty response, or malformed XML must never wipe a valid existing guide.
+- Send the configured custom tuner `User-Agent` on all upstream M3U, probe, and stream requests.
+
+### Reliability and fault-tolerance requirements
+Every failure mode observed in upstream Jellyfin Live TV must be prevented and verified by automated fault-injection tests:
+1. **No global tune-in blocking:** A slow or stalled upstream open on Channel A must not block or delay tune-in on Channel B. Connect, response-header, and first-media-byte deadlines must be enforced.
+2. **Reject HTTP errors fast:** Upstream HTTP 403, 404, 5xx, or non-media (e.g., HTML) bodies must fail immediately and never be buffered as media or reported as an open stream.
+3. **Strict provider connection limits with shared viewing:** Configured simultaneous connection limits must be enforced atomically across both MPEG-TS and HLS upstreams. Multiple concurrent viewers watching the same channel must share a single upstream provider connection.
+4. **Bounded buffer and clean joins:** Per-channel buffering must stay strictly bounded in memory/storage (no unbounded temp files), and late joiners must start cleanly on valid stream packet/keyframe boundaries.
+5. **Isolated viewer leases and zero tuner leaks:** Each viewer receives a unique lease identifier. Closing a stale viewer must never interrupt another viewer's stream. Disconnected clients or abandoned HLS viewers must release their leases and close idle upstream connections promptly.
+6. **Automatic upstream reconnect:** Transient upstream drops or stalls must recover automatically by reconnecting upstream while keeping attached downstream viewers alive.
+7. **Zero credential leakage:** Provider M3U, EPG, and stream URLs must never appear in logs, error messages, HTTP responses, telemetry, or unredacted caches.
+
+---
+
+## 3. Authentication and built-in Web UI (`tv.example.com`)
+
+### Web Media UI boundary and visual acceptance
+
+- **Initial release.** Keep the browser code and assets in `web/`. Embed them in the binary. Use HTTP/JSON for account, catalog, playback, guide and operator controls. Use standard browser redirects for OIDC. Test the flows with local fixtures.
+- **Follow-up visual target.** Match the Apple TV app on Apple TV pixel-for-pixel at the reference viewport. Match layout, typography, translucent glass pill navigation, full-bleed hero carousel, 16:9 Up Next cards and 2:3 poster rails. Match the spring response of buttons, focus and hover elevation, and smooth view transitions.
+- Verify the visual pass with approved reference captures, screenshot comparisons and keyboard, pointer and reduced-motion tests. Keep the Rust API unchanged for presentation changes.
+
+### Outcomes
+- Serve a mobile-friendly built-in Web UI directly from the Corrosion server at `https://tv.example.com`:
+  - **Passkeys (WebAuthn)** are the local browser sign-in method. Remove the password form and reject `POST /auth/password` with 404 or 405. Only the configured API key can start administrator setup.
+  - **Passkey invites** let an administrator onboard or recover an existing account. A link expires in 15 minutes. Allow one successful registration and sign in that user. Reject expired, revoked, invalid and used links. Keep the invite pool bounded and separate from other login flows. Clear the invite fragment on page load. Send the token only in POST bodies. Hide tokens from lists and logs.
+  - **Generic OIDC:** Configurable standard OpenID Connect login ready to connect to any identity provider (discovery, PKCE/state/nonce validation, user mapping).
+  - **Web player:** Browse movies, shows, and Live TV; direct-play compatible media in browser; show a clear error when the browser cannot direct-play a file's codec.
+  - **Quick Connect approval:** A signed-in user can preview the TV and app before approving a six-digit code. Limit previews and failed approvals by user ID across sessions. Only administrators can select another profile. Apply the selected profile’s rating cap to the TV.
+  - **Operator and account controls:** View active sessions, inspect active Live TV tuner slots and EPG guide health, trigger library/EPG refreshes, manage users and active devices, and generate/revoke per-user app passwords.
+- **Jellyfin Quick Connect (primary client auth):**
+  - Implement `GET /QuickConnect/Enabled`, `POST /QuickConnect/Initiate`, `GET /QuickConnect/Connect`, `POST /QuickConnect/Authorize`, and `POST /Users/AuthenticateWithQuickConnect` so standard Jellyfin TV/mobile clients sign in without typing passwords.
+- **Compatibility fallbacks:**
+  - Accept per-user app passwords only at `POST /Users/AuthenticateByName`. Return a native access token without a browser cookie. Generate four groups of four unambiguous characters. Match case and hyphens exactly. Store only digests.
+  - Show each app password label, creation time, last sign-in and active session status. Revoking a password must immediately revoke all its sessions and Live TV leases. Report the app, device, user, sign-in method, last activity and current title in `/account/devices` and active playback in `/Sessions`.
+  - Support API keys via `Authorization: MediaBrowser ... Token="..."` for automation clients.
+  - Support `GET /System/Info/Public` and `GET /Users/Public` as expected by Jellyfin client onboarding flows.
+
+---
+
+## 4. Observability, deployment, and verification
+
+### Outcomes
+- Emit structured, sanitized request telemetry (normalized route, client app/device/version, status, bytes, latency, direct-play rejection reason) with tokens, passwords, API keys, and provider URLs strictly redacted.
+- Build as a standalone Rust binary targeting Linux `x86_64-unknown-linux-musl` for Debian 12 behind nginx at `tv.example.com`.
+- Provide comprehensive automated tests covering every desired capability above locally without live host access:
+  - VOD library indexing, `.nfo`/artwork/subtitle handling, byte-range streaming, watch state, parental rating filtering, and `jellyfin.db` import.
+  - Direct-play negotiation returning `NoCompatibleStream` for unsupported codecs (including HEVC on non-HEVC clients) and refusing VOD HLS transcode requests.
+  - Live TV mock-provider fault suite proving every reliability requirement (stalled open isolation, 403/HTML rejection, shared single-slot multi-viewer fanout, slot limit enforcement, stale-close isolation, disconnect leak cleanup, upstream drop reconnect, XMLTV bad-payload protection, custom `User-Agent`, and zero URL leakage in logs).
+  - Auth end-to-end tests: Passkey (WebAuthn) flow, generic OIDC flow against a local mock IdP, Quick Connect initiate → web authorize → client token exchange, app-password fallback, and API key auth.
+  - Web UI asset serving, API integration, and secret-redaction checks.

@@ -1,0 +1,805 @@
+use super::*;
+use std::{os::unix::fs::symlink, path::Path};
+
+fn fixture(name: &str, to: &Path) {
+    fs::create_dir_all(to.parent().unwrap()).unwrap();
+    fs::copy(format!("tests/fixtures/{name}"), to).unwrap();
+}
+// (Type, Codec, Width, Height, Channels) for each stream.
+fn summary(streams: &[V]) -> Vec<(String, String, V, V, V)> {
+    streams
+        .iter()
+        .filter(|s| s["Type"] != "Subtitle")
+        .map(|s| {
+            (
+                s["Type"].as_str().unwrap().into(),
+                s["Codec"].as_str().unwrap().into(),
+                s["Width"].clone(),
+                s["Height"].clone(),
+                s["Channels"].clone(),
+            )
+        })
+        .collect()
+}
+fn video(codec: &str) -> (String, String, V, V, V) {
+    ("Video".into(), codec.into(), json!(160), json!(90), V::Null)
+}
+fn audio(codec: &str, channels: u64) -> (String, String, V, V, V) {
+    (
+        "Audio".into(),
+        codec.into(),
+        V::Null,
+        V::Null,
+        json!(channels),
+    )
+}
+
+#[test]
+fn container_headers_report_codecs_size_channels_and_duration() {
+    for (name, streams, ticks) in [
+        // moov after mdat
+        (
+            "h264-aac.mp4",
+            vec![video("h264"), audio("aac", 2)],
+            10_000_000,
+        ),
+        // faststart, hvc1 sample entry, dac3
+        (
+            "hevc-ac3.mp4",
+            vec![video("hevc"), audio("ac3", 6)],
+            10_190_000,
+        ),
+        // vp09 sample entry, dec3
+        (
+            "vp9-eac3.mp4",
+            vec![video("vp9"), audio("eac3", 6)],
+            10_190_000,
+        ),
+        (
+            "dual.mkv",
+            vec![video("hevc"), audio("aac", 2), audio("ac3", 2)],
+            10_270_000,
+        ),
+        (
+            "h264-dts.mkv",
+            vec![video("h264"), audio("dts", 6)],
+            4_060_000,
+        ),
+        ("blue.webm", vec![video("vp9")], 30_000_000),
+    ] {
+        let f = fs::File::open(format!("tests/fixtures/{name}")).unwrap();
+        let len = f.metadata().unwrap().len();
+        let tracks = if name.ends_with(".mp4") {
+            container::mp4(&f, len)
+        } else {
+            container::mkv(&f, len)
+        }
+        .unwrap_or_else(|| panic!("{name}"));
+        assert_eq!(summary(&tracks.streams), streams, "{name}");
+        assert_eq!(tracks.ticks, ticks, "{name}");
+    }
+}
+
+#[test]
+fn container_headers_tolerate_truncated_and_foreign_input() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("cut");
+    for name in [
+        "h264-aac.mp4",
+        "hevc-ac3.mp4",
+        "dual.mkv",
+        "h264-dts.mkv",
+        "blue.ts",
+    ] {
+        let data = fs::read(format!("tests/fixtures/{name}")).unwrap();
+        for end in (0..data.len()).step_by(61) {
+            fs::write(&path, &data[..end]).unwrap();
+            let f = fs::File::open(&path).unwrap();
+            let len = end as u64;
+            let _ = (container::mp4(&f, len), container::mkv(&f, len));
+        }
+    }
+    let ts = fs::File::open("tests/fixtures/blue.ts").unwrap();
+    assert!(container::mkv(&ts, 5640).is_none());
+}
+
+#[test]
+fn unchanged_files_reuse_cached_probes_and_changes_are_detected() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    let shows = dir.path().join("Shows");
+    fixture("h264-aac.mp4", &movies.join("A/A.mp4"));
+    fixture("dual.mkv", &movies.join("B/B.mkv"));
+    fixture("vp9-eac3.mp4", &shows.join("Show/Season 1/E1.mp4"));
+    let scan = |cache: &library::Probes| {
+        library::scan(
+            std::slice::from_ref(&movies),
+            std::slice::from_ref(&shows),
+            cache,
+            &Default::default(),
+            &[],
+            &Default::default(),
+        )
+    };
+    let streams = |s: &library::Scan, name: &str| {
+        let it = s
+            .items
+            .iter()
+            .find(|i| i.path.file_name().unwrap() == name)
+            .unwrap();
+        summary(it.data()["MediaStreams"].as_array().unwrap())
+    };
+    let cold = scan(&Default::default());
+    assert_eq!(cold.probed, 3);
+    let warm = scan(&cold.probes);
+    assert_eq!(warm.probed, 0);
+    assert_eq!(
+        warm.items.iter().map(|i| i.data()).collect::<Vec<_>>(),
+        cold.items.iter().map(|i| i.data()).collect::<Vec<_>>()
+    );
+
+    // Same size and mtime: the cached probe wins and the file is not read.
+    let a = movies.join("A/A.mp4");
+    let mtime = a.metadata().unwrap().modified().unwrap();
+    let len = a.metadata().unwrap().len() as usize;
+    fs::write(&a, vec![0u8; len]).unwrap();
+    fs::File::options()
+        .write(true)
+        .open(&a)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    let hit = scan(&warm.probes);
+    assert_eq!(hit.probed, 0);
+    assert_eq!(streams(&hit, "A.mp4"), vec![video("h264"), audio("aac", 2)]);
+
+    // A new mtime forces a probe of that file only.
+    fs::File::options()
+        .write(true)
+        .open(&a)
+        .unwrap()
+        .set_modified(mtime + Duration::from_secs(1))
+        .unwrap();
+    let changed = scan(&hit.probes);
+    assert_eq!(changed.probed, 1);
+    assert!(streams(&changed, "A.mp4").is_empty());
+
+    // Deleted files leave the index and the cache; added files are probed.
+    fs::remove_file(movies.join("B/B.mkv")).unwrap();
+    fixture("h264-dts.mkv", &movies.join("C/C.mkv"));
+    let next = scan(&changed.probes);
+    assert_eq!(next.probed, 1);
+    assert!(!next.items.iter().any(|i| i.path.ends_with("B/B.mkv")));
+    assert!(!next.probes.keys().any(|p| p.ends_with("B/B.mkv")));
+    assert_eq!(
+        streams(&next, "C.mkv"),
+        vec![video("h264"), audio("dts", 6)]
+    );
+    assert_eq!(next.probes.len(), 3);
+}
+
+fn config(dir: &Path, movies: &Path) -> Config {
+    serde_json::from_value(json!({
+        "movies": [movies],
+        "state": dir.join("state"),
+        "api_key": id(),
+    }))
+    .unwrap()
+}
+
+#[test]
+fn persisted_index_loads_without_scanning_and_survives_corruption() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    fixture("h264-aac.mp4", &movies.join("Film.mp4"));
+    let cache = library::cache_path(&dir.path().join("state"));
+
+    // Missing cache: start empty, scan, persist privately.
+    let app = Server::new(config(dir.path(), &movies));
+    assert!(app.items.read().unwrap().is_empty());
+    app.scan_now();
+    assert_eq!(app.items.read().unwrap().len(), 2);
+    let mode = fs::metadata(&cache).unwrap().permissions().mode();
+    assert_eq!(mode & 0o777, 0o600);
+    let leftovers = fs::read_dir(dir.path()).unwrap().flatten();
+    let leftovers = leftovers.filter(|e| e.file_name() != "thumb-cache").count();
+    assert_eq!(leftovers, 2, "no temporary files remain");
+
+    // Warm start: items are present before any scan touches the library.
+    let warm = Server::new(config(dir.path(), &movies));
+    assert_eq!(warm.items.read().unwrap().len(), 2);
+
+    // Items load only under a configured root, checked in canonical form.
+    let other = dir.path().join("Other");
+    fs::create_dir_all(&other).unwrap();
+    let mut cfg = config(dir.path(), &movies);
+    cfg.movies.push(other.clone());
+    assert_eq!(Server::new(cfg).items.read().unwrap().len(), 2);
+    let moved = Server::new(config(dir.path(), &other));
+    assert!(moved.items.read().unwrap().is_empty());
+    assert_eq!(moved.probes.lock().unwrap().len(), 1);
+    let mut forged: V = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
+    forged["items"][1]["root"] = json!("/");
+    forged["items"][1]["path"] = json!("/etc/hosts");
+    fs::write(&cache, forged.to_string()).unwrap();
+    let app = Server::new(config(dir.path(), &movies));
+    let roots = app
+        .items
+        .read()
+        .unwrap()
+        .iter()
+        .map(|i| i.path.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(roots, [movies.canonicalize().unwrap()]);
+
+    // Corrupt or truncated cache: start empty, then rebuild on scan.
+    let whole = fs::read(&cache).unwrap();
+    for bad in [&b"{not json"[..], &whole[..40], &b""[..]] {
+        fs::write(&cache, bad).unwrap();
+        let app = Server::new(config(dir.path(), &movies));
+        assert!(app.items.read().unwrap().is_empty());
+        app.scan_now();
+        assert_eq!(app.items.read().unwrap().len(), 2);
+    }
+}
+
+#[test]
+fn single_listing_scanner_rejects_symlinked_media_art_subtitles_and_nfo() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Movies");
+    let outside = dir.path().join("outside");
+    fixture("dual.mkv", &root.join("Film/Film.mkv"));
+    fixture("dual.mkv", &outside.join("Hidden.mkv"));
+    fs::write(
+        outside.join("film.nfo"),
+        "<movie><title>Leaked</title></movie>",
+    )
+    .unwrap();
+    fs::write(
+        outside.join("sub.srt"),
+        "1\n00:00:01,000 --> 00:00:02,000\nx",
+    )
+    .unwrap();
+    image::RgbImage::new(4, 6)
+        .save(outside.join("art.png"))
+        .unwrap();
+    let film = root.join("Film");
+    symlink(outside.join("Hidden.mkv"), film.join("Linked.mkv")).unwrap();
+    symlink(outside.join("film.nfo"), film.join("Film.nfo")).unwrap();
+    symlink(outside.join("sub.srt"), film.join("Film.en.srt")).unwrap();
+    symlink(outside.join("art.png"), film.join("poster.png")).unwrap();
+    symlink(&outside, root.join("LinkedDir")).unwrap();
+
+    let scan = library::scan(
+        std::slice::from_ref(&root),
+        &[],
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+    );
+    let paths = scan
+        .items
+        .iter()
+        .map(|i| i.path.clone())
+        .collect::<Vec<_>>();
+    assert_eq!(
+        paths,
+        vec![
+            root.canonicalize().unwrap(),
+            film.canonicalize().unwrap().join("Film.mkv")
+        ]
+    );
+    let data = scan.items[1].data();
+    assert_eq!(data["Name"], "Film");
+    assert!(data["ImageTags"]["Primary"].is_null());
+    assert!(
+        !data["MediaStreams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|s| s["Type"] == "Subtitle")
+    );
+    assert_eq!(scan.probes.len(), 1);
+}
+
+#[tokio::test]
+async fn cached_items_still_refuse_paths_that_became_symlinks() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    fixture("dual.mkv", &movies.join("Film/Film.mkv"));
+    Server::new(config(dir.path(), &movies)).scan_now();
+    // Swap the folder for a symlink after indexing, then load the stale index.
+    let moved = dir.path().join("moved");
+    fs::rename(movies.join("Film"), &moved).unwrap();
+    symlink(&moved, movies.join("Film")).unwrap();
+    let app = Server::new(config(dir.path(), &movies));
+    let k = app.items.read().unwrap()[1].key.clone();
+    let base = serve(app.clone().router()).await;
+    let res = Client::new()
+        .get(format!("{base}/Videos/{k}/stream"))
+        .header("x-emby-token", &app.cfg.api_key)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 404);
+}
+
+// The listener answers while the first scan is blocked, and cached items are
+// served meanwhile. The scan result replaces them when it finishes.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn health_and_cached_items_answer_while_the_first_scan_runs() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    fixture("dual.mkv", &movies.join("Old.mkv"));
+    Server::new(config(dir.path(), &movies)).scan_now();
+    fixture("h264-aac.mp4", &movies.join("New.mp4"));
+
+    let app = Server::new(config(dir.path(), &movies));
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    // Hold the probe cache so the background scan cannot finish.
+    let block = app.probes.lock().unwrap();
+    tokio::spawn(start(app.clone(), listener));
+    let http = Client::builder()
+        .no_proxy()
+        .timeout(Duration::from_secs(2))
+        .build()
+        .unwrap();
+    let get = |path: &str| {
+        http.get(format!("{base}{path}"))
+            .header("x-emby-token", &app.cfg.api_key)
+    };
+    let health = value(get("/health")).await;
+    assert_eq!(health, json!({"healthy":true,"scanning":true}));
+    let names = |v: V| {
+        v["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["Name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(names(value(get("/Items?Recursive=true")).await), ["Old"]);
+
+    drop(block);
+    for _ in 0..200 {
+        if value(get("/health")).await["scanning"] == false {
+            break;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    assert_eq!(value(get("/health")).await["scanning"], false);
+    let mut now = names(value(get("/Items?Recursive=true")).await);
+    now.sort();
+    assert_eq!(now, ["New", "Old"]);
+}
+
+// A root that cannot be listed (mount not ready, permission error, missing)
+// keeps its previous items and probes. A readable empty root has no items.
+#[test]
+fn unreadable_roots_keep_their_index_and_empty_roots_do_not() {
+    use std::os::unix::fs::PermissionsExt;
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    let shows = dir.path().join("Shows");
+    fixture("h264-aac.mp4", &movies.join("A/A.mp4"));
+    fixture("vp9-eac3.mp4", &shows.join("Show/Season 1/E1.mp4"));
+    let scan = |prev: &library::Scan| {
+        library::scan(
+            std::slice::from_ref(&movies),
+            std::slice::from_ref(&shows),
+            &prev.probes,
+            &prev.nfos,
+            &prev.items,
+            &Default::default(),
+        )
+    };
+    let keys = |s: &library::Scan| s.items.iter().map(|i| i.key.clone()).collect::<Vec<_>>();
+    let first = library::scan(
+        std::slice::from_ref(&movies),
+        std::slice::from_ref(&shows),
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+    );
+    assert_eq!((first.items.len(), first.unreadable), (6, 0));
+
+    let mode = |m| fs::set_permissions(&movies, fs::Permissions::from_mode(m)).unwrap();
+    mode(0o000);
+    let denied = scan(&first);
+    mode(0o755);
+    assert_eq!((denied.unreadable, denied.probed), (1, 0));
+    assert_eq!(keys(&denied), keys(&first));
+    assert_eq!(denied.probes.len(), 2);
+
+    let away = dir.path().join("away");
+    fs::rename(&movies, &away).unwrap();
+    let missing = scan(&denied);
+    fs::rename(&away, &movies).unwrap();
+    assert_eq!(missing.unreadable, 1);
+    assert_eq!(keys(&missing), keys(&first));
+    assert_eq!(missing.probes.len(), 2);
+
+    fs::remove_dir_all(movies.join("A")).unwrap();
+    let empty = scan(&missing);
+    assert_eq!(empty.unreadable, 0);
+    let kinds = empty.items.iter().map(|i| i.kind()).collect::<Vec<_>>();
+    assert_eq!(
+        kinds,
+        [
+            "CollectionFolder",
+            "CollectionFolder",
+            "Series",
+            "Season",
+            "Episode"
+        ]
+    );
+    assert_eq!(empty.probes.len(), 1);
+}
+
+fn mp4_with_duration(scale: u32, duration: u64) -> Vec<u8> {
+    let atom = |kind: &[u8], body: &[u8]| {
+        [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+    };
+    let mut mvhd = vec![1, 0, 0, 0];
+    mvhd.extend([0; 16]);
+    mvhd.extend(scale.to_be_bytes());
+    mvhd.extend(duration.to_be_bytes());
+    let moov = atom(b"moov", &atom(b"mvhd", &mvhd));
+    [atom(b"ftyp", b"isom\0\0\0\0"), moov].concat()
+}
+fn mkv_with_duration(scale: u64, duration: f64) -> Vec<u8> {
+    let el = |id: &[u8], body: &[u8]| {
+        let size = (body.len() as u64 | 1 << 56).to_be_bytes();
+        [id, &size[..], body].concat()
+    };
+    let info = [
+        el(&[0x2A, 0xD7, 0xB1], &scale.to_be_bytes()),
+        el(&[0x44, 0x89], &duration.to_bits().to_be_bytes()),
+    ]
+    .concat();
+    let track = el(
+        &[0xAE],
+        &[el(&[0x83], &[1]), el(&[0x86], b"V_VP9")].concat(),
+    );
+    let segment = [
+        el(&[0x15, 0x49, 0xA9, 0x66], &info),
+        el(&[0x16, 0x54, 0xAE, 0x6B], &track),
+    ];
+    [
+        el(&[0x1A, 0x45, 0xDF, 0xA3], &[]),
+        el(&[0x18, 0x53, 0x80, 0x67], &segment.concat()),
+    ]
+    .concat()
+}
+
+#[test]
+fn run_time_ticks_stay_within_a_signed_64_bit_value() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f");
+    let ticks = |data: Vec<u8>, mkv: bool| {
+        fs::write(&path, &data).unwrap();
+        let f = fs::File::open(&path).unwrap();
+        let len = data.len() as u64;
+        let t = if mkv {
+            container::mkv(&f, len)
+        } else {
+            container::mp4(&f, len)
+        };
+        t.unwrap().ticks
+    };
+    let max = i64::MAX as u64;
+    assert_eq!(ticks(mp4_with_duration(1, u64::MAX - 1), false), max);
+    assert_eq!(ticks(mp4_with_duration(1000, 90_000), false), 900_000_000);
+    for (duration, want) in [
+        (1e300, max),
+        (f64::INFINITY, max),
+        (f64::NAN, 0),
+        (-5.0, 0),
+        (f64::NEG_INFINITY, 0),
+        (1500.0, 15_000_000),
+    ] {
+        assert_eq!(
+            ticks(mkv_with_duration(1_000_000, duration), true),
+            want,
+            "{duration}"
+        );
+    }
+    assert_eq!(ticks(mkv_with_duration(u64::MAX, 1e10), true), max);
+}
+
+// A client that gives up on /Library/Refresh must not release the scan lock
+// while its scan still runs. A second refresh waits instead of overlapping.
+#[tokio::test]
+#[allow(clippy::await_holding_lock)]
+async fn abandoned_refresh_keeps_the_scan_lock_until_its_scan_ends() {
+    use std::sync::atomic::Ordering::SeqCst;
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    fixture("dual.mkv", &movies.join("Film.mkv"));
+    let app = Server::new(config(dir.path(), &movies));
+    app.scan_now();
+    app.scans[1].store(0, SeqCst);
+    let base = serve(app.clone().router()).await;
+    let http = |timeout| {
+        Client::builder()
+            .no_proxy()
+            .timeout(Duration::from_millis(timeout))
+            .build()
+            .unwrap()
+    };
+    let token = app.cfg.api_key.clone();
+    let refresh = |timeout| {
+        http(timeout)
+            .post(format!("{base}/Library/Refresh"))
+            .header("x-emby-token", &token)
+            .send()
+    };
+    let scanning = || async {
+        let h = http(2000)
+            .get(format!("{base}/health"))
+            .send()
+            .await
+            .unwrap();
+        h.json::<V>().await.unwrap()["scanning"] == true
+    };
+    // Block the scan, then let the first client time out and disconnect.
+    let block = app.probes.lock().unwrap();
+    assert!(refresh(300).await.is_err());
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(app.scans[0].load(SeqCst), 1);
+    assert!(scanning().await, "lock released while the scan still runs");
+    let second = tokio::spawn(refresh(10_000));
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert_eq!(app.scans[1].load(SeqCst), 1, "scans overlapped");
+    assert!(scanning().await);
+    drop(block);
+    assert_eq!(second.await.unwrap().unwrap().status(), 204);
+    assert!(!scanning().await);
+    assert_eq!(app.scans[1].load(SeqCst), 1, "scans overlapped");
+    assert_eq!(app.probes.lock().unwrap().len(), 1);
+}
+
+// cargo test --release scan_benchmark -- --ignored --nocapture
+#[test]
+#[ignore]
+fn scan_benchmark() {
+    let dir = tempfile::tempdir().unwrap();
+    let (movies, shows) = (dir.path().join("Movies"), dir.path().join("Shows"));
+    let names = [
+        "h264-aac.mp4",
+        "hevc-ac3.mp4",
+        "vp9-eac3.mp4",
+        "dual.mkv",
+        "h264-dts.mkv",
+    ];
+    for i in 0..500 {
+        let name = names[i % names.len()];
+        let ext = name.rsplit('.').next().unwrap();
+        let (d, stem) = if i % 2 == 0 {
+            (movies.join(format!("Film {i}")), format!("Film {i}"))
+        } else {
+            let season = format!("Show {}/Season {}", i % 10, i % 3 + 1);
+            (shows.join(season), format!("Episode {i}"))
+        };
+        fixture(name, &d.join(format!("{stem}.{ext}")));
+        let nfo = format!("<movie><title>{stem}</title><mpaa>PG</mpaa></movie>");
+        fs::write(d.join(format!("{stem}.nfo")), nfo).unwrap();
+        fs::write(
+            d.join(format!("{stem}.en.srt")),
+            "1\n00:00:01,000 --> 00:00:02,000\nx",
+        )
+        .unwrap();
+        if i % 2 == 0 {
+            image::RgbImage::new(4, 6)
+                .save(d.join("poster.jpg"))
+                .unwrap();
+        }
+    }
+    let mut cache = library::Probes::new();
+    let mut nfos = library::Nfos::new();
+    for run in ["cold", "warm", "warm"] {
+        let t = Instant::now();
+        let scan = library::scan(
+            std::slice::from_ref(&movies),
+            std::slice::from_ref(&shows),
+            &cache,
+            &nfos,
+            &[],
+            &Default::default(),
+        );
+        let n = (scan.items.len(), scan.probed, scan.nfo_read);
+        eprintln!(
+            "{run}: {} items, {} probed, {} NFOs read, {:?}",
+            n.0,
+            n.1,
+            n.2,
+            t.elapsed()
+        );
+        cache = scan.probes;
+        nfos = scan.nfos;
+    }
+}
+
+#[test]
+fn hidden_files_and_folders_are_never_indexed() {
+    let dir = tempfile::tempdir().unwrap();
+    let root = dir.path().join("Movies");
+    fixture("dual.mkv", &root.join("Film/Film.mkv"));
+    for hidden in [
+        "Film/.remux_Film.mkv",
+        "Film/._Film.mkv",
+        ".Trash-1000/Old/Old.mkv",
+        ".hidden/Other.mkv",
+    ] {
+        fixture("dual.mkv", &root.join(hidden));
+    }
+    image::RgbImage::new(4, 6)
+        .save(root.join("Film/._poster.png"))
+        .unwrap();
+    let scan = library::scan(
+        std::slice::from_ref(&root),
+        &[],
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+    );
+    let names = scan
+        .items
+        .iter()
+        .map(|i| i.path.file_name().unwrap().to_owned())
+        .collect::<Vec<_>>();
+    assert_eq!(names, ["Movies", "Film.mkv"]);
+    assert!(scan.items[1].data()["ImageTags"]["Primary"].is_null());
+}
+
+// A capped user who may see an episode must also be able to load its parent backdrop.
+#[test]
+fn parent_backdrop_links_only_when_the_series_is_no_stricter() {
+    let dir = tempfile::tempdir().unwrap();
+    let shows = dir.path().join("Shows");
+    let series = shows.join("Bare");
+    fixture("dual.mkv", &series.join("Season 1/E1.mkv"));
+    fs::write(
+        series.join("Season 1/E1.nfo"),
+        "<episodedetails><mpaa>G</mpaa><episode>1</episode></episodedetails>",
+    )
+    .unwrap();
+    image::RgbImage::new(16, 8)
+        .save(series.join("fanart.png"))
+        .unwrap();
+    let episode = || {
+        let scan = library::scan(
+            &[],
+            std::slice::from_ref(&shows),
+            &Default::default(),
+            &Default::default(),
+            &[],
+            &Default::default(),
+        );
+        let e = scan.items.iter().find(|i| i.kind() == "Episode").unwrap();
+        e.data().clone()
+    };
+    // An unrated series is hidden from capped users who see the G episode.
+    assert!(episode()["ParentBackdropItemId"].is_null());
+    fs::write(series.join("tvshow.nfo"), "<tvshow><mpaa>G</mpaa></tvshow>").unwrap();
+    let e = episode();
+    assert_eq!(e["ParentBackdropItemId"], e["SeriesId"]);
+    assert_eq!(e["ParentBackdropImageTags"].as_array().unwrap().len(), 1);
+}
+
+// Warm scans reuse parsed NFOs by (path, size, mtime) and never open them.
+// A change or a symlink invalidates the entry; fail-closed ratings hold.
+#[test]
+fn unchanged_nfos_are_not_reread_and_changes_or_symlinks_invalidate_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    let shows = dir.path().join("Shows");
+    fixture("h264-aac.mp4", &movies.join("A/A.mp4"));
+    fixture("vp9-eac3.mp4", &shows.join("Show/Season 1/E1.mp4"));
+    let nfo = movies.join("A/A.nfo");
+    let write = |body: &str| fs::write(&nfo, body).unwrap();
+    write("<movie><title>Alpha</title><mpaa>PG</mpaa><genre>Drama</genre></movie>");
+    fs::write(
+        shows.join("Show/tvshow.nfo"),
+        "<tvshow><title>The Show</title><mpaa>TV-PG</mpaa></tvshow>",
+    )
+    .unwrap();
+    fs::write(
+        shows.join("Show/Season 1/E1.nfo"),
+        "<episodedetails><title>Opener</title><mpaa>TV-G</mpaa></episodedetails>",
+    )
+    .unwrap();
+    let empty = library::Scan {
+        items: vec![],
+        probes: Default::default(),
+        nfos: Default::default(),
+        probed: 0,
+        nfo_read: 0,
+        unreadable: 0,
+    };
+    let scan = |prev: &library::Scan| {
+        library::scan(
+            std::slice::from_ref(&movies),
+            std::slice::from_ref(&shows),
+            &prev.probes,
+            &prev.nfos,
+            &prev.items,
+            &Default::default(),
+        )
+    };
+    let movie = |s: &library::Scan| {
+        let it = s.items.iter().find(|i| i.kind() == "Movie").unwrap();
+        (
+            it.data()["Name"].as_str().unwrap().to_owned(),
+            it.strictness(),
+        )
+    };
+    let names = |s: &library::Scan| {
+        let mut v = s
+            .items
+            .iter()
+            .map(|i| i.data()["Name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>();
+        v.sort();
+        v
+    };
+    let cold = scan(&empty);
+    assert_eq!(cold.nfo_read, 3);
+    assert_eq!(cold.nfos.len(), 3);
+    assert_eq!(movie(&cold), ("Alpha".into(), 10));
+    let warm = scan(&cold);
+    assert_eq!(warm.nfo_read, 0);
+    assert_eq!(names(&warm), names(&cold));
+    assert_eq!(warm.items[1].data()["Genres"], json!(["Drama"]));
+    assert_eq!(movie(&warm), ("Alpha".into(), 10));
+
+    // A new size, then the same size with a new mtime, are read again.
+    write("<movie><title>Alpha Two</title><mpaa>R</mpaa></movie>");
+    let changed = scan(&warm);
+    assert_eq!(changed.nfo_read, 1);
+    assert_eq!(movie(&changed), ("Alpha Two".into(), 17));
+    write("<movie><title>Alpha Six</title><mpaa>R</mpaa></movie>");
+    let later = std::time::SystemTime::now() + Duration::from_secs(60);
+    fs::File::options()
+        .write(true)
+        .open(&nfo)
+        .unwrap()
+        .set_modified(later)
+        .unwrap();
+    let touched = scan(&changed);
+    assert_eq!(touched.nfo_read, 1);
+    assert_eq!(movie(&touched), ("Alpha Six".into(), 17));
+
+    // An empty rating stays unrated, cold and warm: only uncapped users see it.
+    write("<movie><title>Alpha</title><mpaa></mpaa></movie>");
+    let unrated = scan(&touched);
+    assert_eq!(movie(&unrated), ("Alpha".into(), u32::MAX));
+    let unrated = scan(&unrated);
+    assert_eq!(unrated.nfo_read, 0);
+    assert_eq!(movie(&unrated), ("Alpha".into(), u32::MAX));
+
+    // A symlinked NFO is never read, even with a cached entry for its path.
+    let outside = dir.path().join("outside.nfo");
+    fs::write(&outside, "<movie><title>Leak</title><mpaa>G</mpaa></movie>").unwrap();
+    fs::remove_file(&nfo).unwrap();
+    symlink(&outside, &nfo).unwrap();
+    let linked = scan(&unrated);
+    assert_eq!(linked.nfo_read, 0);
+    assert_eq!(movie(&linked), ("A".into(), u32::MAX));
+    assert!(!linked.nfos.keys().any(|p| p.ends_with("A.nfo")));
+
+    // Invalid XML parses to no fields, and the cache keeps that result.
+    fs::remove_file(&nfo).unwrap();
+    write("<movie><title>Broken");
+    let broken = scan(&linked);
+    assert_eq!(broken.nfo_read, 1);
+    assert_eq!(movie(&broken), ("A".into(), u32::MAX));
+    assert_eq!(scan(&broken).nfo_read, 0);
+    assert_eq!(movie(&scan(&broken)), ("A".into(), u32::MAX));
+}

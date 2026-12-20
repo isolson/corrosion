@@ -1,0 +1,355 @@
+import { $, api, message, session } from "./api.js";
+import { errorState, initFx, transition } from "./ui.js";
+import { homeData, renderHome } from "./browse.js";
+import { detailData, renderDetail } from "./detail.js";
+import { accountData, renderAccount, setupOpen, showSetup, signIn } from "./account.js";
+import { closeInvite, connectData, leaveConnect, renderConnect } from "./connect.js";
+import { focusSearch, leaveSearch, renderSearch } from "./search.js";
+import { stop } from "./player.js";
+
+// The URL fragment is the route: `#/item/{id}`, `#/connect` (or the `#connect` shortcut), `#/play/{id}`
+// (the player's own history entry), `#setup` (first-boot administrator setup, signed out only) and
+// `#invite=<token>` (cleared as soon as it is read).
+const route = () => {
+  const hash = location.hash;
+  const item = hash.match(/^#\/item\/([\w-]+)/);
+  if (item) return { item: item[1] };
+  if (/^#\/?connect\/?$/.test(hash)) return { connect: true };
+  if (/^#\/?setup\/?$/.test(hash)) return { setup: true };
+  if (hash.startsWith("#/play/")) return { play: true };
+  if (/^#\/live\/?$/.test(hash)) return { live: true };
+  if (/^#\/search\/?$/.test(hash)) return { search: true };
+  if (hash.startsWith("#invite=")) return { invite: hash.slice(8) };
+  return {};
+};
+function takeInvite() {
+  const { invite } = route();
+  if (invite !== undefined) history.replaceState(null, "", "/");
+  return invite ?? null;
+}
+const invite = takeInvite();
+
+let tabs = [...document.querySelectorAll("[data-tab]:not([hidden])")];
+const views = {
+  browse: $("browse"),
+  detail: $("detail"),
+  search: $("search"),
+  live: $("live"),
+  account: $("account"),
+  connect: $("connect"),
+};
+const LOADERS = {
+  Movie: [homeData, renderHome, "browse"],
+  Series: [homeData, renderHome, "browse"],
+  Account: [accountData, renderAccount, "account"],
+};
+if (tabs.some((b) => b.dataset.tab === "Live")) {
+  let liveMod, livePromise;
+  const loadLive = () => (livePromise ||= import("./live.js").then((m) => (liveMod = m)));
+  LOADERS.Live = [
+    async () => (await loadLive()).liveData(),
+    (d) => liveMod.renderLive(d),
+    "live",
+  ];
+}
+// Live TV is a tab only for users whose policy allows it; `#/live` falls back to Home otherwise.
+function hideLive() {
+  delete LOADERS.Live;
+  tabs = tabs.filter((b) => b.dataset.tab !== "Live");
+  document.querySelector("[data-tab=Live]")?.setAttribute("hidden", "");
+}
+let tab = "Movie",
+  gen = 0,
+  returnTo = null,
+  searchBack = null,
+  placed = false;
+
+const show = (name) => {
+  for (const [k, v] of Object.entries(views)) v.hidden = k !== name;
+  document.body.dataset.view = name;
+};
+const current = () => Object.keys(views).find((k) => !views[k].hidden);
+function indicator(instant) {
+  const on = tabs.find((b) => b.getAttribute("aria-current") === "page" && b.closest("nav"));
+  const ind = document.querySelector(".nav-ind");
+  ind.classList.toggle("instant", !!instant);
+  ind.style.opacity = on ? "" : "0";
+  if (!on || !on.offsetWidth) return;
+  ind.style.width = on.offsetWidth + "px";
+  ind.style.transform = "translateX(" + on.offsetLeft + "px)";
+}
+// `remember: false` highlights a tab (or none) for a screen that is not a tab, e.g. Search.
+function setTab(t, remember = true) {
+  if (remember) tab = t;
+  for (const b of tabs)
+    (b.toggleAttribute("aria-current", false),
+      b.dataset.tab === t && b.setAttribute("aria-current", "page"));
+  const find = $("home").querySelector("[data-ui=search-entry]");
+  if (t === "Search") find.setAttribute("aria-current", "page");
+  else find.removeAttribute("aria-current");
+  indicator(!placed);
+  placed = true;
+}
+window.addEventListener("resize", () => indicator(true));
+
+function libraryError(t) {
+  $("hero").hidden = $("resume").hidden = true;
+  document.querySelector("[data-ui=skeleton]")?.remove();
+  $("browse").setAttribute("data-bare", "");
+  const row = errorState("Couldn't load your library.", () => guard(navigate(t)));
+  row.classList.add("page-error");
+  $("shelves").replaceChildren(row);
+}
+async function navigate(t) {
+  const g = ++gen;
+  const [load, render, view] = LOADERS[t];
+  let data = null;
+  try {
+    data = await load(t);
+  } catch (e) {
+    // The library is the one screen that gets an inline error row; the others raise a toast.
+    if (view !== "browse" || e.status === 401) throw e;
+  }
+  if (g !== gen) return;
+  const fromOverlay = !views.detail.hidden || !views.connect.hidden || !views.search.hidden;
+  leaveConnect();
+  leaveSearch();
+  setTab(t);
+  returnTo = null;
+  if (location.hash) history.replaceState(null, "", location.pathname);
+  await transition(
+    () => {
+      if (data) render(data);
+      else libraryError(t);
+      show(view);
+      window.scrollTo(0, 0);
+    },
+    fromOverlay ? "back" : "tab",
+  );
+  // Re-measure after the transition: the pill must not keep a position captured mid-transition.
+  indicator(true);
+}
+
+async function openItem(id, el, push = true) {
+  const g = ++gen;
+  const data = await detailData(id);
+  if (g !== gen) return;
+  const shared = el?.querySelector("[data-ui=card-art]") || null;
+  if (!returnTo) returnTo = { view: current(), y: scrollY };
+  if (push) history.pushState({ item: id }, "", "#/item/" + id);
+  if (shared) shared.style.viewTransitionName = "hero-art";
+  let backdrop;
+  await transition(() => {
+    if (shared) shared.style.viewTransitionName = "";
+    renderDetail(data, !!shared);
+    backdrop = $("detail").querySelector("[data-ui=detail-backdrop]");
+    show("detail");
+    window.scrollTo(0, 0);
+  }, "detail");
+  if (backdrop) backdrop.style.viewTransitionName = "";
+}
+
+async function closeItem() {
+  if (views.detail.hidden) return;
+  const id = $("detail").dataset.id;
+  const backdrop = $("detail").querySelector("[data-ui=detail-backdrop]");
+  const back = returnTo || { view: LOADERS[tab][2], y: 0 };
+  returnTo = null;
+  gen++;
+  if (backdrop) backdrop.style.viewTransitionName = "hero-art";
+  let target;
+  await transition(() => {
+    if (backdrop) backdrop.style.viewTransitionName = "";
+    show(back.view);
+    window.scrollTo(0, back.y);
+    target = [...document.querySelectorAll("[data-ui=card]")]
+      .find((c) => c.dataset.id === id && c.offsetParent)
+      ?.querySelector("[data-ui=card-art]");
+    if (target) target.style.viewTransitionName = "hero-art";
+  }, "back");
+  if (target) target.style.viewTransitionName = "";
+}
+
+// The Connect a TV hub is a history entry like the detail screen: Back returns to where it was opened.
+async function openConnect(push = true) {
+  if (!views.connect.hidden) return;
+  const g = ++gen;
+  const data = await connectData();
+  if (g !== gen) return;
+  if (!returnTo) returnTo = { view: current(), y: scrollY };
+  returnTo.tab = tab;
+  if (push) history.pushState({ connect: true }, "", "#/connect");
+  else if (location.hash !== "#/connect") history.replaceState(history.state, "", "#/connect");
+  await transition(() => {
+    renderConnect(data);
+    setTab("Account");
+    show("connect");
+    window.scrollTo(0, 0);
+  }, "detail");
+}
+async function closeConnect() {
+  if (views.connect.hidden) return;
+  const back = returnTo || { view: LOADERS[tab][2], y: 0 };
+  returnTo = null;
+  gen++;
+  leaveConnect();
+  await transition(() => {
+    if (back.tab) setTab(back.tab);
+    show(back.view);
+    window.scrollTo(0, back.y);
+  }, "back");
+}
+
+// Search is a history entry like the Connect hub: Back (or Escape) returns to the screen it was opened from.
+async function openSearch(push = true) {
+  if (!views.search.hidden) return focusSearch();
+  if (!views.detail.hidden) return;
+  const g = ++gen;
+  searchBack = { view: current(), y: scrollY, tab };
+  if (push) history.pushState({ search: true }, "", "#/search");
+  else if (location.hash !== "#/search") history.replaceState(history.state, "", "#/search");
+  await transition(() => {
+    renderSearch();
+    setTab("Search", false);
+    show("search");
+    window.scrollTo(0, 0);
+  }, "tab");
+  if (g === gen) focusSearch();
+}
+async function closeSearch() {
+  if (views.search.hidden) return;
+  const back = searchBack || { view: LOADERS[tab][2], y: 0, tab };
+  searchBack = null;
+  gen++;
+  leaveSearch();
+  await transition(() => {
+    setTab(back.tab);
+    show(back.view);
+    window.scrollTo(0, back.y);
+  }, "back");
+}
+
+// `#/live` opens the guide, or redirects to Home when the user has no Live TV.
+async function openLive() {
+  if (LOADERS.Live) return navigate("Live");
+  await navigate("Movie");
+  history.replaceState(null, "", "#/home");
+}
+const guard = (promise) => promise.catch((e) => message(e.message, true));
+document.addEventListener("open-item", (e) =>
+  guard(openItem(e.detail.id, e.detail.el)),
+);
+document.addEventListener("close-item", () =>
+  history.state?.item ? history.back() : guard(closeItem()),
+);
+document.addEventListener("open-connect", () => guard(openConnect()));
+document.addEventListener("open-search", () => guard(openSearch()));
+document.addEventListener("close-search", () =>
+  history.state?.search ? history.back() : guard(closeSearch()),
+);
+document.addEventListener("close-connect", () =>
+  history.state?.connect ? history.back() : guard(closeConnect()),
+);
+
+// One handler for Back/Forward and for fragment navigations: make the visible screen match the URL.
+async function sync() {
+  closeInvite();
+  // A history pop while the player is open closes the player and nothing else: the screen under it stays.
+  if (document.body.dataset.player) await stop({ pop: true });
+  const r = route();
+  if (r.invite !== undefined) {
+    history.replaceState(null, "", "/");
+    return signIn(r.invite);
+  }
+  // First-boot setup is a signed-out screen: a signed-in browser drops the fragment, and Back from
+  // the setup screen returns to sign-in.
+  if (r.setup) {
+    if (!session.uid) return showSetup();
+    return history.replaceState(null, "", "/");
+  }
+  if (setupOpen()) return signIn();
+  if (r.play) return;
+  if (r.live) return guard(openLive());
+  if (r.item) {
+    if (views.detail.hidden || $("detail").dataset.id !== r.item) await openItem(r.item, null, false);
+  } else if (r.connect) await openConnect(false);
+  else if (r.search) {
+    if (!views.detail.hidden) await closeItem();
+    else await openSearch(false);
+  } else if (!views.detail.hidden) await closeItem();
+  else if (!views.connect.hidden) await closeConnect();
+  else if (!views.search.hidden) await closeSearch();
+}
+window.addEventListener("popstate", () => guard(sync()));
+document.addEventListener("keydown", (e) => {
+  if (
+    e.key === "Escape" &&
+    !document.body.dataset.player &&
+    !e.target.closest?.("input, select")
+  ) {
+    if (!views.detail.hidden) document.dispatchEvent(new CustomEvent("close-item"));
+    else if (!views.connect.hidden) document.dispatchEvent(new CustomEvent("close-connect"));
+    else if (!views.search.hidden) document.dispatchEvent(new CustomEvent("close-search"));
+  }
+  // `/` opens Search from anywhere that is not a text field or the player.
+  if (
+    e.key === "/" &&
+    !e.ctrlKey && !e.metaKey && !e.altKey &&
+    !document.body.dataset.player &&
+    !$("home").hidden &&
+    !e.target.closest?.("input, textarea, select, [contenteditable]")
+  ) {
+    e.preventDefault();
+    document.dispatchEvent(new CustomEvent("open-search"));
+  }
+});
+document
+  .querySelector("[data-ui=search-entry]")
+  .addEventListener("click", () => document.dispatchEvent(new CustomEvent("open-search")));
+for (const b of document.querySelectorAll("[data-ui=connect-entry]"))
+  b.addEventListener("click", () => document.dispatchEvent(new CustomEvent("open-connect")));
+document
+  .querySelector("[data-ui=connect-back]")
+  .addEventListener("click", () => document.dispatchEvent(new CustomEvent("close-connect")));
+
+addEventListener("offline", () => message("You're offline.", true));
+addEventListener("online", () => {
+  if ($("message").textContent === "You're offline.") message("");
+});
+initFx();
+addEventListener(
+  "scroll",
+  () => document.body.toggleAttribute("data-scrolled", scrollY > 48),
+  { passive: true },
+);
+for (const b of tabs)
+  b.addEventListener("click", () => guard(navigate(b.dataset.tab)));
+$("home")
+  .querySelector("[data-ui=brand]")
+  .addEventListener("click", (e) => {
+    e.preventDefault();
+    guard(navigate("Movie"));
+  });
+
+const start = route();
+const account = invite !== null ? Promise.resolve(null) : api("/Users/Me");
+account
+  .then(async (me) => {
+    if (!me) return signIn(invite);
+    session.uid = me.Id;
+    session.admin = !!me.Policy?.IsAdministrator;
+    if (me.Policy?.EnableLiveTvAccess === false) hideLive();
+    $("home").hidden = false;
+    if (start.live) await openLive();
+    else await navigate("Movie");
+    // A deep link lands on Home first so that Back returns to Home, not to the previous site.
+    if (start.item) await openItem(start.item, null, true);
+    else if (start.connect) await openConnect(true);
+    else if (start.search) await openSearch(true);
+    indicator(true);
+  })
+  .catch((e) => {
+    if (e.status === 401 && start.setup) return showSetup();
+    signIn();
+    if (e.status !== 401) message(e.message, true);
+  });

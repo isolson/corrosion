@@ -1,0 +1,494 @@
+use super::*;
+use transport::{Continuity, SIZE, Scanner, Tracks};
+// Reconnect backoff: 250 ms, then 500 ms, 1 s and 2 s while no media arrives.
+const RETRY: Duration = Duration::from_millis(250);
+const MAX_RETRY: Duration = Duration::from_secs(2);
+const MAX_HLS_SECONDS: u64 = 120;
+// Never poll an upstream HLS playlist more often than this.
+const MIN_POLL: Duration = Duration::from_secs(1);
+const MAX: usize = 8 * 1024 * 1024;
+// Bytes and segments kept in one channel's window.
+const MAX_RING: usize = 48 * 1024 * 1024;
+const MAX_SEGMENTS: usize = 32;
+// Do not cut a TS segment shorter than this; all-intra or frequent-IDR feeds
+// would flood the playlist. With MAX_SEGMENTS it still covers 3 × 5 s targets.
+const MIN_CUT: Duration = Duration::from_millis(500);
+type Sink = watch::Sender<Ring>;
+
+struct Output {
+    tx: Sink,
+    clock: Continuity,
+    reset: bool,
+    published: u64,
+    // Cache last published tracks so unchanged segments skip rebuilding JSON streams.
+    last_tracks: Option<Tracks>,
+    // Fingerprint the joined provider bytes before rewriting counters and PTS.
+    // This history and the terminal deadline survive playlist and connection resets.
+    payloads: VecDeque<[u8; 32]>,
+    last_media: Option<(Instant, Duration)>,
+}
+impl Output {
+    fn new(tx: Sink) -> Self {
+        Self {
+            tx,
+            clock: Continuity::default(),
+            reset: false,
+            published: 0,
+            last_tracks: None,
+            payloads: VecDeque::new(),
+            last_media: None,
+        }
+    }
+    fn frozen(&self) -> bool {
+        self.last_media
+            .is_some_and(|(at, limit)| at.elapsed() >= limit)
+    }
+    fn publish(
+        &mut self,
+        mut data: Vec<u8>,
+        tracks: Tracks,
+        duration: f64,
+        ceiling: u64,
+    ) -> Result<()> {
+        // RFC 8216 section 6.2.1 fixes the target for the whole playlist,
+        // including across upstream reconnects. Never publish an overlong segment.
+        let target = self.tx.borrow().target.unwrap_or(ceiling);
+        if duration.round() > target as f64 {
+            return Err(UP);
+        }
+        self.clock.apply(&mut data, &tracks, self.reset, duration);
+        let discontinuity = std::mem::take(&mut self.reset);
+        self.published += 1;
+        let streams = if self.last_tracks.as_ref() != Some(&tracks) {
+            let s = tracks.streams();
+            self.last_tracks = Some(tracks);
+            Some(s)
+        } else {
+            None
+        };
+        self.tx.send_modify(|r| {
+            let seq = r.segments.back().map_or(0, |last| last.seq + 1);
+            r.target.get_or_insert(target);
+            if let Some(streams) = streams {
+                r.streams = streams;
+            }
+            r.segments.push_back(Segment {
+                data: data.into(),
+                seq,
+                duration,
+                discontinuity,
+            });
+            // RFC 8216 section 6.2.2: keep at least three target durations,
+            // so Apple and Roku players can hold back. Bound memory by bytes.
+            let keep = 3. * target as f64;
+            let mut total: f64 = r.segments.iter().map(|s| s.duration).sum();
+            let mut bytes: usize = r.segments.iter().map(|s| s.data.len()).sum();
+            while r.segments.len() > 1 {
+                let front = &r.segments[0];
+                if total - front.duration < keep
+                    && bytes <= MAX_RING
+                    && r.segments.len() <= MAX_SEGMENTS
+                {
+                    break;
+                }
+                total -= front.duration;
+                bytes -= front.data.len();
+                if r.segments.pop_front().unwrap().discontinuity {
+                    r.skipped_discontinuities += 1
+                }
+            }
+        });
+        Ok(())
+    }
+}
+// Segment length from keyframe PTS. Use arrival time when PTS is missing, goes
+// backwards, or jumps past the target (ad splice, encoder restart).
+fn length(from: Option<u64>, to: Option<u64>, elapsed: f64, target: u64) -> f64 {
+    from.zip(to)
+        .map(|(a, b)| transport::seconds(a, b))
+        .filter(|d| *d > 0. && d.round() <= target as f64)
+        .unwrap_or(elapsed)
+}
+async fn ts(
+    mut res: reqwest::Response,
+    mut chunk: Bytes,
+    out: &mut Output,
+    deadline: Duration,
+) -> Result<()> {
+    let target = deadline.as_secs_f64().ceil() as u64;
+    // A cut must still come before the deadline.
+    let min_cut = MIN_CUT.min(deadline / 2).as_secs_f64();
+    let mut scanner = Scanner::default();
+    let mut segment = vec![];
+    let mut buf = vec![];
+    // Tracks and keyframe PTS of the segment being built.
+    let mut open: Option<(Tracks, Option<u64>)> = None;
+    let mut started = Instant::now();
+    let mut pos = 0;
+    // `segment[extra..]` starts at stream offset `base`; the first `extra`
+    // bytes are the PAT and PMT put before the keyframe.
+    let mut base = 0;
+    let mut extra = 0;
+    let mut seg_cap = 0usize;
+    loop {
+        buf.extend_from_slice(&chunk);
+        for p in buf.as_chunks::<SIZE>().0 {
+            let elapsed = started.elapsed().as_secs_f64();
+            if let Some(join) = scanner.feed(p, pos)?
+                // Keep the open segment until it is long enough.
+                && open.as_ref().is_none_or(|(_, pts)| {
+                    length(*pts, join.pts, elapsed, target) >= min_cut
+                })
+            {
+                let cut = extra + join.at - base;
+                let tables = join.tables.len();
+                let tail = &segment[cut..];
+                let mut next = Vec::with_capacity((tables + tail.len()).max(seg_cap));
+                next.extend_from_slice(&join.tables);
+                next.extend_from_slice(tail);
+                segment.truncate(cut);
+                if let Some((tracks, pts)) = open.take() {
+                    seg_cap = segment.len().min(MAX);
+                    let duration = length(pts, join.pts, elapsed, target);
+                    out.publish(
+                        std::mem::replace(&mut segment, next),
+                        tracks,
+                        duration,
+                        target,
+                    )?;
+                    out.last_media = Some((Instant::now(), deadline * 3 + RETRY * 2));
+                } else {
+                    segment = next;
+                }
+                open = Some((join.tracks, join.pts));
+                extra = tables;
+                base = join.at;
+                started = Instant::now();
+            }
+            if segment.len() + SIZE > MAX {
+                return Err(UP);
+            }
+            segment.extend_from_slice(p);
+            pos += SIZE;
+        }
+        buf.drain(..buf.len() / SIZE * SIZE);
+        // A transport sending null packets forever has made no playable progress.
+        let remaining = deadline.saturating_sub(started.elapsed());
+        if remaining.is_zero() {
+            return Err(DEAD);
+        }
+        match tokio::time::timeout(remaining, res.chunk()).await {
+            Ok(Ok(Some(next))) => chunk = next,
+            result => {
+                if let Some((tracks, _)) = open
+                    && buf.is_empty()
+                {
+                    out.publish(
+                        segment,
+                        tracks,
+                        started.elapsed().as_secs_f64().max(1.),
+                        target,
+                    )?;
+                    out.last_media = Some((Instant::now(), deadline * 3 + RETRY * 2));
+                }
+                return Err(if result.is_err() { DEAD } else { UP });
+            }
+        }
+    }
+}
+
+// `poll` is the playlist URL to reload. `base` is where the last response came
+// from after redirects; relative URIs resolve against it.
+async fn hls(
+    provider: &Provider,
+    mut poll: Url,
+    mut base: Url,
+    mut manifest: String,
+    out: &mut Output,
+) -> Result<()> {
+    // Sequence numbers and URI history belong to one upstream connection.
+    // Local numbering belongs to the hub, which survives a restart.
+    let mut previous_base = None;
+    let mut last = None;
+    let mut recent = VecDeque::new();
+    let mut depth = 0;
+    let mut progress = Instant::now();
+    let mut limit = provider.deadline;
+    loop {
+        if out.frozen() {
+            return Err(DEAD);
+        }
+        if !manifest.trim_start().starts_with("#EXTM3U") || manifest.contains("#EXT-X-KEY:") {
+            return Err(UP);
+        }
+        let mut target = MAX_HLS_SECONDS;
+        let mut duration = None;
+        // A master playlist: take the variant with the highest BANDWIDTH.
+        let mut master = false;
+        let mut bandwidth = None;
+        let mut best: Option<(u64, Url)> = None;
+        let mut entries = vec![];
+        let mut sequence = None;
+        let mut discontinuity = false;
+        for line in manifest.lines().map(str::trim) {
+            if let Some(attrs) = line.strip_prefix("#EXT-X-STREAM-INF:") {
+                master = true;
+                bandwidth = Some(
+                    attrs
+                        .split(',')
+                        .find_map(|a| a.strip_prefix("BANDWIDTH="))
+                        .and_then(|v| v.parse::<u64>().ok())
+                        .unwrap_or(0),
+                )
+            } else if let Some(v) = line.strip_prefix("#EXT-X-TARGETDURATION:") {
+                target = v
+                    .parse::<u64>()
+                    .ok()
+                    .filter(|n| *n > 0)
+                    .ok_or(UP)?
+                    .min(MAX_HLS_SECONDS);
+            } else if let Some(v) = line.strip_prefix("#EXT-X-MEDIA-SEQUENCE:") {
+                sequence = Some(v.parse::<u64>().map_err(|_| UP)?)
+            } else if line == "#EXT-X-DISCONTINUITY" {
+                discontinuity = true
+            } else if let Some(v) = line.strip_prefix("#EXTINF:") {
+                duration = v
+                    .split(',')
+                    .next()
+                    .and_then(|s| s.parse::<f64>().ok())
+                    .filter(|v| v.is_finite() && *v > 0. && *v <= MAX_HLS_SECONDS as f64)
+            } else if !line.starts_with('#') && !line.is_empty() {
+                let url = base.join(line).map_err(|_| UP)?;
+                if master {
+                    if let Some(bw) = bandwidth.take()
+                        && best.as_ref().is_none_or(|(b, _)| bw > *b)
+                    {
+                        best = Some((bw, url))
+                    }
+                    continue;
+                }
+                entries.push((url, duration.take().ok_or(UP)?, sequence, discontinuity));
+                discontinuity = false;
+                if let Some(n) = sequence {
+                    sequence = Some(n.checked_add(1).ok_or(UP)?)
+                }
+            }
+        }
+        if master {
+            depth += 1;
+            if depth > 3 {
+                return Err(UP);
+            }
+            poll = best.ok_or(UP)?.1;
+        } else {
+            if entries.is_empty() {
+                return Err(UP);
+            }
+            let first = entries[0].2;
+            if let Some(previous) = previous_base
+                && (first < previous || (first.is_some() && previous.is_none()))
+            {
+                last = None;
+                recent.clear();
+                out.reset = true;
+            }
+            previous_base = Some(first);
+            let skip = entries.len().saturating_sub(3);
+            for (url, dur, seq, cut) in entries.into_iter().skip(skip) {
+                let key = hash(url.as_str());
+                if let Some(n) = seq {
+                    if last.is_some_and(|last| n <= last) {
+                        continue;
+                    }
+                    if last.is_some_and(|last| last.checked_add(1) != Some(n)) {
+                        out.reset = true;
+                    }
+                } else if recent.contains(&key) {
+                    continue;
+                }
+                let res = provider.open(url).await?;
+                let data = provider.bytes(res, MAX).await?;
+                let (start, tracks, tables) = transport::inspect(&data)?;
+                out.reset |= cut;
+                last = seq;
+                if recent.len() == 32 {
+                    recent.pop_front();
+                }
+                recent.push_back(key);
+                if out.frozen() {
+                    return Err(DEAD);
+                }
+                let joined = [&tables[..], &data[start..]].concat();
+                let digest: [u8; 32] = Sha256::digest(&joined).into();
+                if out.payloads.contains(&digest) {
+                    // Do not consume a pending discontinuity or advance either clock.
+                    continue;
+                }
+                out.publish(joined, tracks, dur, target)?;
+                if out.payloads.len() == 32 {
+                    out.payloads.pop_front();
+                }
+                out.payloads.push_back(digest);
+                progress = Instant::now();
+                limit = provider.deadline.max(Duration::from_secs_f64(2. * dur));
+                // Allow the initial stall and two full reconnect windows.
+                out.last_media = Some((progress, limit * 3 + RETRY * 2));
+            }
+            if progress.elapsed() >= limit {
+                return Err(DEAD);
+            }
+            // Reload at half the target duration, never faster than MIN_POLL,
+            // and often enough to notice a stall within `limit`.
+            let wait = Duration::from_secs_f64(target as f64 / 2.)
+                .max(MIN_POLL)
+                .min(limit / 2);
+            tokio::time::sleep(wait).await;
+        }
+        let res = provider.open(poll.clone()).await?;
+        base = res.url().clone();
+        manifest = String::from_utf8(provider.bytes(res, 1024 * 1024).await?).map_err(|_| UP)?;
+    }
+}
+// Bytes read to find packet sync in a live TS that starts mid-packet.
+const SNIFF: usize = 4096;
+// First offset where three packets in a row start with the sync byte.
+fn sync(buf: &[u8]) -> Option<usize> {
+    (0..SIZE).find(|&off| {
+        buf.len() > off + 2 * SIZE && [0, SIZE, 2 * SIZE].iter().all(|i| buf[off + i] == 0x47)
+    })
+}
+async fn once(provider: &Provider, url: Url, out: &mut Output) -> Result<()> {
+    let mut res = provider.open(url.clone()).await?;
+    let base = res.url().clone();
+    let mut next = async || {
+        tokio::time::timeout(provider.deadline, res.chunk())
+            .await
+            .map_err(|_| DEAD)?
+            .map_err(|e| if e.is_timeout() { DEAD } else { UP })
+    };
+    let first = next().await?.ok_or(UP)?;
+    match first.first() {
+        Some(b'#') => {
+            let mut v = first.to_vec();
+            if v.len() > 1024 * 1024 {
+                return Err(UP);
+            }
+            v.extend(provider.bytes(res, 1024 * 1024 - v.len()).await?);
+            hls(
+                provider,
+                url,
+                base,
+                String::from_utf8(v).map_err(|_| UP)?,
+                out,
+            )
+            .await
+        }
+        // HTML or XML: a login or error page, never media.
+        None | Some(b'<') => Err(UP),
+        // A live TS can start mid-packet. Drop the bytes before the first
+        // offset where three packets in a row are in sync.
+        Some(_) => {
+            let mut buf = first.to_vec();
+            let off = loop {
+                if let Some(off) = sync(&buf) {
+                    break off;
+                }
+                if buf.len() >= SNIFF {
+                    return Err(UP);
+                }
+                buf.extend_from_slice(&next().await?.ok_or(UP)?);
+            };
+            buf.drain(..off);
+            ts(res, buf.into(), out, provider.deadline).await
+        }
+    }
+}
+// Reconnect until no media has arrived for the terminal window. Back off while
+// attempts publish nothing, so a dead channel does not hammer the provider.
+pub(super) async fn run(provider: Provider, url: Url, tx: Sink) {
+    let mut out = Output::new(tx);
+    let mut wait = RETRY;
+    loop {
+        let published = out.published;
+        let result = once(&provider, url.clone(), &mut out).await;
+        if out.frozen() || out.tx.borrow().segments.is_empty() {
+            let error = if out.frozen() {
+                DEAD
+            } else {
+                result.err().unwrap_or(UP)
+            };
+            out.tx.send_modify(|r| r.error = Some(error));
+            break;
+        }
+        if out.published != published {
+            wait = RETRY;
+        }
+        out.reset = true;
+        tokio::time::sleep(wait).await;
+        wait = (wait * 2).min(MAX_RETRY);
+    }
+}
+#[cfg(test)]
+mod tests {
+    use super::*;
+    #[test]
+    fn ring_keeps_three_targets_and_uses_only_valid_join_points() {
+        let data = include_bytes!("../../tests/fixtures/blue.ts");
+        // The join point is the IDR PES; the cached PAT and PMT go first.
+        let (start, tracks, tables) = transport::inspect(data).unwrap();
+        assert_eq!(start, 3 * SIZE);
+        let joined = [&tables[..], &data[start..]].concat();
+        assert_eq!(joined, data[SIZE..]);
+        assert!(transport::inspect(&data[SIZE * 4..]).is_err());
+        let (tx, rx) = watch::channel(Ring::default());
+        let mut out = Output::new(tx);
+        for i in 0..100 {
+            out.reset = i == 1;
+            out.publish(
+                joined.clone(),
+                tracks.clone(),
+                if i == 1 { 9. } else { 1. },
+                10,
+            )
+            .unwrap();
+            assert_eq!(rx.borrow().target, Some(10));
+        }
+        {
+            let ring = rx.borrow();
+            // 30 one-second segments cover three target durations.
+            assert_eq!(ring.segments.len(), 30);
+            assert_eq!(ring.segments.front().unwrap().seq, 70);
+            let total: f64 = ring.segments.iter().map(|s| s.duration).sum();
+            assert!(total >= 30.);
+            // The evicted cut still counts in EXT-X-DISCONTINUITY-SEQUENCE.
+            assert_eq!(ring.skipped_discontinuities, 1);
+        }
+        // Large segments: the byte cap wins over the duration window.
+        let big = joined.repeat(2 * 1024 * 1024 / joined.len());
+        for _ in 0..40 {
+            out.publish(big.clone(), tracks.clone(), 1., 10).unwrap();
+        }
+        {
+            let ring = rx.borrow();
+            assert!(ring.segments.iter().map(|s| s.data.len()).sum::<usize>() <= MAX_RING);
+            assert!(ring.segments.len() < 30);
+        }
+        // Tiny segments: the count cap wins.
+        for _ in 0..100 {
+            out.publish(joined.clone(), tracks.clone(), 0.04, 10)
+                .unwrap();
+        }
+        assert_eq!(rx.borrow().segments.len(), MAX_SEGMENTS);
+    }
+    #[test]
+    fn segment_length_falls_back_on_pts_jumps() {
+        // Normal: keyframe PTS 0.6 s apart.
+        assert_eq!(length(Some(0), Some(54_000), 0.05, 5), 0.6);
+        // Forward jump past the target, backwards step, missing PTS: arrival time.
+        assert_eq!(length(Some(0), Some(15 * 90_000), 0.3, 5), 0.3);
+        assert_eq!(length(Some(90_000), Some(0), 0.3, 5), 0.3);
+        assert_eq!(length(None, Some(0), 0.3, 5), 0.3);
+        // Across the 33-bit wrap.
+        assert_eq!(length(Some((1 << 33) - 45_000), Some(45_000), 0.05, 5), 1.0);
+    }
+}

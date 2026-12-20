@@ -1,0 +1,26 @@
+name: Feature request
+description: Propose a gap to close in the scope matrix.
+labels: [enhancement]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Read [FEATURES.md](https://github.com/isolson/corrosion/blob/main/FEATURES.md) first. VOD transcoding, on-the-fly remuxing and plugins stay out of scope.
+  - type: textarea
+    id: gap
+    attributes:
+      label: Gap
+      description: The client, request or workflow that fails today.
+    validations:
+      required: true
+  - type: textarea
+    id: outcome
+    attributes:
+      label: Expected outcome
+      description: The behavior you want, as a testable result.
+    validations:
+      required: true
+  - type: textarea
+    id: alternatives
+    attributes:
+      label: Alternatives

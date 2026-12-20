@@ -1,0 +1,935 @@
+use super::*;
+#[cfg(feature = "oidc")]
+use openidconnect::{
+    AuthorizationCode, ClientId, ClientSecret, CsrfToken, IssuerUrl, Nonce, PkceCodeChallenge,
+    PkceCodeVerifier, RedirectUrl, TokenResponse,
+    core::{CoreAuthenticationFlow, CoreClient, CoreProviderMetadata},
+};
+use std::collections::VecDeque;
+use webauthn_rs::prelude::*;
+#[cfg(feature = "oidc")]
+#[derive(Deserialize)]
+pub struct Oidc {
+    issuer: String,
+    client_id: String,
+    client_secret: Option<String>,
+    subjects: Map<String, String>,
+}
+#[derive(Default, Serialize, Deserialize, Clone)]
+pub struct User {
+    pub name: String,
+    pub cap: Option<u32>,
+    keys: Vec<Passkey>,
+    pub watch: Map<String, V>,
+    // Set by import for Jellyfin users without full Live TV or library access.
+    #[serde(default)]
+    pub deny_live_tv: bool,
+}
+impl User {
+    pub fn named(s: &str) -> Self {
+        Self {
+            name: s.into(),
+            ..Default::default()
+        }
+    }
+    pub fn has_passkey(&self) -> bool {
+        !self.keys.is_empty()
+    }
+    pub fn live_access(&self) -> bool {
+        self.cap.is_none() && !self.deny_live_tv
+    }
+    pub fn public(&self, a: &App, k: &str) -> V {
+        json!({
+            "Id": k, "Name": self.name, "ServerId": info()["Id"],
+            "HasPassword": true, "HasConfiguredPassword": true, "HasConfiguredEasyPassword": false,
+            "Configuration": {
+                "PlayDefaultAudioTrack":true, "SubtitleMode":"Default", "EnableNextEpisodeAutoPlay":true,
+                "OrderedViews":[], "MyMediaExcludes":[], "GroupedFolders":[], "LatestItemsExcludes":[]
+            },
+            "Policy": {
+                "IsAdministrator": k==ADMIN, "IsDisabled":false, "IsHidden":false,
+                "EnableAllFolders":true, "EnableAllDevices":true, "EnableAllChannels":true,
+                "EnabledFolders":[], "EnabledDevices":[], "EnabledChannels":[], "BlockedTags":[],
+                "EnableLiveTvAccess":a.live_enabled() && self.live_access(), "EnableMediaPlayback":true,
+                "EnableVideoPlaybackTranscoding":false, "EnableAudioPlaybackTranscoding":false,
+                "EnablePlaybackRemuxing":false, "MaxParentalRatingScore": self.cap
+            }
+        })
+    }
+}
+mod devices;
+mod invites;
+mod setup;
+use devices::{Client, Device, Kind};
+pub use setup::SetupCode;
+
+#[derive(Default, Serialize, Deserialize, Clone)]
+pub struct Db {
+    pub users: Map<String, User>,
+    devices: Map<String, Device>,
+    #[serde(skip)]
+    api: Option<Device>,
+    pub imported: bool,
+    // Admin override of the configured tuner slots.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub tuner_slots: Option<usize>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub setup_code: Option<SetupCode>,
+    // A web session refresh waits to be written.
+    #[serde(skip)]
+    pub touched: bool,
+}
+impl Db {
+    pub fn load(path: &PathBuf) -> Self {
+        match fs::read(path) {
+            Ok(data) => {
+                let mut db: Self = serde_json::from_slice(&data).expect("invalid state");
+                if let Some(user) = db.users.remove("admin") {
+                    db.users.insert(ADMIN.into(), user);
+                    for device in db.devices.values_mut().filter(|d| d.uid == "admin") {
+                        device.uid = ADMIN.into()
+                    }
+                }
+                // Older sessions have no reliable link to their issuing credential.
+                let now = chrono::Utc::now();
+                db.devices
+                    .retain(|_, d| d.has_provenance() && !d.expired(now));
+                db
+            }
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
+                let mut db = Self::default();
+                db.users.insert(ADMIN.into(), User::named("admin"));
+                db
+            }
+            Err(_) => panic!("cannot read state"),
+        }
+    }
+    fn add_key(&mut self, uid: &str, key: Passkey) -> Result<()> {
+        if self
+            .users
+            .values()
+            .flat_map(|u| &u.keys)
+            .any(|x| x.cred_id() == key.cred_id())
+        {
+            return Err(DENY);
+        }
+        self.users.get_mut(uid).ok_or(NO)?.keys.push(key);
+        // Any admin passkey ends first-boot setup for good.
+        if uid == ADMIN {
+            self.setup_code = None;
+        }
+        Ok(())
+    }
+}
+pub fn change<T>(a: &App, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
+    commit(a, true, f)
+}
+// Players report progress every few seconds. Keep it in memory and write it at
+// most every 30 seconds. Any other change writes it too.
+pub fn progress<T>(a: &App, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
+    let due = {
+        let mut last = a.auth.flushed.lock().unwrap();
+        let due = last.is_none_or(|t| t.elapsed().as_secs() >= 30);
+        if due {
+            *last = Some(Instant::now())
+        }
+        due
+    };
+    commit(a, due, f)
+}
+fn commit<T>(a: &App, persist: bool, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
+    use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let mut guard = a.db.lock().unwrap();
+    let mut db = guard.clone();
+    let res = f(&mut db)?;
+    if persist {
+        let tmp = a.cfg.state.with_extension(id());
+        let mut file = fs::OpenOptions::new()
+            .write(true)
+            .create_new(true)
+            .mode(0o600)
+            .open(&tmp)
+            .map_err(|_| ERR)?;
+        file.write_all(&serde_json::to_vec(&db).map_err(|_| ERR)?)
+            .and_then(|_| file.sync_all())
+            .and_then(|_| fs::rename(tmp, &a.cfg.state))
+            .map_err(|_| ERR)?;
+    }
+    if guard.devices.len() > db.devices.len() || guard.users.len() > db.users.len() {
+        let api = hash(&a.cfg.api_key);
+        let valid = |owner: &str| {
+            owner == api
+                || db
+                    .devices
+                    .get(owner)
+                    .is_some_and(|d| !d.app && db.users.contains_key(&d.uid))
+        };
+        #[cfg(feature = "live-tv")]
+        a.live.retain_sessions(valid);
+        a.sessions.lock().unwrap().retain(|owner, _| valid(owner));
+    }
+    *guard = db;
+    Ok(res)
+}
+const CLIENTS: usize = 4096;
+// One-minute sliding window per client address. A full table drops the client
+// idle longest, which only resets that client's own limit.
+#[derive(Default)]
+struct Limiter(Mutex<Map<IpAddr, VecDeque<Instant>>>);
+impl Limiter {
+    fn hit(&self, ip: IpAddr, max: usize) -> Result<()> {
+        let ip = prefix(ip);
+        let mut m = self.0.lock().unwrap();
+        m.retain(|_, q| {
+            while q.front().is_some_and(|t| t.elapsed().as_secs() >= 60) {
+                q.pop_front();
+            }
+            !q.is_empty()
+        });
+        if m.len() >= CLIENTS
+            && !m.contains_key(&ip)
+            && let Some(idle) = m
+                .iter()
+                .min_by_key(|(_, q)| q.back().copied())
+                .map(|(k, _)| *k)
+        {
+            m.remove(&idle);
+        }
+        let q = m.entry(ip).or_default();
+        if q.len() >= max {
+            return Err(Code::TOO_MANY_REQUESTS);
+        }
+        q.push_back(Instant::now());
+        Ok(())
+    }
+}
+// Limit IPv6 clients by /64, the smallest block one subscriber usually holds.
+fn prefix(ip: IpAddr) -> IpAddr {
+    match ip {
+        IpAddr::V6(v6) => IpAddr::V6((u128::from(v6) & !u128::from(u64::MAX)).into()),
+        v4 => v4,
+    }
+}
+// Each client holds at most PENDING codes, so it cannot evict another client's code.
+const PENDING: usize = 8;
+struct Pairing {
+    client: Client,
+    ip: IpAddr,
+    expires: chrono::DateTime<chrono::Utc>,
+    created: Instant,
+    code: String,
+    user: Option<String>,
+}
+#[derive(Default)]
+struct QuickConnect {
+    pending: Map<String, Pairing>,
+    previews: Map<String, (Instant, u8)>,
+    failures: Map<String, (Instant, u8)>,
+}
+impl QuickConnect {
+    fn purge(&mut self) {
+        self.pending
+            .retain(|_, p| p.created.elapsed().as_secs() < 300);
+        self.previews.retain(|_, (t, _)| t.elapsed().as_secs() < 60);
+        self.failures.retain(|_, (t, _)| t.elapsed().as_secs() < 60);
+    }
+    fn initiate(&mut self, r: &Call) -> Result {
+        self.purge();
+        let ip = prefix(r.ip);
+        let own = self.pending.values().filter(|p| p.ip == ip).count();
+        if own >= PENDING || self.pending.len() >= 256 {
+            let oldest = self
+                .pending
+                .iter()
+                .filter(|(_, p)| own < PENDING || p.ip == ip)
+                .min_by_key(|(_, v)| v.created)
+                .unwrap()
+                .0
+                .clone();
+            self.pending.remove(&oldest);
+        }
+        let code = loop {
+            let c = format!("{:06}", Uuid::new_v4().as_u128() % 1000000);
+            if !self.pending.values().any(|p| p.code == c) {
+                break c;
+            }
+        };
+        let secret = id();
+        self.pending.insert(
+            secret.clone(),
+            Pairing {
+                client: Client::native(r).defaults("Jellyfin", "TV"),
+                ip,
+                expires: chrono::Utc::now() + chrono::Duration::minutes(5),
+                created: Instant::now(),
+                code: code.clone(),
+                user: None,
+            },
+        );
+        ok(
+            json!({"Secret":secret,"Code":code,"Authenticated":false,"DateAdded":chrono::Utc::now().to_rfc3339()}),
+        )
+    }
+    fn preview(&mut self, caller: &str, code: &str) -> Result {
+        self.purge();
+        let count = &mut self
+            .previews
+            .entry(caller.into())
+            .or_insert((Instant::now(), 0))
+            .1;
+        if *count >= 10 {
+            return Err(Code::TOO_MANY_REQUESTS);
+        }
+        *count += 1;
+        let p = self
+            .pending
+            .values()
+            .find(|p| p.code == code && p.user.is_none())
+            .ok_or(MISS)?;
+        ok(p.client.preview(code, p.expires))
+    }
+    fn approve(&mut self, r: &Call, caller: &str, user: &str) -> Result {
+        self.purge();
+        let code = r.body["code"]
+            .as_str()
+            .or(r.body["Code"].as_str())
+            .unwrap_or_else(|| r.get("code"));
+        if self.failures.get(caller).is_some_and(|(_, n)| *n >= 10) {
+            return Err(Code::TOO_MANY_REQUESTS);
+        }
+        if let Some(p) = self
+            .pending
+            .values_mut()
+            .find(|p| p.code == code && p.user.is_none())
+        {
+            p.user = Some(user.into());
+            return ok(json!(true));
+        }
+        self.failures
+            .entry(caller.into())
+            .or_insert((Instant::now(), 0))
+            .1 += 1;
+        Err(MISS)
+    }
+}
+enum Flow {
+    Register(String, PasskeyRegistration),
+    Login(String, PasskeyAuthentication),
+    // Bound to the code digest at start. A new code ends the ceremony.
+    Setup(String, PasskeyRegistration),
+}
+const CHALLENGE_LIMIT: usize = 1024;
+struct Challenges<T>(Mutex<VecDeque<(Instant, String, T)>>);
+impl<T> Default for Challenges<T> {
+    fn default() -> Self {
+        Self(Default::default())
+    }
+}
+impl<T> Challenges<T> {
+    fn pending(&self) -> std::sync::MutexGuard<'_, VecDeque<(Instant, String, T)>> {
+        let mut q = self.0.lock().unwrap();
+        while q
+            .front()
+            .is_some_and(|(t, _, _)| t.elapsed().as_secs() >= 300)
+        {
+            q.pop_front();
+        }
+        q
+    }
+    fn insert(&self, key: String, value: T) {
+        let mut q = self.pending();
+        if q.len() >= CHALLENGE_LIMIT {
+            q.pop_front();
+        }
+        q.push_back((Instant::now(), key, value));
+    }
+    fn take(&self, key: &str) -> Result<T> {
+        let mut q = self.pending();
+        let index = q.iter().position(|(_, k, _)| k == key).ok_or(NO)?;
+        Ok(q.remove(index).unwrap().2)
+    }
+}
+pub struct Auth {
+    web: Webauthn,
+    quick: Mutex<QuickConnect>,
+    invites: Mutex<invites::Invites>,
+    // Registration and sign-in ceremonies queue apart, so anonymous sign-in
+    // floods cannot evict a registration.
+    passkeys: Challenges<Flow>,
+    logins: Challenges<Flow>,
+    #[cfg(feature = "oidc")]
+    identities: Challenges<(Nonce, PkceCodeVerifier)>,
+    quick_starts: Limiter,
+    login_starts: Limiter,
+    #[cfg(feature = "oidc")]
+    oidc_starts: Limiter,
+    flushed: Mutex<Option<Instant>>,
+}
+impl Auth {
+    pub fn new(origin: &str) -> Self {
+        let url = Url::parse(origin).expect("origin");
+        let web = WebauthnBuilder::new(url.host_str().unwrap(), &url)
+            .unwrap()
+            .rp_name("Corrosion")
+            .build()
+            .unwrap();
+        Self {
+            web,
+            quick: Default::default(),
+            invites: Default::default(),
+            passkeys: Default::default(),
+            logins: Default::default(),
+            #[cfg(feature = "oidc")]
+            identities: Default::default(),
+            quick_starts: Default::default(),
+            login_starts: Default::default(),
+            #[cfg(feature = "oidc")]
+            oidc_starts: Default::default(),
+            flushed: Default::default(),
+        }
+    }
+}
+const SESSION_IDLE: i64 = 30 * 24 * 3600;
+pub(super) fn session_cookie(a: &App, mut res: Response, token: &str) -> Response {
+    let secure = if a.cfg.origin.starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    };
+    let name = session_cookie_name(&a.cfg.origin);
+    res.headers_mut().insert(
+        "set-cookie",
+        format!("{name}={token}; Path=/; HttpOnly{secure}; SameSite=Lax; Max-Age={SESSION_IDLE}")
+            .parse()
+            .unwrap(),
+    );
+    res
+}
+#[cfg(feature = "oidc")]
+fn cookie(mut res: Response, key: &str, val: &str) -> Response {
+    res.headers_mut().insert(
+        "set-cookie",
+        format!("{key}={val}; Path=/; HttpOnly; Secure; SameSite=Lax")
+            .parse()
+            .unwrap(),
+    );
+    res
+}
+fn target(body: &V) -> Result<Option<&str>> {
+    body.get("user_id")
+        .or_else(|| body.get("UserId"))
+        .map(|v| v.as_str().ok_or(BAD))
+        .transpose()
+}
+impl Auth {
+    fn registration(
+        &self,
+        k: &str,
+        u: &User,
+    ) -> Result<(CreationChallengeResponse, PasskeyRegistration)> {
+        let uuid = Uuid::parse_str(&hash(k)[..32]).unwrap();
+        self.web
+            .start_passkey_registration(
+                uuid,
+                &u.name,
+                &u.name,
+                Some(u.keys.iter().map(|x| x.cred_id().clone()).collect()),
+            )
+            .map_err(|_| BAD)
+    }
+    fn verify_registration(&self, body: &V, state: &PasskeyRegistration) -> Result<Passkey> {
+        self.web
+            .finish_passkey_registration(
+                &serde_json::from_value(body["credential"].clone()).map_err(|_| BAD)?,
+                state,
+            )
+            .map_err(|_| NO)
+    }
+}
+// `GET /account` lists at most this many users; the picker searches the rest.
+const ACCOUNT_USERS: usize = 25;
+// Users matching `q` (lowercase): exact, then prefix, then substring; then by name and id.
+fn ranked<'a>(db: &'a Db, q: &str) -> Vec<(&'a str, &'a User)> {
+    let mut hits: Vec<_> = db
+        .users
+        .iter()
+        .filter_map(|(k, u)| {
+            let name = u.name.to_lowercase();
+            let rank = match name.find(q)? {
+                _ if name == q => 0,
+                0 => 1,
+                _ => 2,
+            };
+            Some((rank, name, k.as_str(), u))
+        })
+        .collect();
+    hits.sort_unstable_by(|a, b| (a.0, &a.1, a.2).cmp(&(b.0, &b.1, b.2)));
+    hits.into_iter().map(|(_, _, k, u)| (k, u)).collect()
+}
+fn web_login(a: &App, uid: &str, r: &Call, kind: Kind) -> Result {
+    let token = change(a, |db| db.issue(uid, kind, Client::web(r)))?;
+    Ok(session_cookie(a, Code::NO_CONTENT.into_response(), &token))
+}
+pub async fn route(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Option<Result> {
+    match p {
+        #[cfg(feature = "oidc")]
+        ["auth", "oidc", ..] if r.method == "GET" => Some(oidc(a, r, p).await),
+        ["QuickConnect", ..]
+        | [
+            "Users",
+            "Public" | "Me" | "AuthenticateByName" | "AuthenticateWithQuickConnect",
+        ]
+        | ["account", ..]
+        | ["auth", ..] => Some(local(a, r, p, uid)),
+        _ => None,
+    }
+}
+fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
+    let auth = &a.auth;
+    let b = &r.body;
+    let name = b["Username"].as_str().unwrap_or("");
+    let lookup = || {
+        a.db.lock()
+            .unwrap()
+            .users
+            .iter()
+            .find(|(_, u)| u.name.eq_ignore_ascii_case(name))
+            .map(|(k, u)| (k.clone(), u.clone()))
+            .ok_or(NO)
+    };
+    let web_access = || {
+        let k = uid.ok_or(NO)?;
+        if r.token() != r.session_cookie() && hash(r.token()) != hash(&a.cfg.api_key) {
+            return Err(DENY);
+        }
+        Ok(k)
+    };
+    match (r.method.as_str(), p) {
+        (_, ["account", "invites", rest @ ..]) => {
+            r.admin(web_access()?)?;
+            auth.invites.lock().unwrap().manage(a, r, rest)
+        }
+        ("POST", ["auth", "invite", action @ ("inspect" | "start" | "finish")]) => {
+            let token = b["token"].as_str().ok_or(BAD)?;
+            auth.invites.lock().unwrap().redeem(a, r, token, action)
+        }
+        ("POST", ["auth", "setup-code"]) => {
+            if r.public() || !r.ip.is_loopback() {
+                return Err(NO);
+            }
+            r.admin(web_access()?)?;
+            setup::mint(a)
+        }
+        ("POST", ["auth", "setup", "start"]) => setup::start(a, r),
+        ("POST", ["auth", "setup", "finish"]) => setup::finish(a, r),
+        ("GET", ["account", "quickconnect", code]) => {
+            auth.quick.lock().unwrap().preview(uid.ok_or(NO)?, code)
+        }
+        ("GET", ["account", "devices"]) => {
+            let k = uid.ok_or(NO)?;
+            // `all=1` gives an admin the hub's device list without the user list.
+            let hub = k == ADMIN && r.get("all") == "1";
+            ok(V::Array(a.db.lock().unwrap().devices_for(a, k, hub)))
+        }
+        ("GET", ["Users", "Public"]) => ok(json!([])),
+        ("GET", ["Users", "Me"]) => {
+            let k = uid.ok_or(NO)?;
+            ok(a.db.lock().unwrap().users.get(k).ok_or(NO)?.public(a, k))
+        }
+        ("POST", ["auth", "bootstrap"]) => {
+            if r.public() || uid != Some(ADMIN) || hash(r.token()) != hash(&a.cfg.api_key) {
+                return Err(NO);
+            }
+            // Once the admin has a passkey, the API key no longer mints browser sessions.
+            if a.db
+                .lock()
+                .unwrap()
+                .users
+                .get(ADMIN)
+                .is_none_or(|u| !u.keys.is_empty())
+            {
+                return Err(DENY);
+            }
+            web_login(a, ADMIN, r, Kind::ApiKey)
+        }
+        ("GET", ["QuickConnect", "Enabled"]) => ok(json!(true)),
+        ("POST", ["QuickConnect", "Initiate"]) => {
+            auth.quick_starts.hit(r.ip, 10)?;
+            auth.quick.lock().unwrap().initiate(r)
+        }
+        ("GET", ["QuickConnect", "Connect"]) => {
+            let mut qc = auth.quick.lock().unwrap();
+            qc.purge();
+            let p = qc.pending.get(r.get("secret")).ok_or(MISS)?;
+            ok(json!({"Secret":r.get("secret"),"Code":p.code,"Authenticated":p.user.is_some()}))
+        }
+        // Approval grants a TV session, so only a browser session may approve.
+        ("POST", ["QuickConnect", "Authorize"]) => {
+            let caller = web_access()?;
+            let user = target(b)?
+                .or_else(|| r.q.get("user_id").or(r.q.get("userid")).map(String::as_str))
+                .unwrap_or(caller);
+            if caller != user {
+                r.admin(caller)?
+            }
+            if !a.db.lock().unwrap().users.contains_key(user) {
+                return Err(MISS);
+            }
+            auth.quick.lock().unwrap().approve(r, caller, user)
+        }
+        ("POST", ["Users", "AuthenticateWithQuickConnect"]) => {
+            let (user, client) = {
+                let mut qc = auth.quick.lock().unwrap();
+                qc.purge();
+                let secret = b["Secret"].as_str().ok_or(NO)?;
+                let user = qc
+                    .pending
+                    .get(secret)
+                    .and_then(|p| p.user.clone())
+                    .ok_or(NO)?;
+                (user, qc.pending.remove(secret).unwrap().client)
+            };
+            change(a, |db| {
+                db.native_login(a, r, &user, None, client.exchange(r))
+            })
+        }
+        ("POST", ["Users", "AuthenticateByName"]) => {
+            let pw = b["Pw"].as_str().or(b["Password"].as_str()).ok_or(NO)?;
+            let digest = a.db.lock().unwrap().check_password(name, pw)?;
+            change(a, |db| db.app_login(a, r, &digest))
+        }
+        ("POST", ["auth", "passkey", "register"]) => {
+            let k = web_access()?;
+            let db = a.db.lock().unwrap();
+            let (options, state) = auth.registration(k, db.users.get(k).ok_or(NO)?)?;
+            let key = id();
+            auth.passkeys
+                .insert(key.clone(), Flow::Register(k.into(), state));
+            ok(json!({"flow":key,"options":options}))
+        }
+        ("POST", ["auth", "passkey", "login"]) => {
+            auth.login_starts.hit(r.ip, 15)?;
+            let (k, u) = lookup()?;
+            let (options, state) = auth
+                .web
+                .start_passkey_authentication(&u.keys)
+                .map_err(|_| NO)?;
+            let key = id();
+            auth.logins.insert(key.clone(), Flow::Login(k, state));
+            ok(json!({"flow":key,"options":options}))
+        }
+        ("POST", ["auth", "passkey", "finish"]) => {
+            let flow = b["flow"].as_str().ok_or(BAD)?;
+            match auth
+                .passkeys
+                .take(flow)
+                .or_else(|_| auth.logins.take(flow))?
+            {
+                Flow::Register(k, state) if Some(k.as_str()) == uid => {
+                    web_access()?;
+                    let key = auth.verify_registration(b, &state)?;
+                    change(a, |db| {
+                        db.add_key(&k, key)?;
+                        empty()
+                    })
+                }
+                Flow::Login(k, state) => {
+                    let result = auth
+                        .web
+                        .finish_passkey_authentication(
+                            &serde_json::from_value(b["credential"].clone()).map_err(|_| BAD)?,
+                            &state,
+                        )
+                        .map_err(|_| NO)?;
+                    change(a, |db| {
+                        // Another challenge may have completed since this one was issued.
+                        let key = db
+                            .users
+                            .get_mut(&k)
+                            .ok_or(NO)?
+                            .keys
+                            .iter_mut()
+                            .find(|p| p.cred_id() == result.cred_id())
+                            .ok_or(NO)?;
+                        let current = Credential::from(key.clone()).counter;
+                        if current > 0 && result.counter() <= current {
+                            return Err(NO);
+                        }
+                        key.update_credential(&result);
+                        Ok(())
+                    })?;
+                    web_login(a, &k, r, Kind::PasskeyWeb)
+                }
+                _ => Err(NO),
+            }
+        }
+        ("GET", ["account"]) => {
+            let k = uid.ok_or(NO)?;
+            let db = a.db.lock().unwrap();
+            let me = db.users.get(k).ok_or(NO)?;
+            // The caller always appears; other users fill the rest in name order.
+            let (users, total) = if k == ADMIN {
+                let mut users: Vec<_> = ranked(&db, "")
+                    .into_iter()
+                    .filter(|(id, _)| *id != k)
+                    .take(ACCOUNT_USERS - 1)
+                    .collect();
+                users.push((k, me));
+                users.sort_by_cached_key(|(id, u)| (u.name.to_lowercase(), *id));
+                (users, db.users.len())
+            } else {
+                (vec![(k, me)], 1)
+            };
+            let users: Vec<_> = users.iter().map(|(id, u)| u.public(a, id)).collect();
+            let devices = db.devices_for(a, k, true);
+            ok(json!({"User":me.public(a,k),"Users":users,"UsersTotal":total,"Devices":devices}))
+        }
+        ("GET", ["account", "users"]) => {
+            r.admin(web_access()?)?;
+            let q = r.get("q").trim();
+            let q = q[..q.floor_char_boundary(128)].to_lowercase();
+            let limit = r.get("limit").parse().unwrap_or(20usize).clamp(1, 100);
+            let offset = r.get("offset").parse().unwrap_or(0usize);
+            let db = a.db.lock().unwrap();
+            let hits = ranked(&db, &q);
+            let items: Vec<_> = hits
+                .iter()
+                .skip(offset)
+                .take(limit)
+                .map(|(id, u)| u.public(a, id))
+                .collect();
+            ok(json!({"Total": hits.len(), "Items": items}))
+        }
+        ("POST", ["account", "users"]) => {
+            r.admin(web_access()?)?;
+            if name.trim().is_empty() {
+                return Err(BAD);
+            }
+            change(a, |db| {
+                let k = db
+                    .users
+                    .iter()
+                    .find(|(_, u)| u.name.eq_ignore_ascii_case(name))
+                    .map(|(k, _)| k.clone())
+                    .unwrap_or_else(id);
+                let u = db
+                    .users
+                    .entry(k.clone())
+                    .or_insert_with(|| User::named(name));
+                // Omitted keeps the cap, null clears it, a number sets it.
+                if let Some(cap) = b.get("MaxParentalRatingScore") {
+                    u.cap = serde_json::from_value(cap.clone()).map_err(|_| BAD)?;
+                }
+                ok(u.public(a, &k))
+            })
+        }
+        // The provider's stream limit changes. Set it without a restart.
+        ("POST", ["account", "tuner"]) => {
+            r.admin(web_access()?)?;
+            if !a.live_enabled() {
+                return Err(MISS);
+            }
+            let slots = b["slots"]
+                .as_u64()
+                .filter(|n| (1..=16).contains(n))
+                .ok_or(BAD)? as usize;
+            change(a, |db| {
+                db.tuner_slots = Some(slots);
+                Ok(())
+            })?;
+            // Apply the stored value under the lock, so concurrent writes end in order.
+            let db = a.db.lock().unwrap();
+            #[cfg(feature = "live-tv")]
+            a.live.set_slots(db.tuner_slots.unwrap_or(slots));
+            ok(json!({"Limit": db.tuner_slots}))
+        }
+        ("DELETE", ["account", "users", k]) => {
+            r.admin(web_access()?)?;
+            if *k == ADMIN {
+                return Err(DENY);
+            }
+            change(a, |db| {
+                db.users.remove(*k);
+                db.devices.retain(|_, d| d.uid != *k);
+                empty()
+            })
+        }
+        ("POST", ["account", "passwords"]) => {
+            let k = web_access()?;
+            let target = target(b)?.unwrap_or(k);
+            if k != target {
+                r.admin(k)?
+            }
+            let label = b["device_label"]
+                .as_str()
+                .or(b["Label"].as_str())
+                .map(str::trim)
+                .filter(|s| !s.is_empty())
+                .unwrap_or("Jellyfin device");
+            change(a, |db| {
+                db.mint_password(target, &label.chars().take(60).collect::<String>())
+            })
+        }
+        ("DELETE", ["account", "devices", key]) => {
+            let k = web_access()?;
+            change(a, |db| {
+                db.devices.retain(|_, d| {
+                    (d.uid != k && k != ADMIN)
+                        || (d.id != *key && d.app_password_id.as_deref() != Some(*key))
+                });
+                empty()
+            })
+        }
+        ("POST", ["account", "logout"]) => {
+            let owner = hash(r.token());
+            let res = uid.ok_or(NO).and_then(|user| {
+                change(a, |db| {
+                    let session = db.devices.get(&owner).ok_or(NO)?;
+                    if session.app || session.uid != user {
+                        return Err(NO);
+                    }
+                    db.devices.remove(&owner);
+                    empty()
+                })
+            });
+            // Tell the browser to drop the cookie, even when the session is already gone.
+            let mut res = res.unwrap_or_else(IntoResponse::into_response);
+            let secure = if a.cfg.origin.starts_with("https://") {
+                "; Secure"
+            } else {
+                ""
+            };
+            res.headers_mut().insert(
+                "set-cookie",
+                format!(
+                    "{}=; Path=/; Max-Age=0; HttpOnly{secure}; SameSite=Lax",
+                    r.sess
+                )
+                .parse()
+                .unwrap(),
+            );
+            Ok(res)
+        }
+        _ => Err(MISS),
+    }
+}
+#[cfg(feature = "oidc")]
+async fn oidc(a: &App, r: &Call, p: &[&str]) -> Result {
+    use axum::response::Redirect;
+    let cfg = a.cfg.oidc.as_ref().ok_or(MISS)?;
+    // Limit before discovery, so a flood cannot drive requests to the provider.
+    if p.len() == 2 {
+        a.auth.oidc_starts.hit(r.ip, 15)?;
+    }
+    let http = reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
+        .timeout(Duration::from_secs(8))
+        .build()
+        .map_err(|_| ERR)?;
+    let meta = CoreProviderMetadata::discover_async(
+        IssuerUrl::new(cfg.issuer.clone()).map_err(|_| ERR)?,
+        &http,
+    )
+    .await
+    .map_err(|_| Code::BAD_GATEWAY)?;
+    let client = CoreClient::from_provider_metadata(
+        meta,
+        ClientId::new(cfg.client_id.clone()),
+        cfg.client_secret.clone().map(ClientSecret::new),
+    )
+    .set_redirect_uri(
+        RedirectUrl::new(format!("{}/auth/oidc/callback", a.cfg.origin)).map_err(|_| ERR)?,
+    );
+    if p.len() == 2 {
+        let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
+        let (url, state, nonce) = client
+            .authorize_url(
+                CoreAuthenticationFlow::AuthorizationCode,
+                CsrfToken::new_random,
+                Nonce::new_random,
+            )
+            .set_pkce_challenge(challenge)
+            .url();
+        a.auth
+            .identities
+            .insert(state.secret().clone(), (nonce, verifier));
+        return Ok(cookie(
+            Redirect::to(url.as_str()).into_response(),
+            "oidc",
+            state.secret(),
+        ));
+    }
+    if p != ["auth", "oidc", "callback"] || r.get("state") != r.cookie("oidc") {
+        return Err(NO);
+    }
+    let (nonce, verifier) = a.auth.identities.take(r.get("state"))?;
+    let tokens = client
+        .exchange_code(AuthorizationCode::new(r.get("code").into()))
+        .map_err(|_| ERR)?
+        .set_pkce_verifier(verifier)
+        .request_async(&http)
+        .await
+        .map_err(|_| NO)?;
+    let claims = tokens
+        .id_token()
+        .ok_or(NO)?
+        .claims(&client.id_token_verifier(), &nonce)
+        .map_err(|_| NO)?;
+    let user = cfg.subjects.get(claims.subject().as_str()).ok_or(DENY)?;
+    let user = if user == "admin" { ADMIN } else { user };
+    let token = change(a, |db| db.issue(user, Kind::OidcWeb, Client::web(r)))?;
+    Ok(session_cookie(a, Redirect::to("/").into_response(), &token))
+}
+
+#[cfg(test)]
+impl Auth {
+    pub(crate) fn pending_for(&self, ip: IpAddr) -> usize {
+        let mut q = self.quick.lock().unwrap();
+        q.purge();
+        q.pending.values().filter(|p| p.ip == prefix(ip)).count()
+    }
+}
+#[cfg(all(test, feature = "oidc"))]
+mod tests {
+    use super::*;
+    #[test]
+    fn challenge_pressure_evicts_only_the_oldest_in_the_same_protocol() {
+        let auth = Auth::new("https://example.test");
+        let registration = auth
+            .web
+            .start_passkey_registration(Uuid::new_v4(), "viewer", "viewer", None)
+            .unwrap()
+            .1;
+        let register = |key: String| {
+            auth.passkeys
+                .insert(key, Flow::Register(ADMIN.into(), registration.clone()))
+        };
+        let oidc = |key: String| {
+            auth.identities.insert(
+                key,
+                (
+                    Nonce::new_random(),
+                    PkceCodeChallenge::new_random_sha256().1,
+                ),
+            )
+        };
+        oidc("pending".into());
+        for n in 0..=CHALLENGE_LIMIT {
+            register(n.to_string());
+        }
+        assert!(auth.identities.take("pending").is_ok());
+        assert!(auth.passkeys.take("0").is_err());
+        assert_eq!(auth.passkeys.pending().len(), CHALLENGE_LIMIT);
+        for n in 0..=CHALLENGE_LIMIT {
+            oidc(n.to_string());
+        }
+        assert!(auth.passkeys.take("1").is_ok());
+        assert_eq!(auth.identities.pending().len(), CHALLENGE_LIMIT);
+        assert!(auth.identities.take("0").is_err());
+        assert!(auth.identities.take("1").is_ok());
+        assert!(auth.identities.take("1").is_err());
+        auth.passkeys.pending().front_mut().unwrap().0 -= Duration::from_secs(301);
+        assert!(auth.passkeys.take("2").is_err());
+        assert!(auth.passkeys.take("3").is_ok());
+    }
+}

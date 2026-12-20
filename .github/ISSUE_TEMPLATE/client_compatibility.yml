@@ -1,0 +1,65 @@
+name: Client compatibility
+description: Report how a client app behaves against Corrosion.
+labels: [compatibility]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        Corrosion direct-plays files as stored. Check [FEATURES.md](https://github.com/isolson/corrosion/blob/main/FEATURES.md) first.
+        Redact secrets before you submit. Remove tokens, API keys, cookies, IPTV URLs, hostnames and personal media titles.
+  - type: dropdown
+    id: platform
+    attributes:
+      label: Platform
+      options:
+        - Apple TV
+        - Roku
+        - Android TV / Google TV
+        - iOS / iPadOS
+        - Android
+        - Browser
+        - Other
+    validations:
+      required: true
+  - type: input
+    id: device
+    attributes:
+      label: Device and OS version
+      placeholder: Apple TV 4K (3rd gen), tvOS 26.1
+    validations:
+      required: true
+  - type: input
+    id: app
+    attributes:
+      label: App and version
+      placeholder: Swiftfin 1.3, Infuse 8.1, Jellyfin for Roku 2.3, Chrome 143
+    validations:
+      required: true
+  - type: input
+    id: corrosion
+    attributes:
+      label: Corrosion version or commit
+    validations:
+      required: true
+  - type: textarea
+    id: media
+    attributes:
+      label: Media format
+      description: Container, video codec, audio codec and subtitle format. Use ffprobe or mediainfo output without file paths.
+      placeholder: |
+        Container: mp4
+        Video: h264 High 4.1, 1080p
+        Audio: aac stereo
+        Subtitles: external srt
+  - type: textarea
+    id: result
+    attributes:
+      label: Expected and actual result
+    validations:
+      required: true
+  - type: textarea
+    id: log
+    attributes:
+      label: requests.jsonl route and status
+      description: Paste the route, method, status and reason fields of the failing requests. Redact secrets first.
+      render: json

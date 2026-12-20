@@ -1,0 +1,49 @@
+[package]
+name = "corrosion"
+version = "0.1.0"
+edition = "2024"
+description = "Direct-play Jellyfin-compatible media and Live TV server in Rust"
+license = "MIT"
+repository = "https://github.com/isolson/corrosion"
+readme = "README.md"
+
+[features]
+default = ["live-tv", "oidc", "jellyfin-import"]
+live-tv = ["dep:crc", "dep:flate2", "dep:quick-xml", "dep:reqwest", "reqwest/stream"]
+oidc = ["dep:openidconnect", "dep:reqwest"]
+jellyfin-import = ["dep:rusqlite"]
+
+[dependencies]
+axum = "0.8"
+chrono = { version = "0.4", features = ["serde"] }
+crc = { version = "3.4.0", optional = true }
+flate2 = { version = "1", optional = true }
+futures-util = "0.3"
+image = { version = "0.25", default-features = false, features = ["jpeg", "png", "webp"] }
+include_dir = "0.7"
+mime_guess = "2"
+openidconnect = { optional = true, version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
+quick-xml = { version = "0.37", optional = true }
+rand = "0.8"
+reqwest = { optional = true, version = "0.12", default-features = false, features = ["rustls-tls"] }
+roxmltree = "0.21"
+rusqlite = { optional = true, version = "0.32", features = ["bundled"] }
+rustix = { version = "1.1.6", features = ["fs"] }
+serde = { version = "1", features = ["derive"] }
+serde_json = "1"
+sha2 = "0.10"
+socket2 = { version = "0.6", features = ["all"] }
+subtle = "2.6"
+tokio = { version = "1", features = ["full"] }
+tokio-util = { version = "0.7", features = ["io"] }
+url = "2"
+uuid = { version = "1", features = ["v4"] }
+webauthn-rs = { version = "0.6", features = ["danger-credential-internals"] }
+
+[dev-dependencies]
+mp4 = "0.14.0"
+reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
+base64 = "0.22"
+p256 = { version = "0.13", features = ["ecdsa"] }
+rsa = { version = "0.9", features = ["sha2"] }
+tempfile = "3"

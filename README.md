@@ -1,7 +1,7 @@
 <p align="center"><img src="assets/github-hero.webp" alt="Corrosion — direct-play Rust media server" width="100%"></p>
 <h1 align="center">Corrosion</h1>
 <p align="center">A Rust server for direct-play movies, series and optional Live TV, with a Jellyfin-compatible API subset and an embedded web player.</p>
-<p align="center"><a href="FEATURES.md">Features and limits</a> · <a href="docs/HOW-TO-USE.md">Setup guide</a> · <a href="CONTRIBUTING.md">Contribute</a> · <a href="SECURITY.md">Security</a> · <a href="LICENSE">MIT License</a></p>
+<p align="center"><a href="FEATURES.md">Features and limits</a> · <a href="docs/HOW-TO-USE.md">Setup guide</a> · <a href="SUPPORT.md">Support</a> · <a href="PRIVACY.md">Privacy</a> · <a href="CONTRIBUTING.md">Contribute</a> · <a href="SECURITY.md">Security</a> · <a href="LICENSE">MIT License</a></p>
 
 > **Direct play only. No transcoding and no on-the-fly remuxing.**
 > Corrosion sends video and audio as stored. Each device must support the container and codecs.

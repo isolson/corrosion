@@ -62,4 +62,4 @@ A session saved on one device appears on the person's other Apple devices throug
 |---|---|
 | tvOS | Compiles for device and Simulator with Xcode 26.3 (tvOS 26.2 SDK). Kit and UI tests pass on the tvOS 26.2 Simulator. Not yet run on Apple TV hardware. |
 | iOS | Not compiled. Build it in Xcode before the first device run. |
-| macOS | `swift build` passes. The tests need a macOS 26 host. A macOS 15 host compiles them but cannot load them, because the deployment target is macOS 26. |
+| macOS | `swift build` and all 76 tests, E2E included, pass on macOS 27.3. The E2E live-window test needs `ffmpeg` on the host. A macOS 15 host compiles the tests but cannot load them, because the deployment target is macOS 26. |

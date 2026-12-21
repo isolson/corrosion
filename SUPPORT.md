@@ -8,7 +8,8 @@
 ## Reference map
 
 - Overview & release measurements: [README.md](README.md)
-- SSH evaluation, deployment, proxy, and setup runbook: [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md)
+- Evaluation guidance (Jellyfin/Plex SSH audit & greenfield planning): [EVALUATION.md](EVALUATION.md)
+- Setup, remux, proxy, and operations guidance: [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md)
 - Capability matrix and limits: [FEATURES.md](FEATURES.md)
 - Security invariants and private disclosure: [SECURITY.md](SECURITY.md)
 - Privacy invariants and data deletion: [PRIVACY.md](PRIVACY.md)

@@ -1,6 +1,6 @@
 # Corrosion feature matrix
 
-Use this matrix with the SSH playback audit in [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md) to evaluate device compatibility and select Cargo features. Acceptance criteria: [OUTCOMES.md](OUTCOMES.md).
+Use this matrix with [EVALUATION.md](EVALUATION.md) to evaluate device compatibility and select Cargo features. Acceptance criteria: [OUTCOMES.md](OUTCOMES.md).
 
 ## Always-on Core
 

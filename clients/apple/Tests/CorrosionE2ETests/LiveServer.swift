@@ -1,3 +1,5 @@
+// The harness starts the server with Process, which exists on macOS only.
+#if os(macOS)
 import CorrosionKit
 import Foundation
 @testable import CorrosionUI
@@ -147,3 +149,4 @@ final class LiveServer: @unchecked Sendable {
         }
     }
 }
+#endif

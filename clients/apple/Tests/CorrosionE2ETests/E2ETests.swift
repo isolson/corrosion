@@ -1,3 +1,5 @@
+// The harness starts the server with Process, which exists on macOS only.
+#if os(macOS)
 import CorrosionKit
 import Foundation
 import Testing
@@ -404,3 +406,4 @@ extension E2ETests {
         try await client.closeLiveStream(tune.leaseId)
     }
 }
+#endif

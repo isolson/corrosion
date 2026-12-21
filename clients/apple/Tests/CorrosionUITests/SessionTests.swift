@@ -414,7 +414,7 @@ private func makeDelayedAccount(_ t: DelayedTransport, liveTv: Bool = true) thro
         #expect(bhCache.misses == 3)
 
         // Create a valid 1x1 PNG once for ArtworkCache coalescing + hit-rate test
-        let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1EAAAAASUVORK5CYII="
+        let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg=="
         let pngData = try #require(Data(base64Encoded: pngBase64))
         let fetchCount = NSLockBox(0)
         let artCache = ArtworkCache(countLimit: 10, totalCostLimit: 1 << 20) { _ in

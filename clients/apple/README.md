@@ -29,6 +29,15 @@ xcodegen generate
 open Corrosion.xcodeproj   # set the team on each target, then run
 ```
 
+Build the Apple TV app and run the kit and UI tests on the Apple TV Simulator. The `Corrosion TV` scheme includes both test targets, so ⌘U in Xcode runs the same tests:
+
+```sh
+xcodebuild build -project Corrosion.xcodeproj -scheme "Corrosion TV" -destination 'generic/platform=tvOS' CODE_SIGNING_ALLOWED=NO
+xcodebuild test -project Corrosion.xcodeproj -scheme "Corrosion TV" -destination 'platform=tvOS Simulator,name=Apple TV 4K (3rd generation)'
+```
+
+The E2E tests start the server with `Process` and compile on macOS only.
+
 Enable the iCloud capability with Key-value storage on the tvOS and iOS targets for the signing team. The Keychain items use `kSecAttrSynchronizable` and need no extra entitlement.
 
 ## Sign-in
@@ -47,6 +56,10 @@ A session saved on one device appears on the person's other Apple devices throug
 | VOD player | System `VideoPlayer` in a full-screen cover | Same | System player in a sheet with Close |
 | Live TV | Custom HUD: swipe up/down zaps, Play/Pause, Menu closes the drawer then the player | Swipe up/down zaps, swipe left opens the Guide | ↑/↓ zap, Space pauses, G guide, L last channel, Esc closes |
 
-## Not verified on this host
+## Verification status
 
-The build host has the Command Line Tools and the macOS SDK only. The tvOS and iOS targets share every source file but were not compiled here. Build them in Xcode before the first device run.
+| Target | Status |
+|---|---|
+| tvOS | Compiles for device and Simulator with Xcode 26.3 (tvOS 26.2 SDK). Kit and UI tests pass on the tvOS 26.2 Simulator. Not yet run on Apple TV hardware. |
+| iOS | Not compiled. Build it in Xcode before the first device run. |
+| macOS | `swift build` passes. The tests need a macOS 26 host. A macOS 15 host compiles them but cannot load them, because the deployment target is macOS 26. |

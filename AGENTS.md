@@ -21,7 +21,7 @@ Entrypoint for coding agent sessions (`CLAUDE.md` symlinks here).
 ## Documentation
 
 - Update `README.md`, `EVALUATION.md`, `FEATURES.md`, `OUTCOMES.md`, and `docs/**` in the same change when code, config, or behavior changes.
-- Keep `README.md` human-facing. Keep all other documentation terse, written as agent guidance without boilerplate code blocks.
+- Keep `README.md` human-facing. Keep all other documentation terse without generic boilerplate code blocks (include only minimal project-specific config, CLI, and proxy contracts).
 
 ## Outcomes and security
 

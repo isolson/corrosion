@@ -333,7 +333,7 @@ Sources: `assets/icons/corrosion-icon-1.svg` (1254×1254) and `assets/icons/corr
 | File | Spec |
 |---|---|
 | `web/icon.svg` | Square SVG for `<link rel="icon" type="image/svg+xml">` + brand mark |
-| `web/favicon.ico` / `favicon.png` | 32×32 and 48×48 PNG raster |
+| `web/favicon-32.png` / `favicon.png` | 32×32 (served at `/favicon.ico`) and 48×48 PNG raster |
 | `web/apple-touch-icon.png` | 180×180 opaque obsidian PNG, 10% padding |
 | `web/icon-192.png`, `web/icon-512.png` | Manifest icons, `purpose: "any maskable"`, 12% safe padding |
 | `web/manifest.webmanifest` | `name`/`short_name`: `"Corrosion"`, `start_url`: `"/"`, `display`: `"standalone"`, `background_color`/`theme_color`: `"#050506"` |

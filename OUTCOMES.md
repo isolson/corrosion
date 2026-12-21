@@ -84,7 +84,7 @@ Defines required outcomes, hard constraints, and automated verification criteria
 
 ## 4. Observability, deployment, and verification
 
-- Emit sanitized JSONL request telemetry on `stderr` (normalized route, client/device/version, status, bytes, latency, direct-play rejection reason). Redact tokens, passwords, API keys, and provider URLs.
+- Emit sanitized JSONL request telemetry on `stderr` (`time`, normalized `route`, `method`, `client`/`device`/`version`, `status`, `bytes`, `latency_ms`, direct-play rejection `reason`). Redact tokens, passwords, API keys, and provider URLs.
 - Build static Linux `x86_64-unknown-linux-musl` binary for deployment behind reverse proxy (e.g., nginx/Caddy on Debian 12).
 - Maintain offline automated test coverage for every capability:
   - VOD indexing, `.nfo`/artwork/subtitles, byte-range streaming, watch state, parental caps, `jellyfin.db` import.

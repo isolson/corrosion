@@ -5,10 +5,27 @@ Guidance for agents deploying and operating Corrosion over operator-provided SSH
 ## Build and configuration
 
 - **Binary:** Install a verified static Linux release binary (`corrosion-linux-x86_64-musl` or `corrosion-core-linux-x86_64-musl`, checked against `SHA256SUMS.txt`), or build static `x86_64-unknown-linux-musl` from source (`cargo build --release --locked` with `--no-default-features` plus only needed comma-separated islands from `live-tv`, `oidc`, `jellyfin-import`; macOS cross-build notes in [CONTRIBUTING.md](../CONTRIBUTING.md#cross-build-and-measurements)). Append `,jellyfin-import` only for one-shot migration, then rebuild without it.
-- **Config file invariants:** Single JSON file (`0600`, dir `0700`); zero environment variable overrides. Service user gets private writable state dir and read-only media mounts. Corrosion writes `state.json`, `state.json.library`, and `state.json.meta` as `0600` alongside `thumb-cache/` and `artwork/`.
-- **Core keys:** `listen` (e.g. `127.0.0.1:8097`), `origin` (explicit public HTTPS URL without trailing slash — becomes WebAuthn `rpId`, never change after passkey registration; fallback `https://tv.example.com`), `state`, `api_key` (≥32 random bytes, never echoed to logs/history), `movies` (array of paths), `shows` (array of paths). Omit `tuner` and `oidc` (or leave inactive) for Core builds.
-- **`live-tv` (`tuner` object):** `playlists` (private M3U URLs), `guides` (prioritized XMLTV URLs; gzip/`<!DOCTYPE>` supported; caps 1 GiB decoded, 512 MiB wire), `mapping` (M3U `tvg-id` → XMLTV channel ID; `group-title` becomes guide category), `slots` (runtime override via `POST /account/tuner`), `user_agent`, `deadline_ms`, `idle_ms`, `allow_http_stream_redirects` (default `false`; enable only when HTTPS stream URLs redirect to HTTP edges; playlists/guides never downgrade).
+- **Config file invariants:** Single JSON file (`0600`, dir `0700`); zero environment variable overrides; unknown JSON keys are rejected (`deny_unknown_fields`). Service user gets private writable state dir and read-only media mounts. Corrosion writes `state.json`, `state.json.library`, and `state.json.meta` as `0600` alongside `thumb-cache/` and `artwork/`.
+- **Core keys & defaults:** `listen` (default `127.0.0.1:8096`; use e.g. `127.0.0.1:8097` beside Jellyfin), `origin` (default `https://tv.example.com`; explicit public HTTPS URL without trailing slash — becomes WebAuthn `rpId`, never change after passkey registration), `state` (default `corrosion.db`), `api_key` (runtime minimum `24` chars, use `≥32` random bytes, never echo to logs/history), `movies` (array of paths), `shows` (array of paths). Omit `tuner` and `oidc` (or leave inactive) for Core builds.
+- **`live-tv` (`tuner` object):** `playlists` (private M3U URLs), `guides` (prioritized XMLTV URLs; gzip/`<!DOCTYPE>` supported; caps 1 GiB decoded, 512 MiB wire), `mapping` (M3U `tvg-id` → XMLTV channel ID; `group-title` becomes guide category), `slots` (default `1`, runtime override `1..=16` via `POST /account/tuner`), `user_agent` (default `"Corrosion"`), `deadline_ms` (default `5000`), `idle_ms` (default `18000`), `allow_http_stream_redirects` (default `false`; enable only when HTTPS stream URLs redirect to HTTP edges; playlists/guides never downgrade).
 - **`oidc` object:** `issuer` (HTTPS discovery URL), `client_id`, optional `client_secret`, `subjects` (verified `sub` → Corrosion user ID). Register `<origin>/auth/oidc/callback` at IdP and restart after config edits.
+
+```json
+{
+  "listen": "127.0.0.1:8097",
+  "origin": "https://tv.example.com",
+  "state": "/var/lib/corrosion/state.json",
+  "api_key": "REPLACE_WITH_32_RANDOM_BYTES_HEX",
+  "movies": ["/srv/media/Movies"],
+  "shows": ["/srv/media/Shows"],
+  "tuner": {
+    "playlists": [], "guides": [], "mapping": {},
+    "slots": 1, "user_agent": "Corrosion", "deadline_ms": 5000, "idle_ms": 18000,
+    "allow_http_stream_redirects": false
+  },
+  "oidc": null
+}
+```
 
 ## Preparing a direct-play library (optional ingest remux)
 
@@ -31,6 +48,14 @@ Leave existing Jellyfin/Plex on its own port/origin; give Corrosion a separate l
 - **Own domain + DNS-01 (household default, no client VPN):** Split-DNS `A` record (`tv.example.com` → LAN IP) in router/Pi-hole/AdGuard Home (or public DNS if RFC1918 allowed). Terminate TLS with Caddy + zone-scoped DNS plugin or Certbot DNS plugin + nginx.
 - **Tailscale HTTPS ($0 domain cost; Tailscale required on every client):** Enable MagicDNS + HTTPS Certificates, set `origin` to `https://<node>.<tailnet>.ts.net`, terminate TLS in nginx (`tailscale cert` + renewal timer before 90d expiry) or Caddy (`tailscaled` cert integration). **Never point `tailscale serve` directly at `127.0.0.1:8097`** — it omits `X-Corrosion-Public: 1` and `X-Real-IP`, exposing loopback-only endpoints to tailnet peers.
 - **Mandatory proxy invariants:** Disable access logs on the Corrosion vhost (protects HLS `LiveStreamId` query capability; rely on sanitized `requests.jsonl`), forward `X-Corrosion-Public: 1` (blocks `api_key` and `/auth/bootstrap` from proxy traffic) and `X-Real-IP` (trusted only from loopback with `X-Corrosion-Public` for rate limiting `/auth/` and `/QuickConnect/Initiate`), disable proxy buffering (`proxy_buffering off` / Caddy `flush_interval -1`) for Live TV, enable gzip for JSON/JS/CSS/SVG, disable gzip on `/auth/` and `/QuickConnect/`, and validate proxy config before reloading with approval.
+
+```nginx
+access_log off;
+proxy_buffering off;
+proxy_set_header X-Corrosion-Public 1;
+proxy_set_header X-Real-IP $remote_addr;
+proxy_pass http://127.0.0.1:8097;
+```
 
 ## Auth bootstrap, devices, and pilot verification
 

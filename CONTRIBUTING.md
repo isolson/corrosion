@@ -14,7 +14,7 @@ Follow [AGENTS.md](AGENTS.md). Scope each PR to one observed gap in [FEATURES.md
 
 | Area | Constraint |
 |---|---|
-| Core | Keep dispatch, config, and sanitized telemetry in `src/main.rs`; catalog and direct play in `src/library.rs`. Enforce access checks on both discovery and delivery. |
+| Core | Keep dispatch, config, and sanitized telemetry in `src/main.rs`; catalog and direct play in `src/library.rs`; container/codec probing in `src/container.rs`; typo-tolerant ranked search in `src/search.rs`. Enforce access checks on both discovery and delivery. |
 | Identity | Keep accounts, passkeys, invites, and device sessions in `src/auth.rs` and `src/auth/`. Feature-gate OIDC discovery/callbacks. Preserve state compatibility across feature builds. |
 | Optional islands | Keep tuner logic in `src/live.rs` and `src/live/`. Keep SQLite import in `src/import.rs`. Feature-gate imports, tests, routes, and dependencies using `dep:` in `Cargo.toml`. |
 | Web | Keep UI assets in `web/`. Use HTTP/JSON only. Rebuild binary after `web/` edits. Exclude optional assets from Core via `build.rs`. |

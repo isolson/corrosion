@@ -18,7 +18,7 @@ Use this matrix with [EVALUATION.md](EVALUATION.md) to evaluate device compatibi
 | Web UI | Embedded Apple TV-style UI: hero, poster shelves, Up Next, Search tab, D-pad A–Z jump row, player controls, Account, Connect a TV, BlurHash placeholders. Foldable posture support (Surface Duo / Android foldables): Clamshell splits video top / controls+channels bottom; Tent shows full-bleed video + bottom controls. |
 | Search | Pure-Rust typo-tolerant ranked search in Search tab and `/Search/Hints`. Case/Latin-diacritic folding; ranks title words > prefixes > compact titles > typos > overview; includes Live TV channels; no fuzzy match on short words/numbers. |
 | Artwork & static cache | Resized artwork cached in 256 MiB bounded disk cache at `<state_dir>/thumb-cache`. Static assets send `ETag` + `304`; scripts/styles/manifest use `public, no-cache`; icons use `public, max-age=86400`. |
-| Telemetry | Sanitized JSONL on `stderr`: normalized route, method, client/device labels, version, status, bytes, latency, playback rejection `reason`. Disable proxy access logs separately. |
+| Telemetry | Sanitized JSONL on `stderr`: `time`, normalized `route`, `method`, `client`/`device` labels, `version`, `status`, `bytes`, `latency_ms`, playback rejection `reason`. Disable proxy access logs separately. |
 
 ## Optional Cargo feature islands
 

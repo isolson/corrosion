@@ -18,8 +18,6 @@ Corrosion keeps **only the features I need and none I don't**, cutting server co
 
 ## Evaluate & set up with your AI agent
 
-Paste into Claude Code, Codex, or your agent (no SSH needed — gives local read-only commands and asks only for redacted counts):
-
 ```text
 Check out https://github.com/isolson/corrosion and follow EVALUATION.md
 ```

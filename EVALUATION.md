@@ -1,67 +1,58 @@
-# Evaluate & Set Up Corrosion with Your AI Agent
+# Agent evaluation and setup checklist
 
-Follow these steps in order when a user asks you to evaluate or set up Corrosion for their household.
+Execute these steps in order when asked to evaluate or deploy Corrosion. Assume the operator provides full SSH access to the target host.
 
-## 1. Explain the hard limit first
+## 1. State the hard limit and scope
 
-Before inspecting any server or files, state this plainly:
+State up front before inspecting any host:
+- **Zero VOD transcoding and zero on-the-fly remuxing.** Clients must decode stored container and codecs directly; incompatible profiles return `NoCompatibleStream`.
+- Incompatible files require a one-time off-peak ingest remux at idle priority, or leaving Jellyfin running beside Corrosion for runtime conversion.
 
-- **Corrosion never transcodes VOD video or audio and never remuxes containers on the fly.**
-- Every player must decode the file as stored. Incompatible device profiles receive `NoCompatibleStream`.
-- Files that do not direct-play can be remuxed once, off-peak, at idle priority — or left on Jellyfin for runtime conversion.
-- Ask two questions right away:
-  1. Which TV apps, mobile apps, and browsers does the household use?
-  2. Do they already run Jellyfin, or are they starting from scratch?
+Confirm with the operator:
+1. Target TV apps, mobile apps, and browsers.
+2. Existing Jellyfin deployment vs greenfield setup.
+3. SSH connection details and authorization for read-only inspection.
 
-## 2. Audit compatibility (no SSH required)
+## 2. Audit compatibility over SSH (read-only)
 
-Read [FEATURES.md](FEATURES.md) and [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md). Always ask for explicit approval before inspecting any server, database, log, or media folder.
+Read [FEATURES.md](FEATURES.md) and [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md). Run all audit commands directly over SSH in read-only mode. Never print, commit, or log secrets, tokens, API keys, passwords, or IPTV M3U/EPG/stream URLs.
 
-### If the user already runs Jellyfin
+### Existing Jellyfin host
+- Leave Jellyfin running untouched.
+- Run the read-only WAL-checkpointed `jellyfin.db` inventory, 30-day `FFmpeg.*.log` scan, `ffprobe` codec audit, detailed DB queries, and proxy traffic matching from [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md#1-audit-playback-over-ssh).
 
-- Audit a read-only, WAL-checkpointed `jellyfin.db` snapshot, 30 days of `FFmpeg.*.log` files, and media codecs.
-- **If you do not have direct access to the Jellyfin host**, give the user the exact read-only SQLite, 30-day FFmpeg log, and zero-filename `ffprobe` commands from [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md#1-audit-the-normal-playback-path-first) so they can run them locally.
-- Ask **only for redacted aggregate counts**. Never request filenames, paths, raw logs, URLs, account identifiers, or secrets.
+### Greenfield host (no Jellyfin)
+Verify these requirements before running [Codec audit](docs/HOW-TO-USE.md#codec-audit):
+1. **Local metadata & ratings:** Corrosion never scrapes TMDB/TVDB. Verify or plan `.nfo` (with `<mpaa>`) and sidecar artwork via tinyMediaManager, Radarr, or Sonarr. Any parental rating cap hides unrated titles and returns `403` on Live TV.
+2. **HTTPS hostname for passkeys:** Web sign-in is passkey-only; WebAuthn rejects bare LAN IPs. Select a zero-open-port option from [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md#https-on-a-private-lan-zero-open-ports) (own domain + DNS-01 via Caddy/nginx, or Tailscale HTTPS via `tailscale cert`/Caddy — never raw `tailscale serve` to loopback) before registering passkeys.
+3. **Clients:** Embedded Web UI or Jellyfin-compatible TV apps (Swiftfin, Infuse, Neptune).
 
-### If the user is starting without Jellyfin (greenfield)
+### Compatibility report and remux plan
+- Estimate direct-play vs `NoCompatibleStream` percentages **per device** (TV apps and browsers separately). Mark unproven items `unknown`; never guess.
+- Evaluate subtitles, API routes, Live TV (`MPEG-TS` or unencrypted HLS with TS segments), and auth separately.
+- For incompatible files (MKV, `hev1` HEVC, DTS/TrueHD, surround without stereo AAC), plan an ingest remux using `remux-direct-play.sh` from [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md#preparing-a-direct-play-library-optional-ingest-remux):
+  - `-c:v copy`, `-tag:v hvc1` for HEVC, `-movflags +faststart` within size cap.
+  - Keep `aac`/`ac3`/`eac3` or convert surround to E-AC-3 640k; ensure AAC 2.0 192k for browsers.
+  - Extract text subtitles to `.srt`; flag PGS bitmap tracks for OCR/replacement.
+  - Run under `nice -n 19` + `ionice -c 3`, dry-run first on a staged pilot copy (never in place on an active Jellyfin library), archive originals, never delete originals before verifying playback on every target device.
+  - Note: remuxing cannot add missing hardware video decoders (e.g., HEVC on non-HEVC browsers/devices).
 
-Flag these three requirements before auditing files:
+## 3. In-scope fixes vs larger gaps
 
-1. **Metadata and parental controls:** Corrosion scans local `.nfo` files and sidecar artwork; it does not scrape TMDB or TVDB. Generate `.nfo` files (including `<mpaa>` ratings) and posters with tinyMediaManager, Radarr, or Sonarr. Any account with a parental rating cap hides unrated titles and is blocked from Live TV (`403`).
-2. **HTTPS hostname for passkeys:** Browser sign-in is passkey-only. WebAuthn rejects bare LAN IPs (`http://192.168.x.x` or `https://192.168.x.x`). Offer the zero-open-port options in [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md#https-on-a-private-lan-zero-open-ports): own domain + DNS-01 Let's Encrypt via Caddy/nginx on the LAN, Tailscale HTTPS (`tailscale cert` behind nginx/Caddy — never raw `tailscale serve`), or local DNS with a trusted CA. Pick the final hostname before registering passkeys.
-3. **Clients:** Use the embedded Web UI or a Jellyfin-compatible TV app such as Swiftfin, Infuse, or Neptune.
+- For small in-scope Rust gaps, follow [CONTRIBUTING.md](CONTRIBUTING.md): add a failing offline synthetic test, patch, and run the full Cargo feature matrix.
+- Document out-of-scope or larger gaps explicitly and keep Jellyfin (or another client) as fallback.
 
-Give the user the standalone zero-filename `ffprobe` codec summary command from [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md#greenfield-or-no-agent-access-codec-audit).
+## 4. Minimize Cargo features
 
-### Compatibility report & remux plan
+Start from `--no-default-features` and enable only required islands:
+- Omit `live-tv` if Live TV is unused.
+- Omit `oidc` if passkeys cover browser auth.
+- Add `jellyfin-import` only for an approved one-time snapshot import; rebuild without it afterward.
 
-- Estimate direct-play and `NoCompatibleStream` percentages **per device** (TV apps and web browsers separately). Mark anything unproven as **unknown** — never invent numbers.
-- Check subtitles, API routes, Live TV (`MPEG-TS` or unencrypted HLS with TS segments), and sign-in methods separately.
-- For incompatible files (MKV, `hev1`-tagged HEVC, DTS/TrueHD, surround audio with no stereo AAC track), propose an ingest-time remux plan using `remux-direct-play.sh` from [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md#preparing-a-direct-play-library-optional-ingest-remux):
-  - Copy video (`-c:v copy`), tag HEVC as `hvc1` (`-tag:v hvc1`), apply `-movflags +faststart` within the size limit.
-  - Keep compatible surround audio or convert DTS/TrueHD/FLAC/PCM to E-AC-3, and ensure a stereo AAC 192 kbps track for browsers.
-  - Extract text subtitles to external `.srt` (flag PGS bitmap subtitles as needing OCR or replacement).
-  - Run at idle priority (`nice -n 19`, `ionice -c 3`), dry-run first on a staged pilot copy (never in place on a live Jellyfin library), archive originals before replacement, and never delete originals before playback is verified on every target device.
-  - Note clearly that remuxing changes the container and audio, but cannot add a missing video decoder (e.g., HEVC in a browser without hardware decode).
+## 5. Gate all host mutations on approval
 
-## 3. Small in-scope fixes vs. larger gaps
-
-- If a small, in-scope Rust compatibility fix closes a verified gap, follow [CONTRIBUTING.md](CONTRIBUTING.md): reproduce it with a failing synthetic test, patch it, and run the Cargo feature matrix.
-- Explain larger gaps honestly and keep Jellyfin (or another player) as the fallback for them.
-
-## 4. Select only the Cargo features needed
-
-Start from `--no-default-features` and enable only the islands the household uses:
-
-- Skip `live-tv` if nobody watches Live TV.
-- Skip `oidc` if local passkeys cover browser access.
-- Include `jellyfin-import` only for an approved one-time snapshot import (then rebuild without it).
-
-## 5. Gate every live change on separate approval
-
-Get explicit, separate approval before installing binaries, creating config files, touching reverse proxies, or starting services:
-
-- Keep Corrosion state private (mode `0600`) and media mounts read-only.
-- If Jellyfin is present, leave it running untouched and place Corrosion on a separate port and HTTPS origin.
-- Test one device first (browse, seek, subtitles, resume, and parental caps).
-- Report the exact build command, test results, remaining gaps, and rollback steps.
+Obtain explicit operator approval before installing binaries, writing configs, modifying proxy rules, starting services, or remuxing files over SSH:
+- Keep config and state private (`0600`) and media read-only.
+- Leave Jellyfin untouched on its existing port/origin; place Corrosion on a separate port and HTTPS origin.
+- Pilot on one device first (browse, seek, subtitles, resume, parental caps, `requests.jsonl` audit).
+- Report exact build command, verification results, remaining gaps, and rollback steps.

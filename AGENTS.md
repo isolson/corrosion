@@ -1,14 +1,14 @@
 # Corrosion agent rules
 
-Use this file for Claude, Codex and other coding agent sessions. `CLAUDE.md` links here.
-Human contributors: read [CONTRIBUTING.md](CONTRIBUTING.md) first.
+Entrypoint for coding agent sessions (`CLAUDE.md` symlinks here).
 
-## Safety and secrets
+## Safety, SSH, and secrets
 
-- Never connect to or modify a live host without current operator approval.
-- Never commit, print or log a secret: `.env` files, API keys, access tokens, passkey secrets, OIDC client secrets, passwords, or IPTV M3U, EPG and stream URLs.
-- Work on a branch from `origin/main`. Keep the change small and in scope.
-- All tests run locally against synthetic fixtures and local mock servers. A test has zero live host or external network dependencies.
+- Assume the operator provides full SSH access to evaluate and set up target hosts per [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md).
+- Run read-only host inspection over SSH when authorized. Obtain explicit operator approval before modifying live services, configs, proxy rules, or media files.
+- Never commit, print, or log secrets: `.env` files, API keys, access tokens, cookies, passkey secrets, OIDC client secrets, passwords, or IPTV M3U, EPG, and stream URLs.
+- Branch from `origin/main`. Keep diffs minimal and in scope.
+- Keep all automated tests offline against synthetic fixtures and loopback mocks. Zero live host or external network dependencies in tests.
 
 ## Required checks
 
@@ -20,16 +20,15 @@ cargo test --workspace --all-features
 cargo test --workspace --no-default-features
 ```
 
-Run `node tests/browser.cjs` when a change touches `web/`.
-Target static `x86_64-unknown-linux-musl` builds for Linux releases.
+- Run `node tests/browser.cjs` for any change touching `web/`.
+- Target static `x86_64-unknown-linux-musl` binaries for Linux releases.
 
 ## Documentation
 
-Keep `README.md`, `FEATURES.md`, `OUTCOMES.md` and `docs/**` accurate to the code in the same change.
-Write short active sentences with the result first.
+- Update `README.md`, `EVALUATION.md`, `FEATURES.md`, `OUTCOMES.md`, and `docs/**` in the same change when code, config, or behavior changes.
+- Keep `README.md` human-facing. Keep all other documentation terse, imperative, and written as agent instructions.
 
-## Outcomes first
+## Outcomes and security
 
-[OUTCOMES.md](OUTCOMES.md) defines the product outcomes, constraints and acceptance criteria.
-Design choices stay with the implementing engineer. Every outcome has automated tests that prove the behavior.
-Report a vulnerability through [SECURITY.md](SECURITY.md), never in a public issue.
+- Implement against [OUTCOMES.md](OUTCOMES.md) (outcomes, hard constraints, acceptance criteria). Keep internal design flexible; prove every outcome with automated tests.
+- Follow [SECURITY.md](SECURITY.md) for vulnerabilities; never open a public issue.

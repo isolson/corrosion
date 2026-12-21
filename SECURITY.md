@@ -1,37 +1,32 @@
-# Security policy
+# Security policy and enforced invariants
 
-Report a vulnerability in private. Use [GitHub Private Vulnerability Reporting](https://github.com/isolson/corrosion/security/advisories/new).
-Do not open a public issue for a security problem.
+## Vulnerability reporting
 
-## Supported versions
+- Report vulnerabilities privately via [GitHub Private Vulnerability Reporting](https://github.com/isolson/corrosion/security/advisories/new).
+- Never open a public issue or PR disclosing an unpatched vulnerability.
+- Supported branches: `main` HEAD and latest `0.1.x` release.
 
-The latest commit on `main` and the latest `0.1.x` release receive fixes.
+## Server security invariants
 
-## What the server enforces
-
-Each rule below has an automated test under `src/tests/`.
+Preserve every invariant below. Each has automated coverage under `src/tests/`.
 
 ### Sign-in
-
-- Browser sign-in uses a passkey. The web UI has no password login.
-- The session cookie is `__Host-session` on an HTTPS origin. It is `HttpOnly`, `Secure` and `SameSite=Lax`. A session expires after 30 idle days.
-- The configured `api_key` serves loopback automation only. A request through the reverse proxy carries `X-Corrosion-Public`, and the key is refused on it.
-- `POST /auth/bootstrap` and `POST /auth/setup-code` accept loopback requests only, never a request marked `X-Corrosion-Public`. The first administrator passkey closes `/auth/bootstrap` permanently.
+- Browser auth uses passkeys (WebAuthn) only; never expose web password login.
+- On HTTPS origins, set session cookie `__Host-session` with `HttpOnly; Secure; SameSite=Lax`; expire after 30 idle days.
+- Restrict configured `api_key` to loopback automation; reject it on any request carrying `X-Corrosion-Public`.
+- Restrict `POST /auth/bootstrap` and `POST /auth/setup-code` to loopback (reject `X-Corrosion-Public`). Close `/auth/bootstrap` and setup codes permanently once the first admin passkey is registered.
 
 ### Parental rating caps
-
-- A missing, unknown or unrated rating gets the maximum score. Every cap hides such titles.
-- The strictest rating among a series, season and episode applies.
-- A capped account, or an account with Live TV denied, gets `403` on every Live TV route.
+- Assign missing, unknown, and explicitly unrated titles the maximum score so every cap hides/denies them.
+- Enforce the strictest rating across series, season, and episode.
+- Return `403` on every Live TV route for capped accounts or accounts with Live TV denied.
 
 ### Media and artwork
-
-- Media reads are read-only. The server opens every path component with `O_NOFOLLOW`. It follows no symlink and accepts no `..` component.
-- Artwork decodes run under `image` limits: 64 MiB of allocation and 8192 px on each side. Four decodes run at once. A permit stays held until the result is cached, even after the client disconnects.
-- Channel logo fetches resolve DNS per hop and connect only to public unicast addresses. Private, loopback, link-local, CGNAT, IPv4-mapped and other non-`2000::/3` IPv6 ranges are refused. Redirects stop after five hops and never downgrade HTTPS to HTTP. The body is capped at 2 MiB. Only bytes that `image` decodes are re-encoded and served.
+- Open media read-only, opening every path component with `O_NOFOLLOW`; reject symlinks and `..` components.
+- Enforce `image` decode limits: 64 MiB allocation max, 8192 px max per side, 4 concurrent decode permits held until result is cached (including after client disconnect).
+- Enforce SSRF guards on channel logo fetches: resolve DNS per hop; allow public unicast only (reject private, loopback, link-local, CGNAT, IPv4-mapped, and non-`2000::/3` IPv6); ≤5 redirects; never downgrade HTTPS→HTTP; 2 MiB body cap; 5 s deadline; serve only bytes decoded and re-encoded via `image`.
 
 ### Anonymous artwork
-
-- Native clients load `/Items/{id}/Images/*?tag=...` without a token. The current image tag is the capability.
-- The tag is compared in constant time against the exact current tag. A missing, stale or wrong tag returns `401`, for known and unknown item IDs alike.
-- An authenticated request keeps the parental check. A capped account gets `404` for a hidden title and `403` for a Live TV logo.
+- Native clients fetch `/Items/{id}/Images/*?tag=...` without auth tokens; the exact current image tag acts as the capability.
+- Compare tags in constant time; return `401` on missing, stale, or invalid tags for known and unknown item IDs alike.
+- Authenticated artwork requests enforce parental checks: `404` for hidden titles, `403` for Live TV logos.

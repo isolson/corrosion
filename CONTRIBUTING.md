@@ -1,61 +1,35 @@
-# Contribute a focused fix
+# Agent contribution workflow
 
-Start with one observed gap in [FEATURES.md](FEATURES.md). Describe the affected client, request and expected result.
-Follow [AGENTS.md](AGENTS.md). The same checks apply to human authors and coding agents.
+Follow [AGENTS.md](AGENTS.md). Scope each PR to one observed gap in [FEATURES.md](FEATURES.md) (record affected client, request, expected result).
 
-## Outside contributions
+## Execution steps
 
-Outside PRs are closed by default. The operator can reopen, narrow or reimplement one, and always credits the author.
-No detailed review is promised. Automated review and merge run only on the operator's PRs.
+1. Reproduce the gap with a failing offline test using synthetic fixtures. Update [OUTCOMES.md](OUTCOMES.md) if acceptance criteria change.
+2. Implement the smallest patch that satisfies the behavior. Exclude unrelated refactors.
+3. Run the verification matrix below (success and failure paths).
+4. Update [FEATURES.md](FEATURES.md) and [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md) when behavior or config changes.
+5. Open a PR against `main` stating: gap, fix, tests, affected feature builds, migration risk, and rollback. Leave merging to the operator.
 
-- **Feature ideas:** start a [Discussion](https://github.com/isolson/corrosion/discussions), not an issue or a PR.
-- **Bugs:** open an issue with a reproduction.
-- **Bug fixes:** include a regression test that fails before the fix.
-- **Performance claims:** include before and after [measurements](README.md#reproduce-the-measurements).
-- **Size:** send one focused change. A PR with more than about 3,000 lines of production code is unlikely to be taken.
-- **Agent-written code:** permitted. Run it yourself and show the evidence in the PR.
+## Module boundaries
 
-## Make the change
-
-1. Reproduce the gap with a failing test and synthetic data. Update [OUTCOMES.md](OUTCOMES.md) if the acceptance criteria change.
-2. Make the smallest change that covers the behavior. Keep unrelated refactors separate.
-3. Run the matrix below. Include both success and failure cases.
-4. Update the scope matrix and [setup guide](docs/HOW-TO-USE.md) if behavior or configuration changes.
-5. Open a PR against `main`. Title it `<Area>: <imperative change>`, for example `Web: Keep tabs responsive while the library loads`. Fill every section of the PR template. Leave the merge to the operator.
-
-## Write the PR
-
-| Section | Content |
+| Area | Constraint |
 |---|---|
-| Prompt | A safe summary of the request. Never paste raw private text, chat logs or names. |
-| Goal | The success condition. One sentence. |
-| Impact | What a user sees differently. If nothing, write `Internal` and the reason. |
-| Gap | Affected client and observed problem. Link the [FEATURES.md](FEATURES.md) row. |
-| Fix | What changed and why. |
-| Tests | New and changed tests, and the matrix runs. |
-| Affected builds, migration risk, rollback | Features and targets touched. Data or config migration. How to revert. |
+| Core | Keep dispatch, config, and sanitized telemetry in `src/main.rs`; catalog and direct play in `src/library.rs`. Enforce access checks on both discovery and delivery. |
+| Identity | Keep accounts, passkeys, invites, and device sessions in `src/auth.rs` and `src/auth/`. Feature-gate OIDC discovery/callbacks. Preserve state compatibility across feature builds. |
+| Optional islands | Keep tuner logic in `src/live.rs` and `src/live/`. Keep SQLite import in `src/import.rs`. Feature-gate imports, tests, routes, and dependencies using `dep:` in `Cargo.toml`. |
+| Web | Keep UI assets in `web/`. Use HTTP/JSON only. Rebuild binary after `web/` edits. Exclude optional assets from Core via `build.rs`. |
+| Rust | Propagate request failures as explicit errors. Bound all queues and buffers. Set upstream deadlines. Release locks before network I/O. Keep blocking scans off async workers. |
 
-## Keep the boundaries clear
+## Test and data hygiene
 
-| Area | Rule |
-|---|---|
-| Core | Keep dispatch, configuration and sanitized telemetry in `src/main.rs`. Keep catalog and direct play in `src/library.rs`. Check access on both discovery and delivery. |
-| Identity | Keep account state, passkeys, invites and device sessions in `src/auth.rs` and `src/auth/`. Gate OIDC discovery and callbacks. Preserve state across feature changes. |
-| Optional code | Keep tuner logic in `src/live.rs` and `src/live/`. Keep SQLite access in `src/import.rs`. Gate feature-specific imports, tests, routes and dependencies. Use `dep:` in Cargo features. |
-| Web | Keep UI changes in `web/`. Use HTTP and JSON. Rebuild after asset changes. Keep optional assets out of Core through `build.rs`. |
-| Rust | Propagate request failures as explicit errors. Bound queues and buffers. Set upstream deadlines. Release locks before network I/O. Keep blocking scans off async workers. |
+- Use temporary directories, synthetic media, and loopback mocks only; keep tests strictly offline.
+- Never use a real household DB, live tuner, external IdP, or production host in tests.
+- Keep tokens, cookies, API keys, provider URLs, and invite fragments out of CLI args, commits, logs, snapshots, and PRs.
+- Generate dummy secrets in tests and assert they never appear in telemetry. Scrub screenshots for names, codes, and QR links before sharing.
 
-## Protect private data
+## Rust verification matrix
 
-Use only temporary directories, synthetic media and loopback mocks. Keep tests offline.
-Never use a household database, live tuner, external identity provider or production host in a test.
-Keep secrets out of arguments, commits, logs, snapshots and PRs. This includes tokens, cookies, API keys, provider URLs and invite fragments.
-Use generated values and assert that they never reach telemetry. Review screenshots for names, codes and QR links before sharing.
-
-## Run the checks
-
-Install dependencies before the offline run. On Homebrew, prepend `/opt/homebrew/opt/rustup/bin` to PATH.
-Set up the [musl toolchain](README.md#reproduce-the-measurements) first. Run from the repository root.
+Install deps and configure the [musl toolchain](#cross-build-and-measurements) before offline runs. On Homebrew, prepend `/opt/homebrew/opt/rustup/bin` to `PATH`. Run from repo root:
 
 ```sh
 set -eu
@@ -78,21 +52,54 @@ gitleaks git --redact
 git diff --check
 ```
 
-Check for a static ELF in every build. Use `cargo tree -e normal --no-default-features` to check production dependencies.
-For footprint changes, include new [measurements](README.md#reproduce-the-measurements) and the toolchain.
+- Confirm static ELF output on every build.
+- Inspect Core production deps with `cargo tree -e normal --no-default-features`.
+- Re-run [measurements](#cross-build-and-measurements) and report toolchain on footprint changes.
 
-## Verify the browser
+## Cross-build and measurements
 
-Install Playwright Core and its Chromium build once before offline testing.
+Static Linux `x86_64-unknown-linux-musl` builds (on Linux, install C compiler + `musl-tools`; on macOS, wrap `zig cc`/`zig ar` first):
+
+```sh
+# macOS cross-toolchain setup (requires Zig on PATH)
+tools=$(mktemp -d)
+cat > "$tools/cc" <<'SH'
+#!/bin/bash
+exec zig cc -target x86_64-linux-musl "${@/--target=x86_64-unknown-linux-musl/--target=x86_64-linux-musl}"
+SH
+printf '%s\n' '#!/bin/sh' 'exec zig ar "$@"' > "$tools/ar"
+chmod +x "$tools/cc" "$tools/ar"
+export CC_x86_64_unknown_linux_musl="$tools/cc"
+export AR_x86_64_unknown_linux_musl="$tools/ar"
+
+rustup target add x86_64-unknown-linux-musl
+export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
+target=x86_64-unknown-linux-musl
+bin="target/$target/release/corrosion"
+cargo build --locked --release --target "$target" && file "$bin" && wc -c < "$bin"
+cargo build --locked --release --target "$target" --no-default-features && file "$bin" && wc -c < "$bin"
+```
+
+Runtime startup, idle RSS, and LOC counts via [scripts/measure.py](scripts/measure.py):
+
+```sh
+cargo build --release --locked && cp target/release/corrosion target/full
+cargo build --release --locked --no-default-features && cp target/release/corrosion target/core
+python3 scripts/measure.py target/full target/core
+```
+
+## Browser and UI verification
+
+Install Playwright Core + Chromium once before offline runs:
 
 ```sh
 TOOLS=$(mktemp -d)
-npm install --prefix "$TOOLS" --ignore-scripts playwright-core@1.66.0 axe-core@4.11.0
+npm install --prefix "$TOOLS" --ignore-scripts playwright-core@1.66.0
 "$TOOLS/node_modules/.bin/playwright-core" install chromium
 export NODE_PATH="$TOOLS/node_modules"
 ```
 
-Run the browser checks after the Rust matrix. They share `target/debug/corrosion`.
+Run after the Rust matrix (uses `target/debug/corrosion`):
 
 ```sh
 cargo build --locked --no-default-features
@@ -103,7 +110,6 @@ node tests/browser.cjs
 node tests/ui-eval/run.cjs --headed
 ```
 
-`phones()` in `tests/browser.cjs` checks every screen at the iPhone and iPhone Duo sizes. Set `PHONE_SHOTS=<dir>` to save a capture per screen and viewport, `PHONE_REPORT=<file>` to write the failure list to a file, and `PHONE_ONLY=<name>` (for example `duo-folded`) to check one viewport.
-
-For UI changes, include the [evaluation scores](tests/ui-eval/README.md) and sanitized captures.
-Check keyboard focus, pointer input, reduced motion and small screens. Distinguish protocol tests from physical device results.
+- For `web/` changes: include [ui-eval scores](tests/ui-eval/README.md) and sanitized screenshots.
+- Verify keyboard focus, pointer input, reduced motion, and small viewports.
+- Report protocol/browser test results separately from physical device verification.

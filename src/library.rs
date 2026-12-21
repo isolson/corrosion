@@ -126,8 +126,8 @@ pub struct Nfo {
 }
 pub type Nfos = Map<PathBuf, Nfo>;
 // Bump when NFO_TAGS or parsing changes.
-const NFO_VERSION: u32 = 1;
-const NFO_TAGS: [&str; 9] = [
+const NFO_VERSION: u32 = 2;
+const NFO_TAGS: [&str; 10] = [
     "title",
     "mpaa",
     "ratingscore",
@@ -137,6 +137,7 @@ const NFO_TAGS: [&str; 9] = [
     "episode",
     "season",
     "premiered",
+    "aired",
 ];
 // Invalid XML yields no fields, exactly as a missing NFO.
 fn parse_nfo(xml: &str, size: u64, mtime: (i64, i64)) -> Nfo {
@@ -216,7 +217,13 @@ impl Context<'_> {
 }
 // Jellyfin Emby.Server.Implementations/Localization/Ratings/us.json (score, not subScore).
 pub(crate) fn rating_score(value: &str) -> Option<u32> {
-    let value = value.trim().to_ascii_uppercase();
+    let mut value = value.trim().to_ascii_uppercase();
+    for prefix in ["RATED ", "US:", "USA:"] {
+        if let Some(rest) = value.strip_prefix(prefix) {
+            value = rest.trim().to_owned();
+            break;
+        }
+    }
     let score = match value.as_str() {
         "APPROVED" | "G" | "TV-G" | "TV-Y" => 0,
         "TV-Y7" | "TV-Y7-FV" => 7,
@@ -276,14 +283,30 @@ impl Item {
     }
     fn restrict(&mut self, parent: &Item) {
         use Rating::*;
+        let inherited =
+            matches!(self.rating, Missing) && matches!(self.kind(), "Season" | "Episode");
         self.rating = match (self.rating, parent.rating) {
-            // Only a structural season can inherit a missing rating.
-            (Missing, series) if self.kind() == "Season" => series,
+            // Seasons and episodes without their own rating tag inherit their
+            // parent's rating (Kodi/Sonarr/Jellyfin rate shows in tvshow.nfo).
+            // Explicit unrated or unrecognized tags (Unrated) never inherit.
+            (Missing, ancestor) if matches!(self.kind(), "Season" | "Episode") => ancestor,
             // A missing ancestor supplies no extra restriction on a rated episode.
             (episode, Missing) if self.kind() == "Episode" => episode,
             (Known(child), Known(ancestor)) => Known(child.max(ancestor)),
             _ => Unrated,
         };
+        if inherited
+            && matches!(self.rating, Known(_))
+            && self.data["OfficialRating"]
+                .as_str()
+                .unwrap_or("")
+                .is_empty()
+            && let Some(label) = parent.data["OfficialRating"]
+                .as_str()
+                .filter(|s| !s.is_empty())
+        {
+            self.data["OfficialRating"] = json!(label);
+        }
     }
 }
 // Regular files in one directory, listed once. Symlinks never appear here.
@@ -447,6 +470,23 @@ fn aspect(root: &Path, art: &Path, p: &Path) -> Option<f64> {
 fn image_root<'a>(root: &'a Path, art: &'a Path, file: &Path) -> &'a Path {
     if file.starts_with(root) { root } else { art }
 }
+// Kodi/Sonarr season posters placed in the series folder (e.g. season01-poster.jpg).
+fn season_poster(series: &Path, season: u64, dirs: &Dirs) -> Option<PathBuf> {
+    let files = dirs.get(series)?;
+    let bases = if season == 0 {
+        vec!["season-specials-poster".into(), "season00-poster".into()]
+    } else {
+        vec![
+            format!("season{season:02}-poster"),
+            format!("season{season}-poster"),
+        ]
+    };
+    bases
+        .into_iter()
+        .flat_map(|b| ["jpg", "png", "jpeg", "webp"].map(move |e| format!("{b}.{e}")))
+        .find(|name| files.contains(std::ffi::OsStr::new(name)))
+        .map(|name| series.join(name))
+}
 // `dirs` lists each walked directory. `media` is absent for folders.
 fn build(
     root: &Path,
@@ -567,11 +607,15 @@ fn build(
         clean_title(stem(p))
     };
     let name = text_or(tag("title"), found.and_then(|m| m.name.as_ref())).unwrap_or(fallback);
-    // NFO <premiered> first, else 1 January of the production year.
-    let premiered =
-        chrono::NaiveDate::parse_from_str(tag("premiered").get(..10).unwrap_or(""), "%Y-%m-%d")
-            .ok()
-            .filter(|d| YEARS.contains(&d.year()));
+    // NFO <premiered> or <aired> (Kodi/Sonarr episode air date) first, else 1 January of year.
+    let date = if !tag("premiered").is_empty() {
+        tag("premiered")
+    } else {
+        tag("aired")
+    };
+    let premiered = chrono::NaiveDate::parse_from_str(date.get(..10).unwrap_or(""), "%Y-%m-%d")
+        .ok()
+        .filter(|d| YEARS.contains(&d.year()));
     let valid = |y: &u32| YEARS.contains(&(*y as i32));
     let year = num("year")
         .filter(valid)
@@ -1006,6 +1050,32 @@ pub fn scan(
                             if kind == "Season" {
                                 folder.data["SeriesId"] = json!(sid);
                                 folder.data["IndexNumber"] = it.data["ParentIndexNumber"].clone();
+                                if let Some(n) = folder.data["IndexNumber"].as_u64()
+                                    && folder
+                                        .images
+                                        .get("Primary")
+                                        .is_none_or(|p| !p.starts_with(root) || d == &*series)
+                                    && let Some(file) = season_poster(&series, n, &dirs)
+                                {
+                                    let tag = image_tag(&file);
+                                    if let Some(ratio) = aspect(root, &imported.art, &file) {
+                                        folder.data["PrimaryImageAspectRatio"] = json!(ratio);
+                                    }
+                                    folder.data["ImageTags"]["Primary"] = json!(tag);
+                                    if let Some(hashes) =
+                                        folder.data["ImageBlurHashes"].as_object_mut()
+                                    {
+                                        hashes.remove("Primary");
+                                        if hashes.is_empty() {
+                                            folder
+                                                .data
+                                                .as_object_mut()
+                                                .unwrap()
+                                                .remove("ImageBlurHashes");
+                                        }
+                                    }
+                                    folder.images.insert("Primary".into(), file);
+                                }
                                 folder.restrict(&out.items[index[&sid]]);
                             }
                             push(&mut out, &mut index, folder)

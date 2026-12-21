@@ -803,3 +803,193 @@ fn unchanged_nfos_are_not_reread_and_changes_or_symlinks_invalidate_them() {
     assert_eq!(scan(&broken).nfo_read, 0);
     assert_eq!(movie(&scan(&broken)), ("A".into(), u32::MAX));
 }
+
+#[tokio::test]
+async fn radarr_and_sonarr_kodi_metadata_and_media_updated_end_to_end() {
+    let png = |to: &Path, w: u32, h: u32| {
+        fs::create_dir_all(to.parent().unwrap()).unwrap();
+        image::RgbImage::new(w, h).save(to).unwrap();
+    };
+    let s = Site::new(json!({})).await;
+    let root = s._dir.path();
+
+    // Radarr Kodi/Emby movie output: <stem>.nfo with "Rated PG-13", <stem>-poster/fanart.
+    let movie_dir = root.join("Movies/Arrival (2016) {tmdb-329865}");
+    let movie_mp4 = movie_dir.join("Arrival (2016) Bluray-1080p.mp4");
+    fixture("h264-aac.mp4", &movie_mp4);
+    fs::write(
+        movie_mp4.with_extension("nfo"),
+        "<movie><title>Arrival</title><mpaa>Rated PG-13</mpaa><year>2016</year><plot>Linguist meets visitors.</plot><genre>Sci-Fi</genre></movie>",
+    )
+    .unwrap();
+    png(
+        &movie_dir.join("Arrival (2016) Bluray-1080p-poster.png"),
+        12,
+        18,
+    );
+    png(
+        &movie_dir.join("Arrival (2016) Bluray-1080p-fanart.png"),
+        32,
+        18,
+    );
+
+    // Sonarr Kodi/Emby TV output: tvshow.nfo with US:TV-Y7, season posters in series root,
+    // episode NFO with <aired> and no <mpaa>, plus <stem>-thumb.png.
+    let show = root.join("Shows/Cartoon");
+    fs::create_dir_all(show.join("Season 1")).unwrap();
+    fs::create_dir_all(show.join("Season 0")).unwrap();
+    fs::write(
+        show.join("tvshow.nfo"),
+        "<tvshow><title>Cartoon Show</title><mpaa>US:TV-Y7</mpaa><premiered>2024-01-10</premiered><genre>Animation</genre></tvshow>",
+    )
+    .unwrap();
+    png(&show.join("poster.png"), 12, 18);
+    png(&show.join("fanart.png"), 32, 18);
+    png(&show.join("season01-poster.png"), 10, 15);
+    png(&show.join("season-specials-poster.png"), 14, 21);
+
+    let ep1 = show.join("Season 1/Cartoon - S01E01 - First Day.mp4");
+    fixture("h264-aac.mp4", &ep1);
+    fs::write(
+        ep1.with_extension("nfo"),
+        "<episodedetails><title>First Day</title><season>1</season><episode>1</episode><aired>2024-03-15</aired><plot>Pilot plot.</plot></episodedetails>",
+    )
+    .unwrap();
+    png(
+        &show.join("Season 1/Cartoon - S01E01 - First Day-thumb.png"),
+        16,
+        9,
+    );
+
+    let spec = show.join("Season 0/Cartoon - S00E01 - Holiday.mp4");
+    fixture("h264-aac.mp4", &spec);
+    fs::write(
+        spec.with_extension("nfo"),
+        "<episodedetails><title>Holiday Special</title><season>0</season><episode>1</episode><aired>2024-12-20</aired></episodedetails>",
+    )
+    .unwrap();
+
+    // Symlinked season02-poster in series root must be ignored.
+    let ep2 = show.join("Season 2/Cartoon - S02E01 - Return.mp4");
+    fixture("h264-aac.mp4", &ep2);
+    let outside = root.join("outside-poster.png");
+    png(&outside, 12, 18);
+    symlink(&outside, show.join("season02-poster.png")).unwrap();
+
+    // Explicit unrated episode under TV-Y7 series must remain blocked for capped users.
+    let unrated = show.join("Season 1/Cartoon - S01E02 - Unrated.mp4");
+    fixture("h264-aac.mp4", &unrated);
+    fs::write(
+        unrated.with_extension("nfo"),
+        "<episodedetails><title>Unrated Cut</title><season>1</season><episode>2</episode><mpaa>NR</mpaa></episodedetails>",
+    )
+    .unwrap();
+
+    // Create a capped kids user (cap=7) and verify non-admin cannot call Media/Updated.
+    let kid = s
+        .post(
+            "/account/users",
+            json!({"Username":"kid7","MaxParentalRatingScore":7}),
+        )
+        .await;
+    let pw = s
+        .post("/account/passwords", json!({"UserId":kid["Id"]}))
+        .await;
+    let login = value(
+        s.public("POST", "/Users/AuthenticateByName")
+            .json(&json!({"Username":"kid7","Pw":pw["Password"]})),
+    )
+    .await;
+    let kid_req = |method, path: &str| {
+        s.public(method, path)
+            .header("x-emby-token", login["AccessToken"].as_str().unwrap())
+    };
+    expect(kid_req("POST", "/Library/Media/Updated"), 403).await;
+
+    // Radarr/Sonarr Connect webhook triggers scan via POST /Library/Media/Updated.
+    expect(
+        s.req("POST", "/Library/Media/Updated")
+            .json(&json!({"Updates":[{"Path":movie_mp4,"UpdateType":"Created"}]})),
+        204,
+    )
+    .await;
+
+    // Admin sees Arrival with parsed "Rated PG-13" + local poster/backdrop.
+    let arrival = s.get("/Items?SearchTerm=Arrival").await["Items"][0].clone();
+    assert_eq!(arrival["Name"], "Arrival");
+    assert_eq!(arrival["OfficialRating"], "Rated PG-13");
+    assert_eq!(arrival["Genres"], json!(["Sci-Fi"]));
+    assert!(!arrival["ImageTags"]["Primary"].is_null());
+    assert!(!arrival["BackdropImageTags"].as_array().unwrap().is_empty());
+
+    // Capped user (cap=7) cannot see Arrival (PG-13=13) or the explicit NR episode,
+    // but sees Cartoon Show (US:TV-Y7=7), its seasons, and its Sonarr episodes.
+    assert!(
+        value(kid_req("GET", "/Items?SearchTerm=Arrival")).await["Items"]
+            .as_array()
+            .unwrap()
+            .is_empty()
+    );
+    let cartoon = value(kid_req("GET", "/Items?SearchTerm=Cartoon")).await["Items"][0].clone();
+    let cid = dashed(&cartoon["Id"]);
+    assert_eq!(cartoon["Name"], "Cartoon Show");
+    assert_eq!(cartoon["OfficialRating"], "US:TV-Y7");
+
+    let seasons = value(kid_req("GET", &format!("/Shows/{cid}/Seasons"))).await["Items"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let s0 = seasons.iter().find(|x| x["IndexNumber"] == 0).unwrap();
+    let s1 = seasons.iter().find(|x| x["IndexNumber"] == 1).unwrap();
+    let s2 = seasons.iter().find(|x| x["IndexNumber"] == 2).unwrap();
+    // Series-root season posters served for Season 0 and Season 1; symlinked Season 2 skipped.
+    assert!(!s0["ImageTags"]["Primary"].is_null());
+    assert!(!s1["ImageTags"]["Primary"].is_null());
+    assert!(s2["ImageTags"]["Primary"].is_null());
+    let s1_img = expect(
+        kid_req(
+            "GET",
+            &format!("/Items/{}/Images/Primary", dashed(&s1["Id"])),
+        ),
+        200,
+    )
+    .await;
+    assert_eq!(
+        s1_img.bytes().await.unwrap(),
+        fs::read(show.join("season01-poster.png")).unwrap()
+    );
+    let s0_img = expect(
+        kid_req(
+            "GET",
+            &format!("/Items/{}/Images/Primary", dashed(&s0["Id"])),
+        ),
+        200,
+    )
+    .await;
+    assert_eq!(
+        s0_img.bytes().await.unwrap(),
+        fs::read(show.join("season-specials-poster.png")).unwrap()
+    );
+
+    // Episodes inherit US:TV-Y7 rating, parse <aired> as PremiereDate, and serve -thumb.png.
+    let eps = value(kid_req("GET", &format!("/Shows/{cid}/Episodes"))).await["Items"]
+        .as_array()
+        .unwrap()
+        .clone();
+    let mut ep_names: Vec<&str> = eps.iter().map(|e| e["Name"].as_str().unwrap()).collect();
+    ep_names.sort();
+    assert_eq!(
+        ep_names,
+        ["Cartoon - S02E01 - Return", "First Day", "Holiday Special"]
+    );
+    let first = eps.iter().find(|e| e["Name"] == "First Day").unwrap();
+    assert_eq!(first["OfficialRating"], "US:TV-Y7");
+    assert_eq!(first["PremiereDate"], "2024-03-15T00:00:00.0000000Z");
+    assert_eq!(first["ProductionYear"], 2024);
+    assert!(!first["ImageTags"]["Primary"].is_null());
+    expect(
+        kid_req("GET", &format!("/Videos/{}/stream", dashed(&first["Id"]))),
+        200,
+    )
+    .await;
+}

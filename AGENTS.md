@@ -12,21 +12,16 @@ Entrypoint for coding agent sessions (`CLAUDE.md` symlinks here).
 
 ## Required checks
 
-```bash
-cargo fmt --all -- --check
-cargo clippy --workspace --all-targets --all-features -- -D warnings
-cargo clippy --workspace --all-targets --no-default-features -- -D warnings
-cargo test --workspace --all-features
-cargo test --workspace --no-default-features
-```
-
+- Run `cargo fmt --all -- --check`.
+- Run `cargo clippy --workspace --all-targets -- -D warnings` with both `--all-features` and `--no-default-features`.
+- Run `cargo test --workspace` with both `--all-features` and `--no-default-features`.
 - Run `node tests/browser.cjs` for any change touching `web/`.
 - Target static `x86_64-unknown-linux-musl` binaries for Linux releases.
 
 ## Documentation
 
 - Update `README.md`, `EVALUATION.md`, `FEATURES.md`, `OUTCOMES.md`, and `docs/**` in the same change when code, config, or behavior changes.
-- Keep `README.md` human-facing. Keep all other documentation terse, imperative, and written as agent instructions.
+- Keep `README.md` human-facing. Keep all other documentation terse, written as agent guidance without boilerplate code blocks.
 
 ## Outcomes and security
 

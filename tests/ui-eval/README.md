@@ -6,22 +6,10 @@ Outputs two independent scores:
 - **Core / 100 (A–F):** Apple TV fidelity. Pass: ≥ 90 total, every category ≥ 80%.
 - **Connect hub / 20 (G):** § 4.9–4.12 milestone. Reported separately. G1 always runs; G2–G8 report `pending` until `[data-ui=connect]` exists.
 
-## Run
+## Execution
 
-```sh
-PATH="/opt/homebrew/opt/rustup/bin:$PATH" cargo build --locked
-TOOLS=/private/tmp/corrosion-ui
-NODE_PATH="$TOOLS/node_modules" node tests/ui-eval/run.cjs --headed
-```
-
-One-time Playwright install:
-
-```sh
-npm install --prefix "$TOOLS" --ignore-scripts playwright-core@1.66.0
-"$TOOLS/node_modules/.bin/playwright-core" install chromium
-```
-
-- `--headed`: required for accurate physics/transition telemetry (launches off-screen Chromium at ~50–60 fps; headless caps at ~15 fps on this host and CDP `HeadlessExperimental.beginFrame` is unsupported).
+- Build debug binary (`cargo build --locked`), ensure `playwright-core@1.66.0` + Chromium are available on `NODE_PATH`, and run `node tests/ui-eval/run.cjs --headed`.
+- `--headed`: required for accurate physics/transition telemetry (launches off-screen Chromium at ~50–60 fps; headless caps at ~15 fps and CDP `HeadlessExperimental.beginFrame` is unsupported).
 - `--out <dir>`: override output directory (default `target/ui-eval`, git-ignored).
 - Runtime ~3 min. Exit code is non-zero only on harness crash (low score exits 0).
 

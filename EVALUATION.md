@@ -27,97 +27,11 @@ No SSH audit applies before hardware/media exist. Align on upfront prerequisites
 
 Assume the operator provides full SSH access to the existing media host. Keep all inspection read-only and leave the existing server untouched.
 
-### Media codec distribution (Jellyfin and Plex)
-
-Probe media roots with `ffprobe` (sample a small subfolder first on slow NAS storage); output counts by container, video/audio codecs, and audio channels without printing paths or filenames:
-
-```sh
-python3 - /media 2>/dev/null <<'PYTHON'
-from collections import Counter
-from pathlib import Path
-import json, subprocess, sys
-
-counts = Counter()
-for path in Path(sys.argv[1]).rglob("*"):
-    if path.suffix.lower() not in {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".ts"}:
-        continue
-    if path.is_symlink() or not path.is_file():
-        continue
-    result = subprocess.run([
-        "ffprobe", "-v", "quiet", "-protocol_whitelist", "file",
-        "-show_entries", "format=format_name:stream=codec_type,codec_name,channels",
-        "-of", "json", str(path.absolute())
-    ], stdout=subprocess.PIPE)
-    if result.returncode:
-        counts["unknown"] += 1
-        continue
-    data = json.loads(result.stdout)
-    row = [data["format"]["format_name"]]
-    for stream in data["streams"]:
-        kind = stream.get("codec_type", "unknown")
-        codec = stream.get("codec_name", "unknown")
-        channels = f'/{stream.get("channels", "?")}ch' if kind == "audio" else ""
-        row.append(f"{kind}={codec}{channels}")
-    counts[" ".join(row)] += 1
-for row, count in counts.most_common():
-    print(count, row)
-PYTHON
-```
-
-`unknown` counts failed probes; empty output indicates path, permission, or missing-tool issues.
-
-### Jellyfin host audit
-
-- **SQLite snapshot:** Never query an active WAL DB directly. Use a consistent backup or `sqlite3 <live_db> ".backup '/audit/jellyfin.db'"` (remove `/audit` after). Fail closed if `-wal` is non-empty; check schema columns (adapt rating field if needed) and inspect inventory/caps/features:
-
-```sh
-test ! -s /audit/jellyfin.db-wal && sqlite3 -readonly -bail /audit/jellyfin.db <<'SQL'
-PRAGMA query_only=ON;
-SELECT m.name, group_concat(p.name) FROM sqlite_schema m JOIN pragma_table_info(m.name) p
-  WHERE m.type='table' AND m.name IN ('Users','Devices','ActivityLogs','UserData','TrickplayInfos','MediaSegments','BaseItems') GROUP BY m.name;
-SELECT rowid, LastActivityDate, MaxParentalRatingScore FROM Users ORDER BY LastActivityDate DESC;
-SELECT u.rowid, count(*), max(d.DateLastActivity) FROM Devices d JOIN Users u ON d.UserId=u.Id GROUP BY u.rowid;
-SELECT u.rowid, a.Type, count(*), max(a.DateCreated) FROM ActivityLogs a JOIN Users u ON a.UserId=u.Id GROUP BY u.rowid,a.Type;
-SELECT u.rowid, sum(s.Played), sum(s.PlaybackPositionTicks>0), sum(s.IsFavorite) FROM UserData s JOIN Users u ON s.UserId=u.Id GROUP BY u.rowid;
-SELECT Type, count(*) FROM BaseItems GROUP BY Type;
-SELECT 'trickplay', count(*) FROM TrickplayInfos;
-SELECT 'segments', count(*) FROM MediaSegments;
-SQL
-```
-
-- **30-day FFmpeg logs:** Count recent `FFmpeg.*.log` files by mode (`encode` vs `copy` vs `unknown`); treat as a first signal only (includes subtitle burn and Live TV; absent logs do not prove direct play):
-
-```sh
-python3 - /audit/logs 2>/dev/null <<'PYTHON'
-from collections import Counter
-from pathlib import Path
-import re, sys, time
-
-counts = Counter()
-now = time.time()
-for log in Path(sys.argv[1]).rglob("FFmpeg.*.log"):
-    if not log.is_file() or not 0 <= now - log.stat().st_mtime < 30 * 86400:
-        continue
-    modes = set()
-    with log.open(errors="replace") as lines:
-        for line in lines:
-            if not re.match(r"\s*Stream #.* -> #", line):
-                continue
-            if "(copy)" in line:
-                modes.add("copy")
-            elif re.search(r"\(.* -> .*\)", line):
-                modes.add("encode")
-    counts["encoded" if "encode" in modes else "copy" if modes else "unknown"] += 1
-print(dict(counts))
-PYTHON
-```
-
-- **Proxy traffic correlation:** Filter reverse-proxy logs by Jellyfin vhost and 30-day UTC window; strip queries/fragments and normalize IDs in memory; compare `/Videos/{id}/stream` (incl. `206`) bytes against HLS bytes; separate Live TV routes (`/LiveTv/*`, `/LiveStreams/*`); correlate `FFmpeg.*.log` windows to devices. Note direct LAN `:8096` bypass or short log rotation as `unknown`.
-
-### Plex host audit
-
-- Inspect read-only copies/snapshots of `com.plexapp.plugins.library.db` and recent Plex Media Server logs for active client apps, video vs audio transcode frequency, managed-user rating restrictions, and DVR/Live TV usage.
-- Flag migration deltas up front: `jellyfin-import` is Jellyfin-only (Plex users and watch state start fresh), and Plex libraries need external `.nfo` (with `<mpaa>`) + sidecar artwork generated via Sonarr, Radarr, or tinyMediaManager.
+- **Media codecs (Jellyfin and Plex):** Audit media roots read-only with `ffprobe` for container family, video codec/tag, audio codecs/channel counts, and subtitle types (sample a small subfolder first on slow NAS; aggregate counts without printing paths or filenames).
+- **Jellyfin DB:** Query a read-only, WAL-checkpointed snapshot of `jellyfin.db` (refuse non-empty `-wal`; never query an active WAL DB directly). Inspect schema columns first, then audit `Users` (incl. rating caps), `Devices`, `ActivityLogs`, `UserData` (played/resume/favorites), `BaseItems` types, `TrickplayInfos`, and `MediaSegments`.
+- **Jellyfin FFmpeg logs:** Scan the last 30 days of `FFmpeg.*.log` for stream-copy vs re-encode modes (first signal only — includes subtitle conversion and Live TV; absent logs do not prove direct play).
+- **Jellyfin proxy traffic:** Correlate reverse-proxy logs over the same 30-day UTC window (strip queries/fragments, normalize IDs in memory; compare `/Videos/{id}/stream` incl. `206` bytes vs HLS bytes; separate `/LiveTv/*` and `/LiveStreams/*`; flag direct LAN `:8096` bypass or short log rotation as `unknown`).
+- **Plex host:** Audit a read-only snapshot of `com.plexapp.plugins.library.db` and recent Plex Media Server logs for active clients, video/audio transcode frequency, managed-user restrictions, and DVR/Live TV usage. Flag migration deltas up front: `jellyfin-import` is Jellyfin-only (Plex users/watch state start fresh), and Plex libraries need `.nfo` (with `<mpaa>`) + sidecar artwork generated via Sonarr, Radarr, or tinyMediaManager.
 
 ## Verdict and approval gate
 

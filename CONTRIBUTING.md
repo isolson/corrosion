@@ -1,14 +1,14 @@
-# Agent contribution workflow
+# Agent contribution guidance
 
 Follow [AGENTS.md](AGENTS.md). Scope each PR to one observed gap in [FEATURES.md](FEATURES.md) (record affected client, request, expected result).
 
-## Execution steps
+## Workflow
 
-1. Reproduce the gap with a failing offline test using synthetic fixtures. Update [OUTCOMES.md](OUTCOMES.md) if acceptance criteria change.
-2. Implement the smallest patch that satisfies the behavior. Exclude unrelated refactors.
-3. Run the verification matrix below (success and failure paths).
-4. Update [FEATURES.md](FEATURES.md) and [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md) when behavior or config changes.
-5. Open a PR against `main` stating: gap, fix, tests, affected feature builds, migration risk, and rollback. Leave merging to the operator.
+- Reproduce the gap with a failing offline test using synthetic fixtures; update [OUTCOMES.md](OUTCOMES.md) if acceptance criteria change.
+- Implement the minimal patch without unrelated refactors.
+- Verify success and failure paths across the Rust feature matrix (and browser/UI checks if touching `web/`).
+- Update [FEATURES.md](FEATURES.md) and [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md) when behavior or config changes.
+- Open a PR against `main` documenting gap, fix, tests, affected feature builds, migration risk, and rollback. Leave merging to the operator.
 
 ## Module boundaries
 
@@ -29,87 +29,18 @@ Follow [AGENTS.md](AGENTS.md). Scope each PR to one observed gap in [FEATURES.md
 
 ## Rust verification matrix
 
-Install deps and configure the [musl toolchain](#cross-build-and-measurements) before offline runs. On Homebrew, prepend `/opt/homebrew/opt/rustup/bin` to `PATH`. Run from repo root:
-
-```sh
-set -eu
-export CARGO_NET_OFFLINE=true
-cargo fmt --all -- --check
-check_build() {
-  cargo clippy --workspace --all-targets "$@" -- -D warnings
-  cargo test --workspace "$@"
-  cargo build --locked --release --target x86_64-unknown-linux-musl "$@"
-  file target/x86_64-unknown-linux-musl/release/corrosion
-}
-check_build
-check_build --all-features
-check_build --no-default-features
-for features in live-tv oidc jellyfin-import live-tv,oidc live-tv,jellyfin-import oidc,jellyfin-import
-do
-  check_build --no-default-features --features "$features"
-done
-gitleaks git --redact
-git diff --check
-```
-
-- Confirm static ELF output on every build.
-- Inspect Core production deps with `cargo tree -e normal --no-default-features`.
-- Re-run [measurements](#cross-build-and-measurements) and report toolchain on footprint changes.
+- Run offline (`CARGO_NET_OFFLINE=true`; on Homebrew prepend `/opt/homebrew/opt/rustup/bin` to `PATH`) after configuring the [musl toolchain](#cross-build-and-measurements).
+- Check formatting (`cargo fmt --all -- --check`), secrets (`gitleaks git --redact`), and whitespace (`git diff --check`).
+- For every feature combination — default, `--all-features`, `--no-default-features`, and all 6 non-empty subsets of `live-tv`, `oidc`, `jellyfin-import` — run `cargo clippy --workspace --all-targets ... -- -D warnings`, `cargo test --workspace ...`, and `cargo build --locked --release --target x86_64-unknown-linux-musl ...`, confirming static ELF output via `file`.
+- Audit Core production deps with `cargo tree -e normal --no-default-features`; re-run [measurements](#cross-build-and-measurements) and note toolchain on footprint changes.
 
 ## Cross-build and measurements
 
-Static Linux `x86_64-unknown-linux-musl` builds (on Linux, install C compiler + `musl-tools`; on macOS, wrap `zig cc`/`zig ar` first):
-
-```sh
-# macOS cross-toolchain setup (requires Zig on PATH)
-tools=$(mktemp -d)
-cat > "$tools/cc" <<'SH'
-#!/bin/bash
-exec zig cc -target x86_64-linux-musl "${@/--target=x86_64-unknown-linux-musl/--target=x86_64-linux-musl}"
-SH
-printf '%s\n' '#!/bin/sh' 'exec zig ar "$@"' > "$tools/ar"
-chmod +x "$tools/cc" "$tools/ar"
-export CC_x86_64_unknown_linux_musl="$tools/cc"
-export AR_x86_64_unknown_linux_musl="$tools/ar"
-
-rustup target add x86_64-unknown-linux-musl
-export CARGO_TARGET_X86_64_UNKNOWN_LINUX_MUSL_LINKER=rust-lld
-target=x86_64-unknown-linux-musl
-bin="target/$target/release/corrosion"
-cargo build --locked --release --target "$target" && file "$bin" && wc -c < "$bin"
-cargo build --locked --release --target "$target" --no-default-features && file "$bin" && wc -c < "$bin"
-```
-
-Runtime startup, idle RSS, and LOC counts via [scripts/measure.py](scripts/measure.py):
-
-```sh
-cargo build --release --locked && cp target/release/corrosion target/full
-cargo build --release --locked --no-default-features && cp target/release/corrosion target/core
-python3 scripts/measure.py target/full target/core
-```
+- Build static Linux `x86_64-unknown-linux-musl` releases with `rust-lld` linker (on Linux install a C compiler + `musl-tools`; on macOS wrap `zig cc -target x86_64-linux-musl` and `zig ar` via `CC_x86_64_unknown_linux_musl` / `AR_x86_64_unknown_linux_musl`).
+- Measure native startup latency, idle RSS, and LOC counts by passing built full and `--no-default-features` binaries to [scripts/measure.py](scripts/measure.py).
 
 ## Browser and UI verification
 
-Install Playwright Core + Chromium once before offline runs:
-
-```sh
-TOOLS=$(mktemp -d)
-npm install --prefix "$TOOLS" --ignore-scripts playwright-core@1.66.0
-"$TOOLS/node_modules/.bin/playwright-core" install chromium
-export NODE_PATH="$TOOLS/node_modules"
-```
-
-Run after the Rust matrix (uses `target/debug/corrosion`):
-
-```sh
-cargo build --locked --no-default-features
-VOD_ONLY=1 node tests/browser.cjs
-cargo build --locked
-VOD_ONLY=1 node tests/browser.cjs
-node tests/browser.cjs
-node tests/ui-eval/run.cjs --headed
-```
-
-- For `web/` changes: include [ui-eval scores](tests/ui-eval/README.md) and sanitized screenshots.
-- Verify keyboard focus, pointer input, reduced motion, and small viewports.
-- Report protocol/browser test results separately from physical device verification.
+- Install `playwright-core@1.66.0` + Chromium in a temp dir once before offline runs and expose via `NODE_PATH`.
+- Run against `target/debug/corrosion`: build `--no-default-features` and run `VOD_ONLY=1 node tests/browser.cjs`; rebuild default features and run `VOD_ONLY=1 node tests/browser.cjs`, `node tests/browser.cjs`, and `node tests/ui-eval/run.cjs --headed`.
+- For `web/` changes, include [ui-eval scores](tests/ui-eval/README.md) and sanitized captures; verify keyboard focus, pointer input, reduced motion, and small viewports; distinguish protocol/browser checks from physical hardware results.

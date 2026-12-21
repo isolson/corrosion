@@ -183,27 +183,22 @@ async fn webauthn_registration_signed_assertion_and_replay() {
 #[cfg(feature = "oidc")]
 #[tokio::test]
 async fn mock_oidc_discovery_pkce_state_nonce_and_subject() {
-    use rsa::{
-        RsaPrivateKey,
-        pkcs1v15::SigningKey,
-        signature::{SignatureEncoding, Signer},
-        traits::PublicKeyParts,
-    };
-    let key = RsaPrivateKey::new(&mut OsRng, 2048).unwrap();
+    use rsa::{Generate, PrivateKey, traits::PublicKeyParts};
+    let key = PrivateKey::generate();
     let jwks = json!({
         "keys": [{"kty": "RSA",
         "kid": "test",
         "use": "sig",
         "alg": "RS256",
-        "n": B64.encode(key.n().to_bytes_be()),
-        "e": B64.encode(key.e().to_bytes_be())}]
+        "n": B64.encode(key.n_bytes()),
+        "e": B64.encode(key.e_bytes())}]
     });
     let provider = Arc::new(Mutex::new(String::new()));
     let expected = Arc::new(Mutex::new((String::new(), String::new())));
     let mock=Router::new().fallback({
         let expected=expected.clone();
         let provider=provider.clone();
-        let key=Arc::new(SigningKey::<Sha256>::new(key));
+        let key=Arc::new(key);
         move |req:Request|{
             let iss=provider.lock().unwrap().clone();
             let expected=expected.clone();
@@ -236,7 +231,10 @@ async fn mock_oidc_discovery_pkce_state_nonce_and_subject() {
                         }
                         let header=B64.encode(json!({"alg":"RS256","kid":"test"}).to_string());
                         let data=format!("{header}.{}",B64.encode(claims.to_string()));
-                        let mut sig=key.sign(data.as_bytes()).to_bytes();if q["code"]=="signature"{sig[0]^=1}
+                        let mut sig = key.pkcs1v15_sign::<rsa::sha2::Sha256>(data.as_bytes()).unwrap();
+                        if q["code"] == "signature" {
+                            sig[0] ^= 1;
+                        }
                         ok(json!({
                             "token_type":"Bearer",
                             "access_token":id(),

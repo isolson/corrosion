@@ -554,6 +554,8 @@ fn telemetry(r: &Call) -> V {
             | "Public"
             | "health"
             | "Library"
+            | "Media"
+            | "Updated"
             | "Refresh"
             | "Images"
             | "LiveStreams"
@@ -927,7 +929,10 @@ async fn dispatch(a: &App, r: &Call) -> Result {
             r.admin(&uid)?;
             ok(V::Array(a.db.lock().unwrap().sessions(a)))
         }
-        ("POST", ["Library", "Refresh"] | ["Items", _, "Refresh"]) => {
+        (
+            "POST",
+            ["Library", "Refresh"] | ["Library", "Media", "Updated"] | ["Items", _, "Refresh"],
+        ) => {
             r.admin(&uid)?;
             a.rescan().await?;
             empty()

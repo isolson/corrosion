@@ -48,6 +48,12 @@ async fn jellyfin_metadata_and_artwork_fill_missing_nfo_fields() {
     let series = shows.join("Series");
     fixture(&series.join("Season 1/Series.S01E02.Second.720p.mkv"));
     fixture(&series.join("Season 1/Series.S01E01.mkv"));
+    fixture(&series.join("Season 1/Series.S01E03.Unrated.mkv"));
+    fs::write(
+        series.join("Season 1/Series.S01E03.Unrated.nfo"),
+        "<episodedetails><title>Unrated Ep</title><mpaa>NR</mpaa></episodedetails>",
+    )
+    .unwrap();
 
     // Jellyfin data and metadata directories.
     let data = root.join("jf/data");
@@ -280,22 +286,20 @@ async fn jellyfin_metadata_and_artwork_fill_missing_nfo_fields() {
     )
     .await;
 
-    // A capped user sees only imported ratings within the cap.
+    // A capped user sees imported ratings within the cap, plus episodes that
+    // inherit their series rating; explicitly unrated episodes stay hidden.
     app.db.lock().unwrap().users.get_mut(ADMIN).unwrap().cap = Some(13);
     assert_eq!(
         names(&get, "/Items?IncludeItemTypes=Movie").await,
         ["10 Things I Hate About You"]
     );
-    // Unrated episodes stay hidden even under a rated series.
     assert_eq!(
         names(&get, "/Items?IncludeItemTypes=Series").await,
         ["The Series"]
     );
-    assert!(
-        names(&get, "/Items?IncludeItemTypes=Episode")
-            .await
-            .is_empty()
-    );
+    let mut visible_eps = names(&get, "/Items?IncludeItemTypes=Episode").await;
+    visible_eps.sort();
+    assert_eq!(visible_eps, ["Pilot", "Series S01E02 Second"]);
 
     // The artwork directory is never followed through a symlink.
     let moved = root.join("moved");

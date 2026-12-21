@@ -644,8 +644,16 @@ fn us_rating_scores() {
         ("PG-13", 13),
         ("R", 17),
         ("NC-17", 17),
+        ("Rated G", 0),
+        ("Rated PG-13", 13),
+        ("US:PG-13", 13),
+        ("US:TV-Y7", 7),
+        ("USA:TV-14-DLV", 14),
     ] {
         assert_eq!(library::rating_score(name), Some(score), "{name}");
+    }
+    for invalid in ["", "NR", "Unrated", "Rated NR", "US:Unrated", "TV-PG-BOGUS"] {
+        assert_eq!(library::rating_score(invalid), None, "{invalid}");
     }
 }
 #[cfg(feature = "jellyfin-import")]
@@ -1029,6 +1037,17 @@ async fn regression_capped_views_and_seasons_preserve_media_restrictions() {
         }
     };
     add(root.join("Movies/Safe"), "G");
+    // Episode without an <mpaa> tag under a TV-Y series inherits the series rating.
+    fs::copy(
+        "tests/fixtures/blue.webm",
+        family.join("Season 1/Inherited.webm"),
+    )
+    .unwrap();
+    fs::write(
+        family.join("Season 1/Inherited.nfo"),
+        "<episodedetails><title>Inherited</title></episodedetails>",
+    )
+    .unwrap();
     for (index, rating) in [
         "",
         "NR",
@@ -1042,7 +1061,18 @@ async fn regression_capped_views_and_seasons_preserve_media_restrictions() {
     .enumerate()
     {
         add(root.join(format!("Movies/Blocked{index}")), rating);
-        add(family.join(format!("Season 1/Blocked{index}")), rating);
+        if rating.is_empty() {
+            // An explicit empty <mpaa></mpaa> on an episode stays unrated and blocked.
+            let ep = family.join(format!("Season 1/Blocked{index}"));
+            fs::copy("tests/fixtures/blue.webm", ep.with_extension("webm")).unwrap();
+            fs::write(
+                ep.with_extension("nfo"),
+                "<episodedetails><mpaa></mpaa></episodedetails>",
+            )
+            .unwrap();
+        } else {
+            add(family.join(format!("Season 1/Blocked{index}")), rating);
+        }
         let show = shows.join(format!("Blocked{index}"));
         add(show.join("Season 1/Blocked"), rating);
         if !rating.is_empty() {
@@ -1093,16 +1123,19 @@ async fn regression_capped_views_and_seasons_preserve_media_restrictions() {
         assert_eq!(contents["TotalRecordCount"], 1);
     }
     let allowed = value(req("GET", "/Items")).await;
-    assert_eq!(allowed["TotalRecordCount"], 4);
+    assert_eq!(allowed["TotalRecordCount"], 5);
     let permitted = allowed["Items"].as_array().unwrap();
     for (kind, name) in [
         ("Movie", "Safe"),
         ("Series", "Family"),
         ("Season", "Season 1"),
         ("Episode", "Pilot"),
+        ("Episode", "Inherited"),
     ] {
-        let item = permitted.iter().find(|v| v["Type"] == kind).unwrap();
-        assert_eq!(item["Name"], name);
+        let item = permitted
+            .iter()
+            .find(|v| v["Type"] == kind && v["Name"] == name)
+            .unwrap();
         let k = dashed(&item["Id"]);
         if kind == "Series" {
             let seasons = value(req("GET", &format!("/Shows/{k}/Seasons"))).await;
@@ -1115,7 +1148,7 @@ async fn regression_capped_views_and_seasons_preserve_media_restrictions() {
         }
     }
     let all = s.get("/Items").await;
-    assert_eq!(all["TotalRecordCount"], 4 + 2 + 7 * 5);
+    assert_eq!(all["TotalRecordCount"], 5 + 2 + 7 * 5);
     for item in all["Items"].as_array().unwrap() {
         if permitted.iter().any(|p| p["Id"] == item["Id"]) {
             continue;
@@ -1134,13 +1167,16 @@ async fn season_ratings_only_inherit_when_absent_and_cannot_weaken_episode_restr
     fs::write(show.join("tvshow.nfo"), "<tvshow><mpaa>G</mpaa></tvshow>").unwrap();
     // Season 1 has no season.nfo and contains the G-rated Pilot.
     for (n, season, episode) in [
-        (2, Some("R"), "G"),
-        (3, Some("NR"), "G"),
-        (4, Some("TV-PG-BOGUS"), "G"),
-        (5, Some("G"), "R"),
-        (6, None, "G"),
-        (7, Some(""), "G"),
-        (8, Some("G"), "NR"),
+        (2, Some("R"), Some("G")),
+        (3, Some("NR"), Some("G")),
+        (4, Some("TV-PG-BOGUS"), Some("G")),
+        (5, Some("G"), Some("R")),
+        (6, None, Some("G")),
+        (7, Some(""), Some("G")),
+        (8, Some("G"), Some("NR")),
+        (9, None, None),
+        (10, Some("NR"), None),
+        (11, Some("G"), Some("")),
     ] {
         let dir = show.join(format!("Season {n}"));
         fs::create_dir_all(&dir).unwrap();
@@ -1149,9 +1185,12 @@ async fn season_ratings_only_inherit_when_absent_and_cannot_weaken_episode_restr
             .unwrap_or_default();
         fs::write(dir.join("season.nfo"), format!("<season>{tag}</season>")).unwrap();
         fs::copy("tests/fixtures/blue.webm", dir.join("episode.webm")).unwrap();
+        let ep_tag = episode
+            .map(|r| format!("<mpaa>{r}</mpaa>"))
+            .unwrap_or_default();
         fs::write(
             dir.join("episode.nfo"),
-            format!("<episodedetails><season>{n}</season><mpaa>{episode}</mpaa></episodedetails>"),
+            format!("<episodedetails><season>{n}</season>{ep_tag}</episodedetails>"),
         )
         .unwrap();
     }
@@ -1160,7 +1199,7 @@ async fn season_ratings_only_inherit_when_absent_and_cannot_weaken_episode_restr
     let seasons = format!("/Shows/{series}/Seasons");
     let episodes = format!("/Shows/{series}/Episodes");
     let all = s.get(&episodes).await;
-    assert_eq!(all["TotalRecordCount"], 8);
+    assert_eq!(all["TotalRecordCount"], 11);
     for cap in [0, u32::MAX] {
         let user = s
             .post(
@@ -1184,8 +1223,8 @@ async fn season_ratings_only_inherit_when_absent_and_cannot_weaken_episode_restr
         let visible = value(req("GET", &episodes)).await;
         for ep in all["Items"].as_array().unwrap() {
             let n = ep["ParentIndexNumber"].as_u64().unwrap();
-            let folder_ok = matches!(n, 1 | 5 | 6 | 8) || (n == 2 && cap >= 17);
-            let playable = folder_ok && n != 8 && (n != 5 || cap >= 17);
+            let folder_ok = matches!(n, 1 | 5 | 6 | 8 | 9 | 11) || (n == 2 && cap >= 17);
+            let playable = folder_ok && !matches!(n, 8 | 11) && (n != 5 || cap >= 17);
             assert_eq!(
                 folders["Items"]
                     .as_array()

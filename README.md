@@ -4,11 +4,12 @@
 
 Built to meet and improve the utilized features and usage patterns of my server and nothing more — cutting server code and complexity by **over 95%**. Incompatible files can be [remuxed once off-peak](docs/HOW-TO-USE.md#preparing-a-direct-play-library-optional-ingest-remux), or left on Jellyfin running beside it.
 
-| Included | Left out |
-|---|---|
-| Byte-range playback, resume, Up Next, `.nfo` metadata, `.srt`/`.vtt` subtitles, Infuse / Swiftfin / Neptune | Transcoding, on-the-fly remuxing, FFmpeg, VOD HLS temp files |
-| Passkey-only web auth, TV Quick Connect & app passwords, strict parental caps | Legacy browser passwords, music, plugins, SyncPlay, trickplay, intro skip |
-| Compile-out Cargo islands: `live-tv`, `oidc`, `jellyfin-import` | Built-in TMDB / TVDB scraping |
+- [x] Byte-range playback, resume, Up Next, `.nfo` metadata, and `.srt`/`.vtt` subtitles
+- [x] Infuse, Swiftfin, Neptune, and the built-in web UI (EPG timeline, typo search, foldable postures)
+- [x] Passkey-only browser auth, TV Quick Connect & app passwords, strict parental rating caps
+- [x] Compile-out Cargo islands: `live-tv` (M3U + XMLTV), `oidc` SSO, `jellyfin-import`
+
+**Left out:** transcoding, on-the-fly remuxing, FFmpeg, VOD HLS temp files, legacy passwords, music, plugins, SyncPlay, trickplay, and metadata scraping.
 
 ## Evaluate & set up with your AI agent
 

@@ -90,6 +90,23 @@ class LivePlayerViewModelTest {
         assertEquals("url-a", vm.ui.value.url)
     }
 
+    @Test fun handedLeaseFromThePreviewIsAdoptedWithoutASecondTune() {
+        val t = FakeTuner()
+        val handed = LiveTune("a", "Lpreview", "url-preview", null)
+        val vm = LivePlayerViewModel(t, { channels }, { emptyList() }, "a", CoroutineScope(Dispatchers.Unconfined), handed = handed)
+        assertEquals("url-preview", vm.ui.value.url)
+        assertTrue("no second tune for full screen", t.events.isEmpty())
+        // The adopted lease is this player's: a zap closes it before tuning the next channel.
+        vm.zap(1)
+        assertEquals(listOf("close:Lpreview", "closed:Lpreview", "tune:b"), t.events)
+    }
+
+    @Test fun handedLeaseForAnotherChannelClosesBeforeTheTune() {
+        val t = FakeTuner()
+        LivePlayerViewModel(t, { channels }, { emptyList() }, "a", CoroutineScope(Dispatchers.Unconfined), handed = LiveTune("c", "Lc", "url-c", null))
+        assertEquals(listOf("close:Lc", "closed:Lc", "tune:a"), t.events)
+    }
+
     @Test fun clearingMidTuneClosesInFlightLease() {
         val t = FakeTuner()
         t.tuneGate = CompletableDeferred()

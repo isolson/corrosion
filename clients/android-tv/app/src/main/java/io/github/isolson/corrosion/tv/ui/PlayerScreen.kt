@@ -2,6 +2,7 @@ package io.github.isolson.corrosion.tv.ui
 
 import android.net.Uri
 import android.os.SystemClock
+import android.view.View
 import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
@@ -26,6 +27,7 @@ import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
@@ -65,6 +67,7 @@ import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.media3.common.C
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -80,6 +83,7 @@ import io.github.isolson.corrosion.tv.domain.INCOMPATIBLE
 import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
 import io.github.isolson.corrosion.tv.domain.PLAYBACK_FAILED
 import io.github.isolson.corrosion.tv.domain.PlaybackPlan
+import io.github.isolson.corrosion.tv.domain.PlayerInfo
 import io.github.isolson.corrosion.tv.domain.PlaybackReporter
 import io.github.isolson.corrosion.tv.domain.PlaybackReporter.Companion.TICKS_PER_MS
 import io.github.isolson.corrosion.tv.domain.isIncompatibleError
@@ -163,9 +167,16 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                 .setLabel(it.label)
                 .build()
         }
+        val info = PlayerInfo.of(item)
+        val metadata = MediaMetadata.Builder()
+            .setTitle(info.title)
+            .setSubtitle(info.subtitle)
+            .setDescription(info.description)
+            .setGenre(info.genre)
+            .build()
         buildPlayer(context, graph.client.anonymousHeaders()).apply {
             setMediaItem(
-                MediaItem.Builder().setUri(plan.url).setSubtitleConfigurations(subs).build(),
+                MediaItem.Builder().setUri(plan.url).setSubtitleConfigurations(subs).setMediaMetadata(metadata).build(),
                 plan.startTicks / TICKS_PER_MS,
             )
             playWhenReady = true
@@ -181,6 +192,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     var tentHudVisible by remember { mutableStateOf(true) }
     var tentActivity by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isScrubbing by remember { mutableStateOf(false) }
+    var controlsVisible by remember { mutableStateOf(false) }
 
     fun ticks() = player.currentPosition * TICKS_PER_MS
     // Reports run on the app scope so `/Stopped` still sends after this screen is gone.
@@ -279,6 +291,13 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                 factory = {
                     PlayerView(it).apply {
                         this.player = player
+                        setControllerVisibilityListener(
+                            PlayerView.ControllerVisibilityListener { v ->
+                                controlsVisible = v == View.VISIBLE
+                                // The hidden controls drop focus to the Compose root; take it back so the next key shows them.
+                                if (v != View.VISIBLE && useController) post { requestFocus() }
+                            },
+                        )
                         useController = useDefaultController
                         setShowSubtitleButton(true)
                         controllerShowTimeoutMs = 3_000
@@ -336,8 +355,12 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     }
 
     when (posture) {
-        DevicePosture.Normal -> {
+        DevicePosture.Normal -> Box(Modifier.fillMaxSize()) {
             videoSurface(Modifier.fillMaxSize(), true)
+            // The title line shows with the system controls, whose subtitle button lists every text track.
+            AnimatedVisibility(controlsVisible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopStart)) {
+                PlayerInfoBar(remember(item) { PlayerInfo.of(item) })
+            }
         }
 
         is DevicePosture.Clamshell, is DevicePosture.Book -> HingeSplit(
@@ -648,5 +671,22 @@ private fun playNext(nav: Nav, item: Item) {
         val next = runCatching { nextToPlay(item, graph.autoplayNext) { graph.api.episodes(it).items } }.getOrNull()
         if (nav.top != Route.Player(item)) return@launch
         if (next != null) nav.replace(Route.Player(next)) else nav.back()
+    }
+}
+
+/** Title, episode or year line, and description over the top of the video while the controls show. */
+@Composable
+private fun PlayerInfoBar(info: PlayerInfo) {
+    Column(
+        Modifier.fillMaxWidth().background(VodTopScrim)
+            .padding(start = Tokens.SafeX, end = Tokens.SafeX, top = Tokens.SafeY, bottom = 40.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        Text(info.title, style = Tokens.DetailTitle.copy(fontSize = Tokens.DetailTitle.fontSize * 0.75f), color = Tokens.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        val meta = listOfNotNull(info.subtitle, info.genre).joinToString(" · ")
+        if (meta.isNotEmpty()) Text(meta, style = Tokens.Label, color = Tokens.Text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
+        info.description?.let {
+            Text(it, style = Tokens.Body, color = Tokens.Text2, maxLines = 2, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 620.dp))
+        }
     }
 }

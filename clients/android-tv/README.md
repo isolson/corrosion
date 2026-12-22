@@ -48,8 +48,14 @@ The token is sealed with an AES-GCM Android Keystore key in `noBackupFilesDir`. 
 
 ## Remote keys
 
-Live player: D-pad Up / Channel Up = next channel, Down / Channel Down = previous (both wrap). Left, Guide or Menu opens the Guide drawer. Last Channel key returns to the previous channel. Back closes the drawer, then the player.
+Guide: a time grid with a muted live preview. The preview tunes the focused channel after 2 s; Select plays it full screen on the same lease. Right at the last block pages 30 minutes forward, Left at the first block pages back to now.
 
-## Not verified without a device
+Live player: D-pad Up / Channel Up = next channel, Down / Channel Down = previous (both wrap). Left or the Last Channel key returns to the previous channel. Right opens the channel strip along the bottom; Select tunes. Select, Guide or Menu opens the Guide drawer. Back closes the strip or drawer, then the player.
 
-No emulator or TV was available. Unverified: focus traversal and restoration, D-pad zapping, ExoPlayer playback (MKV/HEVC/DTS, HLS live, side-loaded WebVTT), `MediaCodecList` narrowing, Keystore encryption, banner and launcher row, layout on a real 1080p/4K panel.
+VOD player: the title, episode or year, and description show with the controls. The CC button lists every subtitle track the server delivers.
+
+## Verified on the emulator
+
+Android TV API 34 emulator against `clients/e2e/harness.py` (2026-12-21): sign-in, Home, focus from the far right of a long row into a shorter row, search, VOD playback with the title line and a side-loaded WebVTT track picked from the CC menu, the guide grid with paging and the preview, the hand-off to full screen (one `PlaybackInfo`, one lease), the channel strip, last channel, and lease release on Back and on Home.
+
+Not verified without a TV: MKV/HEVC/DTS playback, `MediaCodecList` narrowing, Keystore encryption, banner and launcher row, layout on a real 4K panel.

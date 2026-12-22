@@ -15,6 +15,8 @@ import io.github.isolson.corrosion.tv.data.Session
 import io.github.isolson.corrosion.tv.data.SessionStore
 import io.github.isolson.corrosion.tv.domain.DeviceProfile
 import io.github.isolson.corrosion.tv.domain.GuideComposer
+import io.github.isolson.corrosion.tv.domain.GuideGrid
+import io.github.isolson.corrosion.tv.domain.GuidePreview
 import io.github.isolson.corrosion.tv.domain.HomeComposer
 import io.github.isolson.corrosion.tv.domain.HomeTab
 import io.github.isolson.corrosion.tv.domain.Playback
@@ -355,6 +357,55 @@ class ServerE2ETest {
         } finally {
             Dispatchers.resetMain()
         }
+    }
+
+    @Test fun t08b_timeGridAndPreviewHandOffKeepOneLease() = runBlocking {
+        val a = api(admin)
+        val channels = GuideComposer.sortChannels(a.channels())
+        // The grid window from now: both channels' current and next programmes, clipped and gap-filled.
+        val start = GuideGrid.slotStart(Instant.now())
+        val end = start.plusSeconds(6 * 3600)
+        val programs = a.programs(start.toString(), end.toString(), pageSize = 1)
+        assertEquals(setOf("Today", "Late Edition", "Match Day", "Highlights"), programs.map { it.name }.toSet())
+        val grid = GuideGrid.rows(channels, programs, start, end)
+        assertEquals(listOf("News", "Sports Net"), grid.map { it.channel.name })
+        for (row in grid) {
+            assertEquals(start, row.cells.first().start)
+            assertEquals(end, row.cells.last().end)
+            assertTrue(GuideGrid.cell(row, Instant.now())!!.isAiring(Instant.now()))
+        }
+
+        // Preview News, then Sports Net: one lease throughout. Full screen adopts it without a second tune.
+        val playback = Playback(a, DeviceProfile.build())
+        val preview = GuidePreview(playback, CoroutineScope(Dispatchers.IO))
+        preview.tune(channels[0].id)
+        assertEquals(1, used())
+        preview.tune(channels[1].id)
+        assertEquals(1, used())
+        assertEquals(channels[1].id, liveStatus()["Viewers"]!!.jsonArray.single().jsonObject["ChannelId"]!!.jsonPrimitive.content)
+        val handed = preview.handOff()!!
+        preview.stop()
+        assertEquals("the hand-off keeps the lease open", 1, used())
+        Dispatchers.setMain(Dispatchers.Unconfined)
+        try {
+            val store = ViewModelStore()
+            val vm = ViewModelProvider.create(store, viewModelFactory {
+                initializer {
+                    LivePlayerViewModel(playback, { a.channels() }, { loadGuide(a) }, channels[1].id, CoroutineScope(Dispatchers.IO), handed = handed)
+                }
+            })[LivePlayerViewModel::class]
+            assertEquals(handed.url, vm.ui.value.url)
+            assertEquals(1, used())
+            store.clear()
+            eventually(what = "handed lease closed") { used() == 0 }
+        } finally {
+            Dispatchers.resetMain()
+        }
+        // A preview the guide leaves closes its lease.
+        preview.tune(channels[0].id)
+        assertEquals(1, used())
+        preview.stop()
+        assertEquals(0, used())
     }
 
     @Test fun t09_kidIsolation() = runBlocking {

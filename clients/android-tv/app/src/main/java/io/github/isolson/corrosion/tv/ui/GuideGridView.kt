@@ -1,0 +1,375 @@
+package io.github.isolson.corrosion.tv.ui
+
+import android.view.KeyEvent as AKeyEvent
+import androidx.annotation.OptIn
+import androidx.compose.foundation.background
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.aspectRatio
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.offset
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.Dp
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.LifecycleEventObserver
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.PlayerView
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import io.github.isolson.corrosion.tv.data.Item
+import io.github.isolson.corrosion.tv.domain.GridCell
+import io.github.isolson.corrosion.tv.domain.GridRow
+import io.github.isolson.corrosion.tv.domain.GuideComposer
+import io.github.isolson.corrosion.tv.domain.GuideGrid
+import io.github.isolson.corrosion.tv.domain.LIVE_MAX_OFFSET_MS
+import io.github.isolson.corrosion.tv.domain.LIVE_TARGET_OFFSET_MS
+import kotlinx.coroutines.launch
+import java.time.Instant
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+
+private const val VISIBLE_SLOTS = 4
+private val ChannelColumn = 190.dp
+private val RowHeight = 52.dp
+private val Gap = 4.dp
+private val dayFormat = DateTimeFormatter.ofPattern("EEE MMM d")
+private val slotFormat = DateTimeFormatter.ofPattern("h:mm a")
+
+private fun Instant.local(f: DateTimeFormatter) = atZone(ZoneId.systemDefault()).format(f)
+
+/**
+ * The TV guide: a muted live preview and the focused programme on top, channels down and half-hour
+ * slots across below. Moving past the right edge pages the window forward 30 minutes; moving past
+ * the left edge pages back, never before now. Same rules as the Apple TV `GuideGridView`.
+ */
+@Composable
+fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi) {
+    val graph = nav.graph
+    val grid by vm.grid.collectAsState()
+    val now by tickingNow(30_000)
+    var savedStart by rememberSaveable { mutableStateOf(GuideGrid.slotStart(Instant.now()).epochSecond) }
+    val windowStart = maxOf(Instant.ofEpochSecond(savedStart), GuideGrid.slotStart(now))
+    val windowEnd = windowStart.plusSeconds(VISIBLE_SLOTS * GuideGrid.SLOT_SECONDS)
+    val channels = remember(ui.rows) { ui.rows.map { it.channel } }
+    val rows = remember(channels, grid.programs, windowStart) { GuideGrid.rows(channels, grid.programs, windowStart, windowEnd) }
+    var selectedChannel by remember { mutableStateOf<String?>(null) }
+    var selectedCell by remember { mutableStateOf<String?>(null) }
+    // After paging: the row and time whose cell takes focus once the new window is drawn.
+    var refocus by remember { mutableStateOf<Pair<String, Instant>?>(null) }
+
+    // Every guide refresh (60 s) and every page re-checks coverage; programmes refetch after 5 min.
+    LaunchedEffect(windowStart, ui.now) { vm.ensureGrid(windowStart, windowEnd) }
+    PreviewLifecycle(nav, vm) { selectedChannel }
+
+    fun page(row: GridRow, forward: Boolean) {
+        val edge = if (forward) windowEnd else windowStart.minusSeconds(1)
+        val next = if (forward) windowStart.plusSeconds(GuideGrid.SLOT_SECONDS)
+        else maxOf(GuideGrid.slotStart(Instant.now()), windowStart.minusSeconds(GuideGrid.SLOT_SECONDS))
+        savedStart = next.epochSecond
+        refocus = row.channel.id to edge
+    }
+
+    fun play(channel: Item) {
+        graph.appScope.launch {
+            val p = vm.preview
+            // Full screen takes over the preview's open stream when it already shows this channel.
+            val handed = if (p.ui.value.tune?.channelId == channel.id) p.handOff() else null
+            if (handed == null) p.stop()
+            nav.push(Route.LivePlayer(channel.id, handed))
+        }
+    }
+
+    fun choose(cell: GridCell, row: GridRow) {
+        val program = cell.program
+        val start = GuideComposer.instant(program?.startDate)
+        if (program != null && start != null && start > Instant.now()) {
+            nav.toast("${program.name} starts at ${timeOf(program.startDate)}.")
+        } else {
+            play(row.channel)
+        }
+    }
+
+    val selectionRow = rows.firstOrNull { it.channel.id == selectedChannel }
+    val selection = selectionRow?.let { r -> r to (r.cells.firstOrNull { it.id == selectedCell } ?: GuideGrid.cell(r, now)) }
+
+    Column(Modifier.fillMaxSize().padding(horizontal = Tokens.SafeX), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+        Row(Modifier.fillMaxWidth().height(150.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+            PreviewPane(nav, vm, selectionRow?.channel)
+            SelectionInfo(selection, now, Modifier.weight(1f))
+        }
+        BoxWithConstraints(Modifier.fillMaxSize()) {
+            val perMinute: Dp = ((maxWidth - ChannelColumn - Gap) / (VISIBLE_SLOTS * 30f)).coerceAtLeast(1.dp)
+            Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                TimeHeader(windowStart, perMinute)
+                LazyColumn(
+                    contentPadding = PaddingValues(vertical = 4.dp, horizontal = 0.dp),
+                    verticalArrangement = Arrangement.spacedBy(Gap),
+                ) {
+                    items(rows, key = { it.channel.id }, contentType = { "grid-row" }) { row ->
+                        GridRowView(
+                            nav = nav,
+                            row = row,
+                            perMinute = perMinute,
+                            now = now,
+                            windowStart = windowStart,
+                            windowEnd = windowEnd,
+                            canPageBack = windowStart > GuideGrid.slotStart(Instant.now()),
+                            refocus = refocus,
+                            onRefocused = { refocus = null },
+                            onFocusCell = { cell ->
+                                selectedChannel = row.channel.id
+                                selectedCell = cell?.id
+                                vm.preview.focus(row.channel.id)
+                            },
+                            onPage = { forward -> page(row, forward) },
+                            onChannel = { play(row.channel) },
+                            onCell = { choose(it, row) },
+                        )
+                    }
+                }
+            }
+            val minutes = (now.epochSecond - windowStart.epochSecond) / 60f
+            if (minutes >= 0 && minutes < VISIBLE_SLOTS * 30) {
+                Box(
+                    Modifier.offset(x = ChannelColumn + Gap + perMinute * minutes)
+                        .width(2.dp).fillMaxHeight().background(Tokens.Accent),
+                )
+            }
+        }
+    }
+}
+
+/** Stops the preview (closing its lease) when the guide leaves or the app goes to the background. */
+@Composable
+private fun PreviewLifecycle(nav: Nav, vm: LiveGuideViewModel, focused: () -> String?) {
+    val owner = LocalLifecycleOwner.current
+    val stop = { nav.graph.appScope.launch { vm.preview.stop() }; Unit }
+    DisposableEffect(owner) {
+        val obs = LifecycleEventObserver { _, e ->
+            when (e) {
+                Lifecycle.Event.ON_STOP -> stop()
+                Lifecycle.Event.ON_START -> focused()?.let(vm.preview::focus)
+                else -> Unit
+            }
+        }
+        owner.lifecycle.addObserver(obs)
+        onDispose {
+            owner.lifecycle.removeObserver(obs)
+            stop()
+        }
+    }
+}
+
+@OptIn(UnstableApi::class)
+@Composable
+private fun PreviewPane(nav: Nav, vm: LiveGuideViewModel, channel: Item?) {
+    val context = LocalContext.current
+    val headers = nav.graph.client.anonymousHeaders()
+    val state by vm.preview.ui.collectAsState()
+    val player = remember { buildLivePlayer(context, headers).apply { volume = 0f; playWhenReady = true } }
+    DisposableEffect(player) { onDispose { player.release() } }
+    LaunchedEffect(state.tune?.url) {
+        val url = state.tune?.url
+        if (url == null) {
+            player.stop()
+            player.clearMediaItems()
+        } else {
+            player.setMediaItem(
+                MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8)
+                    .setLiveConfiguration(
+                        MediaItem.LiveConfiguration.Builder()
+                            .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
+                            .setMaxOffsetMs(LIVE_MAX_OFFSET_MS)
+                            .build(),
+                    )
+                    .build(),
+            )
+            player.prepare()
+        }
+    }
+    val shape = RoundedCornerShape(12.dp)
+    Box(Modifier.fillMaxHeight().aspectRatio(16f / 9f).clip(shape).background(Color.Black, shape), contentAlignment = Alignment.Center) {
+        AndroidView(
+            factory = { PlayerView(it).apply { useController = false; this.player = player } },
+            modifier = Modifier.fillMaxSize(),
+        )
+        if (state.tune == null) {
+            when {
+                state.failed -> Text("Channel unavailable", style = Tokens.Caption, color = Tokens.Text2)
+                state.tuning -> Text("Tuning…", style = Tokens.Caption, color = Tokens.Text2)
+                channel != null -> ChannelLogo(channel, nav.graph.api, 64)
+            }
+        }
+    }
+}
+
+@Composable
+private fun SelectionInfo(selection: Pair<GridRow, GridCell?>?, now: Instant, modifier: Modifier) {
+    Column(modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
+        if (selection == null) {
+            Text("Live TV", style = Tokens.DetailTitle, color = Tokens.Text)
+            return@Column
+        }
+        val (row, cell) = selection
+        val program = cell?.program
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            row.channel.number?.let { Text(it, style = Tokens.MonoCaption, color = Tokens.Text3) }
+            Text(GuideGrid.displayName(row.channel.name), style = Tokens.Label, color = Tokens.Text2, maxLines = 1)
+            if (cell?.isAiring(now) == true) LiveBadge()
+        }
+        Text(
+            program?.name ?: "No guide information",
+            style = Tokens.DetailTitle.copy(fontSize = Tokens.DetailTitle.fontSize * 0.7f),
+            color = Tokens.Text, maxLines = 2, overflow = TextOverflow.Ellipsis,
+        )
+        if (program?.startDate != null && program.endDate != null) {
+            Text("${timeOf(program.startDate)} – ${timeOf(program.endDate)}", style = Tokens.Body, color = Tokens.Text2)
+        }
+        program?.overview?.takeIf { it.isNotBlank() }?.let {
+            Text(it, style = Tokens.Body, color = Tokens.Text2, maxLines = 3, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+@Composable
+private fun TimeHeader(windowStart: Instant, perMinute: Dp) {
+    Row {
+        Text(windowStart.local(dayFormat), style = Tokens.Caption, color = Tokens.Text2, modifier = Modifier.width(ChannelColumn + Gap))
+        GuideGrid.slots(windowStart, VISIBLE_SLOTS).forEach { slot ->
+            Text(slot.local(slotFormat), style = Tokens.Caption, color = Tokens.Text2, modifier = Modifier.width(perMinute * 30f))
+        }
+    }
+}
+
+@Composable
+private fun GridRowView(
+    nav: Nav,
+    row: GridRow,
+    perMinute: Dp,
+    now: Instant,
+    windowStart: Instant,
+    windowEnd: Instant,
+    canPageBack: Boolean,
+    refocus: Pair<String, Instant>?,
+    onRefocused: () -> Unit,
+    onFocusCell: (GridCell?) -> Unit,
+    onPage: (forward: Boolean) -> Unit,
+    onChannel: () -> Unit,
+    onCell: (GridCell) -> Unit,
+) {
+    val target = refocus?.takeIf { it.first == row.channel.id }?.let { GuideGrid.cell(row, it.second)?.id }
+    Row(Modifier.height(RowHeight), horizontalArrangement = Arrangement.spacedBy(Gap)) {
+        GridBlock(
+            onClick = onChannel,
+            live = false,
+            modifier = Modifier.width(ChannelColumn).fillMaxHeight()
+                .rememberFocus("grid-ch-${row.channel.id}")
+                .onFocusChanged { if (it.isFocused) onFocusCell(null) },
+        ) {
+            Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ChannelLogo(row.channel, nav.graph.api, 32)
+                Column {
+                    row.channel.number?.let { Text(it, style = Tokens.MonoCaption) }
+                    Text(GuideGrid.displayName(row.channel.name), style = Tokens.Label, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
+            }
+        }
+        row.cells.forEach { cell ->
+            key(cell.id) {
+                val fr = remember { FocusRequester() }
+                val isTarget = cell.id == target
+                LaunchedEffect(isTarget, refocus) {
+                    if (!isTarget) return@LaunchedEffect
+                    withFrameNanos { }
+                    runCatching { fr.requestFocus() }
+                    onRefocused()
+                }
+                val first = cell.start == windowStart
+                val last = cell.end == windowEnd
+                GridBlock(
+                    onClick = { onCell(cell) },
+                    live = cell.isAiring(now),
+                    modifier = Modifier.width((perMinute * cell.minutes.toFloat() - Gap).coerceAtLeast(8.dp)).fillMaxHeight()
+                        .focusRequester(fr)
+                        .rememberFocus("grid-${cell.id}")
+                        .onFocusChanged { if (it.isFocused) onFocusCell(cell) }
+                        .onPreviewKeyEvent { e ->
+                            if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                            when (e.nativeKeyEvent.keyCode) {
+                                AKeyEvent.KEYCODE_DPAD_RIGHT -> if (last) { onPage(true); true } else false
+                                AKeyEvent.KEYCODE_DPAD_LEFT -> if (first && canPageBack) { onPage(false); true } else false
+                                else -> false
+                            }
+                        },
+                ) {
+                    Column(Modifier.padding(horizontal = 10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+                        Text(
+                            (if (cell.continued) "‹ " else "") + (cell.program?.name ?: "No information"),
+                            style = Tokens.Label, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                        )
+                        cell.program?.startDate?.let { Text(timeOf(it), style = Tokens.Caption, maxLines = 1) }
+                    }
+                }
+            }
+        }
+    }
+}
+
+/** Flat guide block: brighter when airing, white when focused. */
+@Composable
+private fun GridBlock(onClick: () -> Unit, live: Boolean, modifier: Modifier, content: @Composable () -> Unit) {
+    Surface(
+        onClick = onClick,
+        modifier = modifier,
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(8.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (live) Tokens.GlassStrong else Tokens.Glass,
+            contentColor = Tokens.Text,
+            focusedContainerColor = Color.White,
+            focusedContentColor = Tokens.Ink,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1f),
+    ) {
+        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.CenterStart) { content() }
+    }
+}

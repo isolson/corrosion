@@ -228,6 +228,19 @@ class CorrosionApi(
     suspend fun programsUpcoming(minStart: String, limit: Int): List<Item> =
         get<ItemsPage>("/LiveTv/Programs", "MinStartDate" to minStart, "Limit" to "$limit").items
 
+    /** Every programme on any channel that overlaps [[start], [end]], fetched in pages. */
+    suspend fun programs(start: String, end: String, pageSize: Int = 1000): List<Item> {
+        val out = ArrayList<Item>()
+        while (true) {
+            val page = get<ItemsPage>(
+                "/LiveTv/Programs",
+                "MinEndDate" to start, "MaxStartDate" to end, "StartIndex" to "${out.size}", "Limit" to "$pageSize",
+            )
+            out += page.items
+            if (page.items.isEmpty() || out.size >= page.total) return out
+        }
+    }
+
     suspend fun closeLiveStream(liveStreamId: String) {
         send("POST", "/LiveStreams/Close", listOf("LiveStreamId" to liveStreamId))
     }

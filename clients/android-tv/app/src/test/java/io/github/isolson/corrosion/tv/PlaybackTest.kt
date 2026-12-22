@@ -4,6 +4,7 @@ import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.domain.DeviceProfile
 import io.github.isolson.corrosion.tv.domain.Playback
 import io.github.isolson.corrosion.tv.domain.PlaybackPlan
+import io.github.isolson.corrosion.tv.domain.PlayerInfo
 import io.github.isolson.corrosion.tv.domain.nextEpisode
 import io.github.isolson.corrosion.tv.domain.nextToPlay
 import io.github.isolson.corrosion.tv.domain.LiveErrorAction
@@ -64,6 +65,34 @@ class PlaybackTest {
         assertEquals("src1", plan.mediaSourceId)
         assertEquals("ps1", plan.playSessionId)
         assertEquals(50L, plan.startTicks)
+    }
+
+    @Test fun everyDeliveredSubtitleIsListedEmbeddedToo() = runBlocking {
+        server.enqueue(
+            json(
+                """{"PlaySessionId":"ps1","MediaSources":[{"Id":"src1","DirectStreamUrl":"/Videos/m1/stream?Static=true","MediaStreams":[
+                {"Type":"Subtitle","Index":2,"IsExternal":false,"Language":"spa","DisplayTitle":"Spanish",
+                 "DeliveryUrl":"/Videos/m1/m1/Subtitles/2/Stream.vtt"},
+                {"Type":"Subtitle","Index":3,"IsExternal":true,"Language":"eng","DisplayTitle":"English",
+                 "DeliveryUrl":"/Videos/m1/m1/Subtitles/3/Stream.vtt"},
+                {"Type":"Subtitle","Index":4,"IsExternal":false,"Codec":"PGSSUB","Language":"fre"}]}]}""",
+            ),
+        )
+        val plan = playback().vod(Item(id = "m1")) as PlaybackPlan.Vod
+        // Embedded text tracks the server extracts to WebVTT are listed; image tracks without a URL are not.
+        assertEquals(listOf("Spanish", "English"), plan.subtitles.map { it.label })
+        assertEquals(server.base() + "/Videos/m1/m1/Subtitles/2/Stream.vtt?api_key=tok", plan.subtitles[0].url)
+        assertFalse("toString hides api_key", plan.subtitles[0].toString().contains("api_key"))
+    }
+
+    @Test fun playerInfoFillsTheTitleLine() {
+        val movie = Item(
+            id = "m", name = "Harbor Lights", type = "Movie", productionYear = 2023, officialRating = "PG-13",
+            overview = "A keeper's last summer.", genres = listOf("Drama", "Romance", "Noir", "Extra"),
+        )
+        assertEquals(PlayerInfo("Harbor Lights", "2023 · PG-13", "A keeper's last summer.", "PG-13", "Drama, Romance, Noir"), PlayerInfo.of(movie))
+        val episode = Item(id = "e", name = "Undertow", type = "Episode", seriesName = "Tides", parentIndexNumber = 2, indexNumber = 3, overview = "")
+        assertEquals(PlayerInfo("Tides", "S2 E3 · Undertow", null, null, null), PlayerInfo.of(episode))
     }
 
     @Test fun profileNarrowsWithRuntimeSupport() {

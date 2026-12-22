@@ -51,6 +51,7 @@ import io.github.isolson.corrosion.tv.AppGraph
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.data.Session
+import io.github.isolson.corrosion.tv.domain.GenrePool
 import io.github.isolson.corrosion.tv.domain.Home
 import io.github.isolson.corrosion.tv.domain.HomeComposer
 import io.github.isolson.corrosion.tv.domain.HomeTab
@@ -87,6 +88,7 @@ const val LIBRARY_ERROR = "Couldn't load your library."
 
 class HomeViewModel(private val graph: AppGraph, private val tab: HomeTab) : ViewModel() {
     val state = MutableStateFlow<Load<Home>>(Load.Loading)
+    private val genrePool = GenrePool()
 
     init { load() }
 
@@ -94,7 +96,7 @@ class HomeViewModel(private val graph: AppGraph, private val tab: HomeTab) : Vie
         viewModelScope.launch {
             state.value = Load.Loading
             state.value = try {
-                Load.Ready(loadHome(graph.api, tab, LocalDate.now()))
+                Load.Ready(loadHome(graph.api, tab, LocalDate.now(), genrePool))
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {

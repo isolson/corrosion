@@ -40,15 +40,19 @@ import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.data.Session
 import io.github.isolson.corrosion.tv.domain.GuideComposer
+import io.github.isolson.corrosion.tv.domain.GuideGrid
+import io.github.isolson.corrosion.tv.domain.GuidePreview
 import io.github.isolson.corrosion.tv.domain.GuideRow
 import io.github.isolson.corrosion.tv.domain.loadGuide
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
+import java.time.Duration
 import java.time.Instant
 import java.time.ZoneId
 import java.time.format.DateTimeFormatter
+import java.time.temporal.ChronoUnit
 
 const val GUIDE_ERROR = "Couldn't refresh the guide."
 
@@ -60,8 +64,51 @@ data class GuideUi(
     val failed: Boolean = false,
 )
 
+/** Programmes for the time grid, any channel, covering [[start], [end]]. */
+@Immutable
+data class GridData(
+    val programs: List<Item> = emptyList(),
+    val start: Instant? = null,
+    val end: Instant? = null,
+    val fetchedAt: Instant? = null,
+)
+
 class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
     val ui = MutableStateFlow(GuideUi())
+    val grid = MutableStateFlow(GridData())
+    val preview = GuidePreview(graph.playback, graph.appScope)
+    private var gridLoading = false
+
+    /**
+     * Fetches programmes so [[start], [end]] is covered, at least six hours ahead. Refetches after
+     * five minutes so late guide edits appear. Keeps the last programmes on failure.
+     */
+    fun ensureGrid(start: Instant, end: Instant) {
+        val g = grid.value
+        val now = Instant.now()
+        val fresh = g.fetchedAt?.let { Duration.between(it, now) < GRID_REFETCH } ?: false
+        if (fresh && g.start != null && g.end != null && g.start <= start && g.end >= end) return
+        if (gridLoading) return
+        gridLoading = true
+        viewModelScope.launch {
+            try {
+                val from = minOf(start, GuideGrid.slotStart(now))
+                val until = maxOf(end, start.plus(GRID_AHEAD))
+                val list = graph.api.programs(rfc3339(from), rfc3339(until))
+                grid.value = GridData(list, from, until, now)
+            } catch (e: CancellationException) {
+                throw e
+            } catch (e: Exception) {
+                // Stale programmes stay; the next tick retries.
+            } finally {
+                gridLoading = false
+            }
+        }
+    }
+
+    override fun onCleared() {
+        graph.appScope.launch { preview.stop() }
+    }
 
     /** Keeps stale rows on failure. */
     fun refresh() {
@@ -77,6 +124,11 @@ class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
         }
     }
 }
+
+private val GRID_REFETCH: Duration = Duration.ofMinutes(5)
+private val GRID_AHEAD: Duration = Duration.ofHours(6)
+
+private fun rfc3339(t: Instant) = t.truncatedTo(ChronoUnit.SECONDS).toString()
 
 private val clock = DateTimeFormatter.ofPattern("h:mm a")
 fun timeOf(s: String?): String = GuideComposer.instant(s)?.atZone(ZoneId.systemDefault())?.format(clock).orEmpty()
@@ -103,6 +155,7 @@ fun LiveGuideScreen(nav: Nav, session: Session) {
             }
             !ui.loading && !ui.failed && ui.rows.isEmpty() ->
                 EmptyLine(if (session.isAdmin) "No channels. Check the tuner on the server." else "No channels available.")
+            !compact -> GuideGridView(nav, vm, ui)
             else -> LazyColumn(contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ui.rows, key = { it.channel.id }, contentType = { "channel" }) { row ->
                     ChannelRow(row, api, ui.now) { nav.push(Route.LivePlayer(row.channel.id)) }
@@ -155,7 +208,7 @@ fun ChannelRow(row: GuideRow, api: CorrosionApi, now: Instant, onClick: () -> Un
                     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                         val number = row.channel.number.orEmpty()
                         if (number.isNotEmpty()) Text(number, style = Tokens.MonoCaption, color = Tokens.Text3)
-                        Text(row.channel.name, style = Tokens.Label, color = Tokens.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Text(GuideGrid.displayName(row.channel.name), style = Tokens.Label, color = Tokens.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     }
                     Text(row.now?.name ?: "No guide data", style = Tokens.Caption, color = Tokens.Text2, maxLines = 1, overflow = TextOverflow.Ellipsis)
                     if (row.now != null) ProgressBar(GuideComposer.progress(row.now, now), Modifier.fillMaxWidth(), fill = Tokens.Accent)
@@ -169,7 +222,7 @@ fun ChannelRow(row: GuideRow, api: CorrosionApi, now: Instant, onClick: () -> Un
                 ChannelLogo(row.channel, api)
                 Column(Modifier.width(150.dp)) {
                     Text(row.channel.number.orEmpty(), style = Tokens.MonoCaption, color = Tokens.Text3)
-                    Text(row.channel.name, style = Tokens.Label, color = Tokens.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    Text(GuideGrid.displayName(row.channel.name), style = Tokens.Label, color = Tokens.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
                 Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                     Text(row.now?.name ?: "No guide data", style = Tokens.Label, color = Tokens.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)

@@ -72,12 +72,49 @@ object HomeComposer {
             .filter { it.type == wanted && seen.add(it.id) }
     }
 
-    /** One shelf per genre with 3 or more titles, sorted by name. */
-    fun genreShelves(items: List<Item>): List<Shelf> {
-        val by = sortedMapOf<String, MutableList<Item>>()
-        for (i in items) for (g in i.genres) by.getOrPut(g) { mutableListOf() }.add(i)
-        return by.filter { it.value.size >= 3 }.map { Shelf(it.key, it.value) }
+    /**
+     * Fisher-Yates driven by SplitMix64 seeded with the FNV-1a hash of [seed]'s UTF-8 bytes.
+     * Bit-identical to the Apple `HomeComposer.seededShuffle`, so genre shelves match across clients.
+     */
+    fun <T> seededShuffle(list: List<T>, seed: String): List<T> {
+        var state = 0xcbf29ce484222325UL
+        for (b in seed.toByteArray(Charsets.UTF_8)) state = (state xor b.toUByte().toULong()) * 0x100000001b3UL
+        val out = list.toMutableList()
+        for (i in out.size - 1 downTo 1) {
+            state += 0x9e3779b97f4a7c15UL
+            var z = state
+            z = (z xor (z shr 30)) * 0xbf58476d1ce4e5b9UL
+            z = (z xor (z shr 27)) * 0x94d049bb133111ebUL
+            z = z xor (z shr 31)
+            val j = (z % (i + 1).toULong()).toInt()
+            val tmp = out[i]; out[i] = out[j]; out[j] = tmp
+        }
+        return out
     }
+
+    /**
+     * One shelf per genre with at least [minimum] titles, sorted by name. Each shelf has its own
+     * order for the [day]. A title already in the first [lead] places of [featured] or of an earlier
+     * shelf moves behind the titles not yet shown, so the first cards of stacked shelves do not repeat.
+     * Titles are ordered by Id before the shuffle: the random sample arrives in a new order on every
+     * fetch, and the day's order must not depend on it.
+     */
+    fun genreShelves(items: List<Item>, day: String, featured: List<Item> = emptyList(), lead: Int = 6, minimum: Int = 3): List<Shelf> {
+        val buckets = LinkedHashMap<String, MutableList<Item>>()
+        for (i in items.sortedBy { it.id }) for (g in i.genres) if (g.isNotEmpty()) buckets.getOrPut(g) { mutableListOf() }.add(i)
+        val shown = featured.mapTo(HashSet()) { it.id }
+        return buckets.filter { it.value.size >= minimum }.entries
+            .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.key })
+            .map { (genre, titles) ->
+                val (fresh, seen) = seededShuffle(titles, "$day|$genre").partition { it.id !in shown }
+                val ordered = fresh + seen
+                ordered.take(lead).forEach { shown += it.id }
+                Shelf(genre, ordered)
+            }
+    }
+
+    /** Folders are never titles, except a series. */
+    fun titles(items: List<Item>): List<Item> = items.filter { !it.isFolder || it.type == "Series" }
 
     fun compose(
         tab: HomeTab,
@@ -88,13 +125,20 @@ object HomeComposer {
         resume: List<Item>,
         nextUp: List<Item>,
         date: LocalDate,
+        sample: List<Item> = emptyList(),
     ): Home {
+        val hero = hero(pool, latest, date)
+        val upNext = upNext(tab, resume, nextUp)
+        // The shelves above the genres show their first six cards on screen.
+        val featured = hero + upNext + alphabetical.take(6) + recentlyAdded.take(6)
+        val seen = HashSet<String>()
+        val source = (titles(sample) + recentlyAdded).filter { seen.add(it.id) }
         val shelves = buildList {
             if (alphabetical.isNotEmpty()) add(Shelf(tab.title, alphabetical))
             if (recentlyAdded.isNotEmpty()) add(Shelf("Recently Added", recentlyAdded))
-            addAll(genreShelves(alphabetical))
+            addAll(genreShelves(source, dayKey(date), featured))
         }
-        return Home(hero(pool, latest, date), upNext(tab, resume, nextUp), shelves)
+        return Home(hero, upNext, shelves)
     }
 
     /** "2023 · PG-13 · 1 h 58 min · Drama, Romance" */
@@ -113,9 +157,24 @@ object HomeComposer {
     }
 }
 
+/** A random library sample for the genre shelves, fetched once a day so shelves stay put between loads. */
+class GenrePool {
+    @Volatile var day: String? = null
+    @Volatile var items: List<Item> = emptyList()
+}
+
 /** The Home requests of docs/native-clients.md § 4, composed off-main for [tab]. */
-suspend fun loadHome(api: CorrosionApi, tab: HomeTab, date: LocalDate): Home = coroutineScope {
+suspend fun loadHome(api: CorrosionApi, tab: HomeTab, date: LocalDate, genrePool: GenrePool = GenrePool()): Home = coroutineScope {
     val type = tab.itemType
+    val day = HomeComposer.dayKey(date)
+    val sample = async {
+        if (genrePool.day != day) {
+            runCatching {
+                api.items("Recursive" to "true", "IncludeItemTypes" to type, "SortBy" to "Random", "Limit" to "300").items
+            }.onSuccess { genrePool.items = it; genrePool.day = day }
+        }
+        genrePool.items
+    }
     val az = async { api.items("Recursive" to "true", "IncludeItemTypes" to type, "SortBy" to "SortName", "SortOrder" to "Ascending", "Limit" to "60").items }
     val recent = async { api.items("Recursive" to "true", "IncludeItemTypes" to type, "SortBy" to "DateCreated", "SortOrder" to "Descending", "Limit" to "60").items }
     val pool = async { api.items("Recursive" to "true", "IncludeItemTypes" to "Movie,Series", "SortBy" to "SortName", "Limit" to "100").items }
@@ -128,7 +187,8 @@ suspend fun loadHome(api: CorrosionApi, tab: HomeTab, date: LocalDate): Home = c
     val latestItems = latest.await()
     val resumeItems = resume.await()
     val nextItems = next.await()
+    val sampleItems = sample.await()
     withContext(Dispatchers.Default) {
-        HomeComposer.compose(tab, azItems, recentItems, poolItems, latestItems, resumeItems, nextItems, date)
+        HomeComposer.compose(tab, azItems, recentItems, poolItems, latestItems, resumeItems, nextItems, date, sampleItems)
     }
 }

@@ -7,6 +7,7 @@ import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.domain.CHANNEL_UNAVAILABLE
 import io.github.isolson.corrosion.tv.domain.GuideComposer
 import io.github.isolson.corrosion.tv.domain.GuideRow
+import io.github.isolson.corrosion.tv.domain.LiveTune
 import io.github.isolson.corrosion.tv.domain.LiveTuner
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.CoroutineScope
@@ -53,6 +54,8 @@ class LivePlayerViewModel(
     /** Outlives this ViewModel so the last lease still closes after the screen is gone. */
     private val releaseScope: CoroutineScope,
     private val guideRefreshMs: Long = 60_000,
+    /** An open stream handed over by the guide preview; adopted instead of a second tune. */
+    handed: LiveTune? = null,
 ) : ViewModel() {
     val ui = MutableStateFlow(LiveUi(channelId = start))
     private val lock = Mutex()
@@ -62,9 +65,15 @@ class LivePlayerViewModel(
     @Volatile private var cleared = false
 
     init {
-        // Tune on releaseScope so onCleared() cancelling viewModelScope never aborts an in-flight
-        // PlaybackInfo before its issued LiveStreamId can be received and closed.
-        releaseScope.launch { tune(start) }
+        // A handed lease for another channel is closed by the first tune, like any old lease.
+        lease = handed?.liveStreamId
+        if (handed != null && handed.channelId == start) {
+            ui.update { it.copy(url = handed.url, tuning = false) }
+        } else {
+            // Tune on releaseScope so onCleared() cancelling viewModelScope never aborts an in-flight
+            // PlaybackInfo before its issued LiveStreamId can be received and closed.
+            releaseScope.launch { tune(start) }
+        }
         viewModelScope.launch {
             runCatching { GuideComposer.sortChannels(channels()) }
                 .onSuccess { list -> ui.update { it.copy(channels = list, order = list.map(Item::id)) } }

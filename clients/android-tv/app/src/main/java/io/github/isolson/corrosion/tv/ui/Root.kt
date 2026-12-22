@@ -37,6 +37,7 @@ import io.github.isolson.corrosion.tv.R
 import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.data.Session
 import io.github.isolson.corrosion.tv.domain.DevicePosture
+import io.github.isolson.corrosion.tv.domain.LiveTune
 import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
 import io.github.isolson.corrosion.tv.domain.playableFor
 import kotlinx.coroutines.launch
@@ -46,7 +47,8 @@ sealed interface Route {
     data object Main : Route
     data class Detail(val id: String) : Route
     data class Player(val item: Item) : Route
-    data class LivePlayer(val channelId: String) : Route
+    /** [handed] is the guide preview's open stream for this channel, adopted without a second tune. */
+    data class LivePlayer(val channelId: String, val handed: LiveTune? = null) : Route
     data class Library(val tab: HomeTab) : Route
 }
 
@@ -169,7 +171,7 @@ fun CorrosionRoot(graph: AppGraph) {
                                     Route.Main -> Box(insets) { MainScreen(nav, s) }
                                     is Route.Detail -> Box(insets) { DetailScreen(nav, r.id) }
                                     is Route.Player -> PlayerScreen(nav, r.item)
-                                    is Route.LivePlayer -> LivePlayerScreen(nav, r.channelId)
+                                    is Route.LivePlayer -> LivePlayerScreen(nav, r.channelId, r.handed)
                                     is Route.Library -> Box(insets) { LibraryScreen(nav, r.tab) }
                                 }
                             }

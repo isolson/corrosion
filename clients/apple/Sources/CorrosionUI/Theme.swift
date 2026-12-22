@@ -59,6 +59,8 @@ public enum Theme {
     public static let codeSize: CGFloat = 40
     public static let pillHeight: CGFloat = 48
     public static let heroAspect: CGFloat = 4 / 3
+    /// A wide window (iPad, an unfolded iPhone Duo, a phone in landscape) takes the Mac and Apple TV band.
+    public static let heroAspectWide: CGFloat = 16 / 7
     public static let channelTile: CGFloat = 48
     public static let guideCardMin: CGFloat = 340
     #endif

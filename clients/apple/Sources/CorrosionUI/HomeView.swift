@@ -104,7 +104,7 @@ struct HomeView: View {
         switch model.phase {
         case .loading:
             VStack(alignment: .leading, spacing: Theme.sectionGap) {
-                RoundedRectangle(cornerRadius: 0).fill(Theme.surface).aspectRatio(Theme.heroAspect, contentMode: .fit)
+                RoundedRectangle(cornerRadius: 0).fill(Theme.surface).heroAspect()
                 SkeletonShelf(wide: true, count: 3)
                 SkeletonShelf()
             }

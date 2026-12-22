@@ -113,6 +113,10 @@ struct HeroView: View {
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(PlaybackCoordinator.self) private var playback
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
 
     private var paused: Bool { hovered || focused || playback.screen != nil }
 
@@ -120,19 +124,8 @@ struct HeroView: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            ZStack {
-                ForEach(Array(slides.enumerated()), id: \.element.id) { i, item in
-                    if i == index {
-                        ArtworkImage(url: client.backdropURL(item), blurHash: item.blurHash(kind: .backdrop), fallbackTitle: item.name, aspect: 16 / 9)
-                            .transition(.opacity)
-                            .id(item.id)
-                    }
-                }
-            }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: index)
-            .frame(maxWidth: .infinity)
-            .clipped()
-            scrim
+            // Sizes the hero. A lockup taller than this box grows the hero instead of clipping the title.
+            Color.clear.heroAspect().frame(maxWidth: .infinity)
             if let current {
                 lockup(current)
                     .id(current.id)
@@ -152,8 +145,8 @@ struct HeroView: View {
                 .accessibilityHidden(true)
             }
         }
-        .aspectRatio(Theme.heroAspect, contentMode: .fit)
         .frame(maxWidth: .infinity)
+        .background { backdrop }
         .clipped()
         .focused($focused)
         .task(id: slides.map(\.id)) {
@@ -165,6 +158,26 @@ struct HeroView: View {
             }
         }
         .trackHover($hovered)
+    }
+
+    /// The backdrop fills the hero edge to edge at the hero's own shape, cropping the 16:9 art as needed.
+    private var backdrop: some View {
+        ZStack {
+            GeometryReader { geo in
+                let aspect = geo.size.width / max(geo.size.height, 1)
+                ZStack {
+                    ForEach(Array(slides.enumerated()), id: \.element.id) { i, item in
+                        if i == index {
+                            ArtworkImage(url: client.backdropURL(item), blurHash: item.blurHash(kind: .backdrop), fallbackTitle: item.name, aspect: aspect)
+                                .transition(.opacity)
+                                .id(item.id)
+                        }
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: index)
+            }
+            scrim
+        }
     }
 
     private var scrim: some View {
@@ -211,12 +224,14 @@ struct HeroView: View {
         }
         .frame(maxWidth: lockupWidth, alignment: .leading)
         .padding(.horizontal, Theme.safeInset)
+        .padding(.top, 24)
         .padding(.bottom, Theme.sectionGap)
     }
 
+    /// A narrow phone gives the lockup the full width. A wide window keeps the overview off the art.
     private var lockupWidth: CGFloat {
         #if os(iOS)
-        .infinity
+        HeroAspect.isWide(horizontal: horizontalSizeClass, vertical: verticalSizeClass) ? 640 : .infinity
         #else
         720
         #endif
@@ -422,4 +437,31 @@ struct GuideFilterBar: View {
         Button(action: action) { Text(title).padding(.horizontal, 6) }
             .buttonStyle(LetterStyle(selected: selected, monospaced: false))
     }
+}
+
+/// The hero's shape. A narrow phone gets 4:3. On iOS a wide window (iPad, an unfolded iPhone Duo,
+/// a phone in landscape) gets the 16:7 band of Mac and Apple TV, so the shelves stay in view below it.
+struct HeroAspect: ViewModifier {
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontal
+    @Environment(\.verticalSizeClass) private var vertical
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.aspectRatio(Self.isWide(horizontal: horizontal, vertical: vertical) ? Theme.heroAspectWide : Theme.heroAspect, contentMode: .fit)
+        #else
+        content.aspectRatio(Theme.heroAspect, contentMode: .fit)
+        #endif
+    }
+
+    #if os(iOS)
+    static func isWide(horizontal: UserInterfaceSizeClass?, vertical: UserInterfaceSizeClass?) -> Bool {
+        horizontal == .regular || vertical == .compact
+    }
+    #endif
+}
+
+extension View {
+    func heroAspect() -> some View { modifier(HeroAspect()) }
 }

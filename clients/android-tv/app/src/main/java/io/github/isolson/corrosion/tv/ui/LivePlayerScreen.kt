@@ -6,6 +6,8 @@ import androidx.annotation.OptIn
 import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
+import androidx.compose.animation.slideInVertically
+import androidx.compose.animation.slideOutVertically
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
@@ -35,6 +37,7 @@ import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.grid.GridCells
 import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
 import androidx.compose.foundation.lazy.grid.items
@@ -100,10 +103,12 @@ import androidx.tv.material3.Text
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.domain.DevicePosture
 import io.github.isolson.corrosion.tv.domain.GuideComposer
+import io.github.isolson.corrosion.tv.domain.GuideGrid
 import io.github.isolson.corrosion.tv.domain.GuideRow
 import io.github.isolson.corrosion.tv.domain.LIVE_MAX_OFFSET_MS
 import io.github.isolson.corrosion.tv.domain.LIVE_TARGET_OFFSET_MS
 import io.github.isolson.corrosion.tv.domain.LiveErrorAction
+import io.github.isolson.corrosion.tv.domain.LiveTune
 import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
 import io.github.isolson.corrosion.tv.domain.liveErrorAction
 import io.github.isolson.corrosion.tv.domain.loadGuide
@@ -116,10 +121,10 @@ private val LiveHudScrim = Brush.verticalGradient(0f to Color.Transparent, 1f to
 
 @OptIn(UnstableApi::class)
 @Composable
-fun LivePlayerScreen(nav: Nav, channelId: String) {
+fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
     val graph = nav.graph
     val vm: LivePlayerViewModel = viewModel(key = "live-$channelId") {
-        LivePlayerViewModel(graph.playback, { graph.api.channels() }, { loadGuide(graph.api) }, channelId, graph.appScope)
+        LivePlayerViewModel(graph.playback, { graph.api.channels() }, { loadGuide(graph.api) }, channelId, graph.appScope, handed = handed)
     }
     val ui by vm.ui.collectAsState()
     val posture = LocalDevicePosture.current
@@ -128,6 +133,8 @@ fun LivePlayerScreen(nav: Nav, channelId: String) {
     var isPlaying by remember { mutableStateOf(true) }
     var isMuted by remember { mutableStateOf(false) }
     var drawer by remember { mutableStateOf(false) }
+    var strip by remember { mutableStateOf(false) }
+    var selectDown by remember { mutableStateOf(false) }
     var activity by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var hud by remember { mutableStateOf(true) }
     var banner by remember { mutableStateOf(false) }
@@ -181,11 +188,11 @@ fun LivePlayerScreen(nav: Nav, channelId: String) {
         delay(2_400)
         banner = false
     }
-    // Chrome hides after 3 s unless the drawer is open (or paused in Tent mode).
-    LaunchedEffect(activity, drawer, posture, isPlaying) {
+    // Chrome hides after 3 s unless the drawer or strip is open (or paused in Tent mode).
+    LaunchedEffect(activity, drawer, strip, posture, isPlaying) {
         if (posture is DevicePosture.Normal) {
             hud = true
-            if (!drawer) {
+            if (!drawer && !strip) {
                 delay(3_000)
                 hud = false
             }
@@ -196,13 +203,14 @@ fun LivePlayerScreen(nav: Nav, channelId: String) {
             }
         }
     }
-    LaunchedEffect(drawer, posture) {
-        if (posture is DevicePosture.Normal && !drawer) {
+    LaunchedEffect(drawer, strip, posture) {
+        if (posture is DevicePosture.Normal && !drawer && !strip) {
             withFrameNanos { }
             runCatching { focus.requestFocus() }
         }
     }
     BackHandler(drawer && (posture is DevicePosture.Normal || posture is DevicePosture.Tent)) { drawer = false }
+    BackHandler(strip && posture is DevicePosture.Normal) { strip = false }
 
     // Keep the single PlayerView instance smoothly preserved across posture transitions
     // so folding/unfolding never drops the Live TV lease or restarts playback.
@@ -242,15 +250,23 @@ fun LivePlayerScreen(nav: Nav, channelId: String) {
                 Modifier.fillMaxSize().background(Color.Black)
                     .focusRequester(focus)
                     .onPreviewKeyEvent { e ->
+                        if (drawer || strip) return@onPreviewKeyEvent false
+                        val code = e.nativeKeyEvent.keyCode
+                        if (code == AKeyEvent.KEYCODE_DPAD_CENTER || code == AKeyEvent.KEYCODE_ENTER) {
+                            // Open on release, so the same press cannot also pick a row in the Guide drawer.
+                            if (e.type == KeyEventType.KeyDown) selectDown = true
+                            else if (e.type == KeyEventType.KeyUp && selectDown) { selectDown = false; drawer = true }
+                            activity = System.currentTimeMillis()
+                            return@onPreviewKeyEvent true
+                        }
                         if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         activity = System.currentTimeMillis()
-                        if (drawer) return@onPreviewKeyEvent false
-                        when (e.nativeKeyEvent.keyCode) {
+                        when (code) {
                             AKeyEvent.KEYCODE_DPAD_UP, AKeyEvent.KEYCODE_CHANNEL_UP -> { vm.zap(1); true }
                             AKeyEvent.KEYCODE_DPAD_DOWN, AKeyEvent.KEYCODE_CHANNEL_DOWN -> { vm.zap(-1); true }
-                            AKeyEvent.KEYCODE_LAST_CHANNEL -> { vm.lastChannel(); true }
-                            AKeyEvent.KEYCODE_DPAD_LEFT, AKeyEvent.KEYCODE_GUIDE, AKeyEvent.KEYCODE_MENU -> { drawer = true; true }
-                            AKeyEvent.KEYCODE_DPAD_CENTER, AKeyEvent.KEYCODE_ENTER -> true
+                            AKeyEvent.KEYCODE_DPAD_LEFT, AKeyEvent.KEYCODE_LAST_CHANNEL -> { vm.lastChannel(); true }
+                            AKeyEvent.KEYCODE_DPAD_RIGHT -> { if (ui.error == null && allRows.isNotEmpty()) strip = true; true }
+                            AKeyEvent.KEYCODE_GUIDE, AKeyEvent.KEYCODE_MENU -> { drawer = true; true }
                             else -> false
                         }
                     }
@@ -258,10 +274,21 @@ fun LivePlayerScreen(nav: Nav, channelId: String) {
             ) {
                 videoSurface(Modifier.fillMaxSize())
                 val row = ui.row
-                AnimatedVisibility(hud || banner || ui.error != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomStart)) {
+                AnimatedVisibility(!strip && (hud || banner || ui.error != null), enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomStart)) {
                     LiveHud(nav, row, ui.error)
                 }
-                AnimatedVisibility(drawer, modifier = Modifier.align(Alignment.CenterStart)) {
+                AnimatedVisibility(
+                    strip,
+                    enter = fadeIn() + slideInVertically { it },
+                    exit = fadeOut() + slideOutVertically { it },
+                    modifier = Modifier.align(Alignment.BottomStart).closeOnBack { strip = false },
+                ) {
+                    ChannelStrip(graph.api, allRows, ui.channelId) {
+                        strip = false
+                        vm.select(it)
+                    }
+                }
+                AnimatedVisibility(drawer, modifier = Modifier.align(Alignment.CenterStart).closeOnBack { drawer = false }) {
                     GuideDrawer(nav, allRows, ui.channelId) {
                         vm.select(it)
                         drawer = false
@@ -396,6 +423,16 @@ fun LivePlayerScreen(nav: Nav, channelId: String) {
             }
         }
     }
+}
+
+/**
+ * Back closes the overlay at once. Without this, Compose spends the first Back moving focus out of
+ * the overlay's list, so the overlay stayed open until a second press.
+ */
+private fun Modifier.closeOnBack(close: () -> Unit) = onPreviewKeyEvent { e ->
+    if (e.nativeKeyEvent.keyCode != AKeyEvent.KEYCODE_BACK) return@onPreviewKeyEvent false
+    if (e.type == KeyEventType.KeyUp) close()
+    true
 }
 
 @Composable
@@ -570,7 +607,7 @@ private fun LiveCompanionDeck(
 }
 
 @Composable
-private fun LiveBadge() {
+fun LiveBadge() {
     Box(Modifier.background(Tokens.Accent, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 2.dp)) {
         Text("LIVE", style = Tokens.Caption, color = Tokens.Ink)
     }
@@ -828,7 +865,7 @@ private fun LiveHud(nav: Nav, row: GuideRow?, error: String?) {
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             row?.let { ChannelLogo(it.channel, nav.graph.api, 44) }
             Text(row?.channel?.number.orEmpty(), style = Tokens.MonoLabel, color = Tokens.Text2)
-            Text(row?.channel?.name.orEmpty(), style = Tokens.ShelfTitle, color = Tokens.Text)
+            Text(GuideGrid.displayName(row?.channel?.name.orEmpty()), style = Tokens.ShelfTitle, color = Tokens.Text)
             LiveBadge()
         }
         if (error != null) {
@@ -844,7 +881,7 @@ private fun LiveHud(nav: Nav, row: GuideRow?, error: String?) {
             }
             row?.next?.let { Text("Next · ${timeOf(it.startDate)} · ${it.name}", style = Tokens.Caption, color = Tokens.Text3) }
         }
-        Text("▲ ▼ Channels   ◀ Guide", style = Tokens.Caption, color = Tokens.Text3)
+        Text("▲ ▼ Channels   ▶ Channel strip   ◀ Last channel   OK Guide", style = Tokens.Caption, color = Tokens.Text3)
     }
 }
 
@@ -864,6 +901,49 @@ private fun GuideDrawer(nav: Nav, rows: List<GuideRow>, current: String, onPick:
         items(rows, key = { it.channel.id }, contentType = { "drawer-channel" }) { row ->
             Box(if (row.channel.id == current) Modifier.focusRequester(first) else Modifier) {
                 ChannelRow(row, api, now) { onPick(row.channel.id) }
+            }
+        }
+    }
+}
+
+/** Channel logos along the bottom: Left and Right browse, Select tunes, Back closes. Opens on the playing channel. */
+@Composable
+private fun ChannelStrip(api: CorrosionApi, rows: List<GuideRow>, current: String, onPick: (String) -> Unit) {
+    val index = remember(rows) { rows.indexOfFirst { it.channel.id == current }.coerceAtLeast(0) }
+    val state = rememberLazyListState((index - 2).coerceAtLeast(0))
+    val first = initialFocus()
+    LazyRow(
+        state = state,
+        modifier = Modifier.fillMaxWidth().background(LiveHudScrim),
+        contentPadding = PaddingValues(start = Tokens.SafeX, end = Tokens.SafeX, top = 60.dp, bottom = Tokens.SafeY),
+        horizontalArrangement = Arrangement.spacedBy(14.dp),
+    ) {
+        items(rows, key = { it.channel.id }, contentType = { "strip-channel" }) { row ->
+            val playing = row.channel.id == current
+            Surface(
+                onClick = { onPick(row.channel.id) },
+                modifier = Modifier.width(180.dp).then(if (playing) Modifier.focusRequester(first) else Modifier),
+                shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
+                colors = ClickableSurfaceDefaults.colors(containerColor = Tokens.Glass, focusedContainerColor = Tokens.GlassStrong),
+                scale = ClickableSurfaceDefaults.scale(focusedScale = 1.06f),
+                border = ClickableSurfaceDefaults.border(focusedBorder = Tokens.FocusBorder),
+            ) {
+                Column(
+                    Modifier.fillMaxWidth().padding(vertical = 12.dp, horizontal = 10.dp),
+                    horizontalAlignment = Alignment.CenterHorizontally,
+                    verticalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    ChannelLogo(row.channel, api, 56)
+                    Text(
+                        listOfNotNull(row.channel.number, GuideGrid.displayName(row.channel.name)).joinToString(" "),
+                        style = Tokens.Label, color = Tokens.Text, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                    Text(
+                        if (playing) "Playing" else row.now?.name ?: " ",
+                        style = Tokens.Caption, color = if (playing) Tokens.Accent else Tokens.Text2,
+                        maxLines = 1, overflow = TextOverflow.Ellipsis,
+                    )
+                }
             }
         }
     }

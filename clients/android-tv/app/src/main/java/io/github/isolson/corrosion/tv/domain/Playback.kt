@@ -35,6 +35,36 @@ sealed interface PlaybackPlan {
 @Immutable
 data class LiveTune(val channelId: String, val liveStreamId: String, val url: String, val playSessionId: String?)
 
+/** What the TV player shows for a title above the controls. Same fields as the Apple `PlayerInfo`. */
+@Immutable
+data class PlayerInfo(
+    val title: String,
+    /** "S2 E3 · Undertow" for an episode, "2023 · PG-13" for anything else. */
+    val subtitle: String?,
+    val description: String?,
+    val rating: String?,
+    val genre: String?,
+) {
+    companion object {
+        fun of(item: Item): PlayerInfo {
+            val episode = item.type == "Episode"
+            val parts = if (episode) {
+                val code = if (item.parentIndexNumber != null && item.indexNumber != null) "S${item.parentIndexNumber} E${item.indexNumber}" else null
+                listOfNotNull(code, item.name.takeIf { it.isNotBlank() })
+            } else {
+                listOfNotNull(item.productionYear?.toString(), item.officialRating?.takeIf { it.isNotBlank() })
+            }
+            return PlayerInfo(
+                title = if (episode) item.seriesName?.takeIf { it.isNotBlank() } ?: item.name else item.name,
+                subtitle = parts.joinToString(" · ").ifEmpty { null },
+                description = item.overview?.takeIf { it.isNotBlank() },
+                rating = item.officialRating?.takeIf { it.isNotBlank() },
+                genre = item.genres.take(3).joinToString(", ").ifEmpty { null },
+            )
+        }
+    }
+}
+
 const val INCOMPATIBLE = "Can't play this title on this device."
 const val CHANNEL_UNAVAILABLE = "Channel unavailable right now."
 const val PLAYBACK_FAILED = "Playback stopped. Check the connection and try again."
@@ -77,8 +107,9 @@ class Playback(private val api: CorrosionApi, private val profile: JsonObject) :
         val info = api.playbackInfo(item.id, profile)
         val source = info.mediaSources.firstOrNull()
         if (info.errorCode == "NoCompatibleStream" || source?.directStreamUrl == null) return PlaybackPlan.Incompatible
+        // Every text track the server delivers: sidecar files and, as WebVTT, tracks embedded in the container.
         val subs = source.mediaStreams
-            .filter { it.type == "Subtitle" && it.isExternal && it.deliveryUrl != null }
+            .filter { it.type == "Subtitle" && it.deliveryUrl != null }
             .map { Subtitle(api.withApiKey(it.deliveryUrl!!), it.language, it.displayTitle) }
         return PlaybackPlan.Vod(
             itemId = item.id,

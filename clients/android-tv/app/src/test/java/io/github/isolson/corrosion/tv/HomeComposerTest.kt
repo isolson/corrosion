@@ -57,10 +57,65 @@ class HomeComposerTest {
             movie("a", genres = listOf("Drama", "Comedy")), movie("b", genres = listOf("Drama")),
             movie("c", genres = listOf("Drama", "Action")), movie("d", genres = listOf("Comedy", "Action")),
             movie("e", genres = listOf("Action")), movie("f", genres = listOf("Comedy")),
+            movie("g", genres = listOf("adventure")), movie("h", genres = listOf("adventure")), movie("i", genres = listOf("adventure")),
         )
-        val shelves = HomeComposer.genreShelves(items)
-        assertEquals(listOf("Action", "Comedy", "Drama"), shelves.map { it.title })
-        assertTrue(HomeComposer.genreShelves(items.take(2)).isEmpty())
+        val shelves = HomeComposer.genreShelves(items, "2026-12-20")
+        assertEquals(listOf("Action", "adventure", "Comedy", "Drama"), shelves.map { it.title })
+        assertTrue(HomeComposer.genreShelves(items.take(2), "2026-12-20").isEmpty())
+    }
+
+    @Test fun rankMatchesAppleClients() {
+        // Vectors from the Swift HomeComposer.rank (FNV-1a 64, then one SplitMix64 step).
+        assertEquals(13204314138053317407UL, HomeComposer.rank("2026-12-21|Drama|m1"))
+        assertEquals(14845257111727424823UL, HomeComposer.rank("2026-12-21|Drama|m2"))
+        assertEquals(9941058526492039250UL, HomeComposer.rank("2026-12-21|m1"))
+        assertEquals(14087677454934409008UL, HomeComposer.rank(""))
+        // Ranks above Long.MAX_VALUE must sort as unsigned.
+        val drama = (1..8).map { movie("m$it", genres = listOf("Drama")) }
+        assertEquals(
+            listOf("m6", "m8", "m5", "m4", "m7", "m3", "m1", "m2"),
+            HomeComposer.genreShelves(drama, "2026-12-21").single().items.map { it.id },
+        )
+        // A new title slots in; the others keep their relative order.
+        assertEquals(
+            listOf("m6", "m8", "m5", "m9", "m4", "m7", "m3", "m1", "m2"),
+            HomeComposer.genreShelves(drama + movie("m9", genres = listOf("Drama")), "2026-12-21").single().items.map { it.id },
+        )
+    }
+
+    @Test fun stackedGenreShelvesDoNotRepeatTheirFirstCards() {
+        // Ten blockbusters in three genres, plus ten more titles in each genre alone.
+        val shared = (1..10).map { movie("b$it", genres = listOf("Action", "Adventure", "Science Fiction")) }
+        val solo = listOf("Action", "Adventure", "Science Fiction").flatMap { g -> (1..10).map { movie("${g.take(3)}$it", genres = listOf(g)) } }
+        val featured = shared.take(3)
+        val shelves = HomeComposer.genreShelves(shared + solo, "2026-12-20", featured, lead = 6)
+        assertEquals(listOf("Action", "Adventure", "Science Fiction"), shelves.map { it.title })
+        val lead = featured.map { it.id }.toMutableSet()
+        for (shelf in shelves) {
+            val first = shelf.items.take(6).map { it.id }
+            assertTrue("${shelf.title} repeats a card shown earlier", first.none { it in lead })
+            lead += first
+            assertEquals("every title stays in each of its genres", 20, shelf.items.size)
+        }
+        // Stable for the day, different the next day.
+        val again = HomeComposer.genreShelves(shared + solo, "2026-12-20", featured, lead = 6)
+        assertEquals(shelves.map { s -> s.items.map { it.id } }, again.map { s -> s.items.map { it.id } })
+        val tomorrow = HomeComposer.genreShelves(shared + solo, "2026-12-21", featured, lead = 6)
+        assertNotEquals(shelves.map { s -> s.items.map { it.id } }, tomorrow.map { s -> s.items.map { it.id } })
+        // The random sample arrives in a new order on every fetch; the day's order does not change.
+        val refetched = HomeComposer.genreShelves((shared + solo).shuffled(java.util.Random(7)), "2026-12-20", featured, lead = 6)
+        assertEquals(shelves.map { s -> s.items.map { it.id } }, refetched.map { s -> s.items.map { it.id } })
+    }
+
+    @Test fun composeDrawsGenresFromSampleAndRecentAndSkipsCardsAbove() {
+        val sample = (1..12).map { movie("s$it", genres = listOf("Drama")) } + Item(id = "folder", isFolder = true, genres = listOf("Drama"))
+        val recent = (1..8).map { movie("r$it", genres = listOf("Drama")) } + movie("s1", genres = listOf("Drama"))
+        val alphabetical = recent.sortedBy { it.id }
+        val home = HomeComposer.compose(HomeTab.Movies, alphabetical, recent, emptyList(), emptyList(), emptyList(), emptyList(), day, sample)
+        val drama = home.shelves.single { it.title == "Drama" }
+        assertEquals("sample and recent, deduplicated, no folders", 20, drama.items.size)
+        val above = (alphabetical.take(6) + recent.take(6)).map { it.id }.toSet()
+        assertTrue(drama.items.take(6).none { it.id in above })
     }
 
     @Test fun metaLine() {

@@ -1450,6 +1450,62 @@ async fn programme_filters_use_dates_and_channel_ids() {
 }
 
 #[tokio::test]
+async fn guide_window_filters_min_end_max_start_and_pages() {
+    let (s, m) = site(1).await;
+    *m.broken.lock().unwrap() = Some(
+        concat!(
+            "<tv><channel id='mapped'/><channel id='loop'/>",
+            "<programme channel='mapped' start='20261219053000 +0000' stop='20261219063000 +0000'><title>Before</title></programme>",
+            "<programme channel='loop' start='20261219060000 +0000' stop='20261219070000 +0000'><title>EdgeStart</title></programme>",
+            "<programme channel='mapped' start='20261219063000 +0000' stop='20261219073000 +0000'><title>OverlapStart</title></programme>",
+            "<programme channel='mapped' start='20261219073000 +0000' stop='20261219083000 +0000'><title>Inside</title></programme>",
+            "<programme channel='mapped' start='20261219083000 +0000' stop='20261219093000 +0000'><title>OverlapEnd</title></programme>",
+            "<programme channel='loop' start='20261219090000 +0000' stop='20261219100000 +0000'><title>EdgeEnd</title></programme>",
+            "<programme channel='mapped' start='20261219093000 +0000' stop='20261219103000 +0000'><title>After</title></programme>",
+            "</tv>",
+        )
+        .into(),
+    );
+    s.app.live.refresh().await.unwrap();
+    let mut got = Vec::new();
+    let mut start = 0usize;
+    loop {
+        let page = s
+            .get(&format!(
+                "/LiveTv/Programs?MinEndDate=2026-12-19T07:00:00Z&MaxStartDate=2026-12-19T09:00:00Z&StartIndex={start}&Limit=2"
+            ))
+            .await;
+        assert_eq!(page["StartIndex"], start);
+        assert_eq!(page["TotalRecordCount"], 5);
+        let items = page["Items"].as_array().unwrap();
+        if items.is_empty() {
+            break;
+        }
+        got.extend(items.iter().map(|p| p["Name"].as_str().unwrap().to_owned()));
+        start = got.len();
+        if got.len() >= page["TotalRecordCount"].as_u64().unwrap() as usize {
+            break;
+        }
+    }
+    assert_eq!(
+        got,
+        [
+            "EdgeStart",
+            "OverlapStart",
+            "Inside",
+            "OverlapEnd",
+            "EdgeEnd"
+        ]
+    );
+    let past = s
+        .get("/LiveTv/Programs?MinEndDate=2026-12-19T07:00:00Z&MaxStartDate=2026-12-19T09:00:00Z&StartIndex=5&Limit=2")
+        .await;
+    assert_eq!(past["Items"], json!([]));
+    assert_eq!(past["TotalRecordCount"], 5);
+    assert_eq!(past["StartIndex"], 5);
+}
+
+#[tokio::test]
 async fn oversized_xml_events_fail_and_keep_the_stored_guide() {
     let (s, m) = site(1).await;
     let programs = s.get("/LiveTv/Programs").await;

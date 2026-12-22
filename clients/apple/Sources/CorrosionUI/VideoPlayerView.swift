@@ -259,6 +259,7 @@ final class PlayerModel {
         nextEpisodeTask = nil
         watchers.forEach { $0.cancel() }
         watchers = []
+        playing = false
         await startReport?.value
         await report(.stopped, position: final)
         player.replaceCurrentItem(with: nil)

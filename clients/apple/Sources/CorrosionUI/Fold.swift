@@ -58,6 +58,12 @@ final class FoldReaderView: UIView {
 
     required init?(coder: NSCoder) { nil }
 
+    /// The regions and the window coordinates both depend on the window, which a first layout pass may not have yet.
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        setNeedsLayout()
+    }
+
     override func layoutSubviews() {
         super.layoutSubviews()
         guard #available(iOS 27.1, *) else { return }

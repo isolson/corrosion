@@ -95,7 +95,9 @@ public enum HomeComposer {
     /// not yet shown, so the first cards of stacked shelves do not repeat.
     public static func genreShelves(_ items: [Item], day: String, featured: [Item] = [], lead: Int = 6, minimum: Int = 3) -> [Shelf] {
         var buckets: [String: [Item]] = [:]
-        for item in items {
+        // Sorted by Id first: a SortBy=Random sample arrives in a new order on every fetch,
+        // and every client must give the same shelves for the same titles and day.
+        for item in items.sorted(by: { $0.id < $1.id }) {
             for genre in item.genres where !genre.isEmpty {
                 buckets[genre, default: []].append(item)
             }

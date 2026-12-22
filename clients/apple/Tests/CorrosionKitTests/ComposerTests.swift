@@ -65,6 +65,9 @@ import Testing
         #expect(again.map { $0.items.map(\.id) } == shelves.map { $0.items.map(\.id) })
         let tomorrow = HomeComposer.genreShelves(shared + solo, day: "2026-12-21", featured: featured, lead: 6)
         #expect(tomorrow.map { $0.items.map(\.id) } != shelves.map { $0.items.map(\.id) })
+        // The same titles in any fetch order give the same shelves.
+        let reordered = HomeComposer.genreShelves((shared + solo).reversed(), day: "2026-12-20", featured: featured, lead: 6)
+        #expect(reordered.map { $0.items.map(\.id) } == shelves.map { $0.items.map(\.id) })
     }
 
     @Test func metadataAndCaptions() {

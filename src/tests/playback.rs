@@ -83,3 +83,20 @@ async fn silent_video_keeps_no_audio_track() {
         );
     }
 }
+#[tokio::test]
+async fn eac3_only_mp4_plays_when_the_web_profile_lists_eac3() {
+    // The web player profile: probed codecs plus an empty codec for silent video.
+    let web = |audio: &str| {
+        json!({"DeviceProfile":{"DirectPlayProfiles":[{"Type":"Video",
+            "Container":"mp4,m4v,webm,mkv","VideoCodec":"h264,hevc","AudioCodec":audio}]}})
+    };
+    for channels in [6, 8] {
+        let (s, path) =
+            dual_audio(json!([{"Type":"Audio","Index":1,"Codec":"eac3","Channels":channels}]))
+                .await;
+        let got = s.post(&path, web("aac,mp3,ac3,eac3,")).await;
+        assert_eq!(got["MediaSources"][0]["DefaultAudioStreamIndex"], 1);
+        let got = s.post(&path, web("aac,mp3,ac3,")).await;
+        assert_eq!(got["ErrorCode"], "NoCompatibleStream");
+    }
+}

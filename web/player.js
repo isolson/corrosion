@@ -55,6 +55,7 @@ function deviceProfile() {
     vorbis: 'audio/webm; codecs="vorbis"',
     flac: "audio/flac",
     ac3: 'audio/mp4; codecs="ac-3"',
+    eac3: 'audio/mp4; codecs="ec-3"',
   });
   // The trailing comma adds an empty codec so a video without an audio track still matches.
   return {

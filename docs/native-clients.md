@@ -43,14 +43,14 @@ Revoking a device or app password on the web signs out every synced Apple device
 
 ## 4. Catalog requests
 
-All list requests omit `UserId`; the token identifies the user. Pages: `StartIndex`, `Limit` (max 100 on `/Items`).
+All list requests omit `UserId`; the token identifies the user. Pages: `StartIndex`, `Limit` (`/Items` has no 100-item cap; `/Items/Latest` and `/Search/Hints` cap at 100, `/Items/{id}/Similar` at 50).
 
 | Screen | Requests |
 |---|---|
-| Home (Movies, Shows) | `GET /Items?Recursive=true&IncludeItemTypes=Movie|Series&SortBy=DateCreated&SortOrder=Descending&Limit=60` (Recently Added), `SortBy=SortName` (A–Z), `GET /Items/Latest?IncludeItemTypes=Movie&Limit=20`, `GET /UserItems/Resume`, `GET /Shows/NextUp` |
+| Home (Movies, Shows) | `GET /Items?Recursive=true&IncludeItemTypes=Movie|Series&SortBy=DateCreated&SortOrder=Descending&Limit=60` (Recently Added), `SortBy=SortName` (A–Z), `GET /Items?Recursive=true&IncludeItemTypes=Movie|Series&SortBy=Random&Limit=300` (daily random sample for genre shelves), `GET /Items/Latest?IncludeItemTypes=Movie&Limit=20`, `GET /UserItems/Resume`, `GET /Shows/NextUp` |
 | Hero pool | Movies and series with a backdrop and no resume position. Daily seeded shuffle, at most 6 slides, newest first. Auto-advance 8 s, paused on focus and while playing. Play on a series plays its Resume item, else Next Up, else first episode. |
 | Up Next | Movies tab: Resume items of type Movie. Shows tab: Resume episodes, then Next Up without S1E1, deduplicated by `Id`. Card progress is `PlaybackPositionTicks / RunTimeTicks`. Selecting a card plays at once. |
-| Genre shelves | Group the first page by `Genres`; keep genres with 3 or more titles; sort by name. |
+| Genre shelves | Combine the daily random sample (`SortBy=Random&Limit=300`, falling back to the recent page on failure) with the recent page; group by `Genres`; keep genres with 3 or more titles; sort shelves by name. Give each shelf a per-day order and move titles already shown in earlier lead cards behind unseen titles. |
 | A–Z jump | `NameStartsWith=<letter>`, `NameLessThan=A` for `#`. |
 | Detail | `GET /Items/{id}`, series: `GET /Shows/{id}/Seasons`, `GET /Shows/{id}/Episodes` (match episodes by `ParentId` or `ParentIndexNumber`), `GET /Items/{id}/Similar` |
 | Watched, favorite | `POST|DELETE /Users/{uid}/PlayedItems/{id}`, `/Users/{uid}/FavoriteItems/{id}` |
@@ -63,18 +63,21 @@ All list requests omit `UserId`; the token identifies the user. Pages: `StartInd
 2. Apple profile: containers `mp4,m4v,mov`; video `h264,hevc`; audio `aac,ac3,eac3,alac,flac,mp3`. AVFoundation plays no MKV and no DTS.
 3. Android TV profile: containers `mp4,m4v,mov,mkv,webm,ts`; video `h264,hevc,vp9,av1`; audio `aac,ac3,eac3,mp3,opus,vorbis,flac,dts`. Narrow video codecs with `MediaCodecList` at runtime. Keep AC-3, E-AC-3 and DTS when the output supports passthrough, because most TVs decode them downstream.
 4. `ErrorCode: "NoCompatibleStream"` shows "Can't play this title on this device." with one Close action. Never a spinner.
-5. VOD URL: `MediaSources[0].DirectStreamUrl` plus `&api_key=<token>` (the system players send no headers). External subtitles: `MediaStreams[]` with `IsExternal` and `DeliveryUrl` (WebVTT). The Apple clients fetch and render WebVTT cues over the player. Android adds them as ExoPlayer side-loaded tracks.
+5. VOD URL: `MediaSources[0].DirectStreamUrl` plus `&api_key=<token>` (the system players send no headers). Subtitles: any `MediaStreams[]` entry with `Type: "Subtitle"` and a `DeliveryUrl` is deliverable as WebVTT (sidecar with `IsExternal: true`, or embedded text with `IsExternal: false` and `DeliveryMethod: "External"`). Image subtitles omit `DeliveryUrl`. Append `?api_key=<token>` to `DeliveryUrl` when the player sends no headers. The Apple clients fetch and render WebVTT cues over the player. Android adds them as ExoPlayer side-loaded tracks.
 6. Reporting: `POST /Sessions/Playing`, `POST /Sessions/Playing/Progress` every 15 s and on pause or seek, `POST /Sessions/Playing/Stopped` on exit, each with `{ItemId, PositionTicks, PlaySessionId, MediaSourceId, IsPaused}`. The server marks an item played at 90 %. Resume starts at `UserData.PlaybackPositionTicks`.
 7. Episodes auto-advance to the next episode in series order (season, then episode number). A setting turns this off.
 
 ## 6. Live TV
 
-1. Guide: `GET /LiveTv/Channels` (sorted by `Number`), `GET /LiveTv/Programs?IsAiring=true`, then `GET /LiveTv/Programs?MinStartDate=<now>&Limit=<4 × channels>` for the next programme. Refresh every 60 s while visible. Keep stale rows on failure with an inline Retry.
-2. Tune: `POST /Items/{channelId}/PlaybackInfo` → `MediaSources[0].LiveStreamId` (lease) and `Path` (`/Videos/{id}/live.m3u8?LiveStreamId=`). The lease authorizes the playlist and segments; no token needed on those URLs.
-3. HUD: channel logo, number, name, current programme with a time bar, LIVE pill, previous/next/last channel, Guide drawer. Chrome hides after 3 s unless paused or the drawer is open.
-4. Zapping: up and down (Siri Remote swipe or D-pad) move through the channel list and wrap. Apple: up is the previous row, down the next, like the guide list. Android TV: Up and Channel Up go to the higher channel number, matching TV remotes. Close the previous lease and wait for the response before tuning the next channel. A banner shows the new channel for 2.4 s.
-5. Stop: `POST /LiveStreams/Close?LiveStreamId=`. One device holds at most two leases; the server evicts the oldest.
-6. Failures (502, 504, player error): "Channel unavailable right now." and close the lease.
+1. Guide: `GET /LiveTv/Channels` (sorted by `Number`).
+   - **Time grid (TV):** page `GET /LiveTv/Programs?MinEndDate=<start>&MaxStartDate=<end>&StartIndex=<offset>&Limit=<pageSize>` with RFC 3339 UTC bounds (default page size 1000). The server returns inclusive matches (`EndDate >= MinEndDate && StartDate <= MaxStartDate`); clients clip to `[start, end)` and stop when `Items` is empty or fetched reaches `TotalRecordCount`. Fetch ahead (6 hours) and refresh on window moves or after 5 minutes; keep stale rows on failure.
+   - **Card guide (phone, tablet, Mac, player drawer):** `GET /LiveTv/Programs?IsAiring=true`, then `GET /LiveTv/Programs?MinStartDate=<now>&Limit=<4 × channels>` for the next programme. Refresh every 60 s while visible. Keep stale rows on failure with an inline Retry.
+2. Live preview (TV guide): muted preview tunes the focused channel after a 2 s rest. Hold at most one lease on the client: close and await `POST /LiveStreams/Close?LiveStreamId=` before every new `POST /Items/{channelId}/PlaybackInfo`, close any superseded in-flight lease immediately, release on disappear or background, and hand off an already-tuned HLS lease to the full-screen player without re-tuning.
+3. Tune: `POST /Items/{channelId}/PlaybackInfo` → `MediaSources[0].LiveStreamId` (lease) and `Path` (`/Videos/{id}/live.m3u8?LiveStreamId=`). The lease authorizes the playlist and segments; no token needed on those URLs.
+4. HUD: channel logo, number, name, current programme with a time bar, LIVE pill, previous/next/last channel, Guide drawer (and channel logo strip on Apple TV). Chrome hides after 3 s unless paused or an overlay is open.
+5. Zapping: up and down (Siri Remote swipe or D-pad) move through the channel list and wrap. Apple: up is the previous row, down the next, like the guide list. Android TV: Up and Channel Up go to the higher channel number, matching TV remotes. Close the previous lease and wait for the response before tuning the next channel. A banner shows the new channel for 2.4 s.
+6. Stop and lease limits: `POST /LiveStreams/Close?LiveStreamId=`. The server allows at most two leases per device token, evicting the oldest, and reclaims the caller's other-channel leases when provider slots are full. Clients still hold at most one active lease and close before tuning another channel.
+7. Failures (`429`, `502`, `504`, player error): "Channel unavailable right now." (or "Channel unavailable" in preview) and close any held lease.
 
 ## 7. Buttons and glyphs
 

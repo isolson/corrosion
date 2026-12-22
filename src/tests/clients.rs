@@ -835,3 +835,25 @@ async fn per_type_similar_routes_match_items_similar() {
     let similar = value(s.public("GET", &path).header("x-emby-token", &token)).await;
     assert_eq!(similar["TotalRecordCount"], 0);
 }
+
+#[tokio::test]
+async fn items_random_limit_300_is_not_capped_at_100() {
+    let s = Site::new(json!({})).await;
+    let k = s.movie().await["Id"].as_str().unwrap().to_owned();
+    let mut items = s.app.items.read().unwrap().to_vec();
+    let film = items.iter().find(|i| i.key == k).unwrap().clone();
+    for n in 0..320 {
+        let mut it = film.clone();
+        it.key = format!("{n:032x}");
+        it.data_mut()["Id"] = json!(it.key);
+        it.data_mut()["Name"] = json!(format!("Title {n:03}"));
+        items.push(it);
+    }
+    *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(items));
+    let page = s
+        .get("/Items?Recursive=true&IncludeItemTypes=Movie&SortBy=Random&Limit=300")
+        .await;
+    assert_eq!(page["Items"].as_array().unwrap().len(), 300);
+    assert_eq!(page["TotalRecordCount"], 322);
+    assert_eq!(page["StartIndex"], 0);
+}

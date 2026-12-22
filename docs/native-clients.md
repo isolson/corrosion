@@ -24,6 +24,15 @@ The one APK serves Android TV, phones, tablets and foldables. Android TV (`UI_MO
 | Book | Vertical hinge or fold | Video on the left screen. Controls and channels on the right screen. |
 | Tent | Compact landscape touchscreen with no active fold | Full-bleed video. Touch gestures and auto-hiding controls at the bottom. |
 
+### iPhone Duo clamshell
+
+On iOS 27.1 and later the player reads the fold from UIKit. `UIView.reservedRegions(kind: .division)` places it and `UIHingeInteraction` reports the hinge status. A fold across the screen with the hinge part open is the Clamshell posture: video on the upper half, a control deck on the lower half and nothing on the fold. Flat, closed or book postures keep the full-screen player. The decision is `Clamshell.resolve(folds:partOpen:)`, covered by `ClamshellTests`.
+
+| Player | Lower half |
+|---|---|
+| Movies and episodes | Title and episode, AirPlay, a scrubber with elapsed and remaining time, back 10 s, play or pause, forward 10 s, next episode, a one-tap captions toggle, caption language, audio track (when the file has more than one), speed from 0.5× to 2×, and the series' episodes. |
+| Live TV | Close, the playing channel with its programme progress, previous and next channel, last channel, pause, Go live, AirPlay, the category and search filter, and the channel list. Swipes on the deck scroll it; swipes on the picture still zap. |
+
 ## 2. Sign-in
 
 1. **Quick Connect (primary).** `POST /QuickConnect/Initiate` → `{Code, Secret}`. Show the six-digit code and the server host with the instruction to open `https://<host>/#/connect` on a phone. Poll `GET /QuickConnect/Connect?secret=` every 2 s until `Authenticated` is `true`. Then `POST /Users/AuthenticateWithQuickConnect {Secret}` → `{AccessToken, User, ServerId, SessionInfo}`. Initiate is rate limited per address; show "Try again in a minute." on 429.

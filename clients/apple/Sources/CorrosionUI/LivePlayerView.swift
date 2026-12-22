@@ -280,6 +280,7 @@ struct LivePlayerView: View {
     @FocusState private var stripFocus: String?
     @State private var drawerQuery = ""
     @State private var drawerGroup: String?
+    @State private var clamshell: Clamshell?
 
     init(initial: LiveTune, channels: [Item], account: SessionModel.Account) {
         self.initial = initial
@@ -291,14 +292,29 @@ struct LivePlayerView: View {
     var body: some View {
         ZStack {
             Color.black.ignoresSafeArea()
-            PlayerLayerView(player: model.player).ignoresSafeArea()
-            if model.hudVisible || model.error != nil {
+            // One tree in both postures, so folding never rebuilds the picture.
+            // In a clamshell the picture takes the upper half and the deck the lower; nothing sits on the fold.
+            VStack(spacing: 0) {
+                PlayerLayerView(player: model.player)
+                    .frame(height: clamshell?.band.minY)
+                #if os(iOS)
+                if let clamshell {
+                    Color.black.frame(height: clamshell.band.height)
+                    liveDeck
+                        .frame(maxHeight: .infinity)
+                        .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                #endif
+            }
+            .ignoresSafeArea()
+            // The deck carries the HUD, the banner and the guide while folded.
+            if clamshell == nil, model.hudVisible || model.error != nil {
                 hud.transition(.opacity)
             }
-            if let banner = model.banner, !model.hudVisible {
+            if clamshell == nil, let banner = model.banner, !model.hudVisible {
                 bannerView(banner).transition(.move(edge: .top).combined(with: .opacity))
             }
-            if model.guideOpen {
+            if clamshell == nil, model.guideOpen {
                 guideDrawer.transition(.move(edge: .trailing))
             }
             #if os(tvOS)
@@ -314,6 +330,13 @@ struct LivePlayerView: View {
         .animation(.easeInOut(duration: 0.25), value: model.guideOpen)
         .animation(.easeInOut(duration: 0.25), value: model.stripOpen)
         .animation(.easeInOut(duration: 0.2), value: model.banner)
+        #if os(iOS)
+        .readClamshell($clamshell)
+        .animation(.easeInOut(duration: 0.25), value: clamshell)
+        .onChange(of: clamshell) { _, folded in
+            if folded != nil { model.guideOpen = false }
+        }
+        #endif
         .task { model.start() }
         .onChange(of: model.stripOpen) { _, open in
             if open {
@@ -339,7 +362,7 @@ struct LivePlayerView: View {
             }
         }
         .contentShape(Rectangle())
-        .modifier(StageInput(model: model, focus: $focus, close: close))
+        .modifier(StageInput(model: model, focus: $focus, close: close, stageBottom: clamshell?.band.minY))
     }
 
     private func close() {
@@ -511,6 +534,62 @@ struct LivePlayerView: View {
         .id(row.channel.id)
     }
 
+    #if os(iOS)
+    /// The lower half of a clamshell fold: what is on, the zap controls, and the channel list with its filters.
+    private var liveDeck: some View {
+        let now = Date()
+        let groups = GuideComposer.groups(in: model.rows)
+        let activeGroup = GuideComposer.selectedGroup(drawerGroup, in: groups)
+        let visible = GuideComposer.filter(model.rows, group: activeGroup, query: drawerQuery)
+        return VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .center, spacing: 10) {
+                Button { close() } label: { Image(systemName: "chevron.left") }
+                    .glassPillStyle()
+                    .accessibilityLabel("Close")
+                channelPill(model.channel, program: model.row?.now)
+                Spacer(minLength: 0)
+            }
+            ScrollView(.horizontal) {
+                HStack(spacing: 10) {
+                    Button { Task { await model.zap(step: -1) } } label: { Image(systemName: "chevron.up") }.glassPillStyle().accessibilityLabel("Previous channel")
+                    Button { Task { await model.zap(step: 1) } } label: { Image(systemName: "chevron.down") }.glassPillStyle().accessibilityLabel("Next channel")
+                    Button { Task { await model.lastChannel() } } label: { Label("Last", systemImage: "arrow.uturn.backward") }.glassPillStyle()
+                    Button { model.togglePause() } label: { Image(systemName: model.paused ? "play.fill" : "pause.fill") }.glassPillStyle()
+                        .accessibilityLabel(model.paused ? "Play" : "Pause")
+                    livePill
+                    AirPlayButton().frame(width: 44, height: 44).accessibilityLabel("AirPlay")
+                }
+                .padding(.vertical, 4)
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            if GuideFilterBar.hasContent(groups: groups) {
+                GuideFilterBar(query: $drawerQuery, group: $drawerGroup, groups: groups)
+            }
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(spacing: 6) {
+                        ForEach(visible) { row in
+                            drawerRow(row, now: now)
+                        }
+                        if visible.isEmpty {
+                            Text("No channels match.").font(.system(size: Theme.body)).foregroundStyle(Theme.text2)
+                                .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                        }
+                    }
+                    .padding(.bottom, 28)
+                }
+                .scrollIndicators(.hidden)
+                .onAppear { proxy.scrollTo(model.channel.id, anchor: .center) }
+            }
+        }
+        .padding(.horizontal, Theme.safeInset)
+        .padding(.top, 16)
+        .background(Theme.canvas)
+        .onChange(of: groups) { drawerGroup = activeGroup }
+    }
+    #endif
+
     #if os(tvOS)
     /// Channel logos along the bottom: left and right browse, Select tunes, Menu closes.
     private var channelStrip: some View {
@@ -591,6 +670,8 @@ struct StageInput: ViewModifier {
     var model: LivePlayerModel
     var focus: FocusState<LivePlayerView.Focus?>.Binding
     var close: () -> Void
+    /// In a clamshell, the bottom of the picture in window coordinates. Swipes below it belong to the deck.
+    var stageBottom: CGFloat? = nil
 
     #if os(macOS)
     private func playerShortcut(_ action: () -> Void) -> KeyPress.Result {
@@ -652,10 +733,13 @@ struct StageInput: ViewModifier {
         content
             .onTapGesture { model.showHUD() }
             .gesture(
-                DragGesture(minimumDistance: 56).onEnded { value in
+                DragGesture(minimumDistance: 56, coordinateSpace: .global).onEnded { value in
+                    if let stageBottom, value.startLocation.y >= stageBottom { return }
                     let dx = value.translation.width, dy = value.translation.height
                     if abs(dy) > abs(dx) {
                         Task { await model.zap(step: dy < 0 ? 1 : -1) }
+                    } else if stageBottom != nil {
+                        // Folded, the channel list already sits in the deck.
                     } else if dx < 0 {
                         model.guideOpen = true
                     } else if model.guideOpen {

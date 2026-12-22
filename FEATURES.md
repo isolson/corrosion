@@ -79,7 +79,7 @@ For v0.1.0, use the embedded Web UI or a Jellyfin-compatible TV app. See the [na
 
 | Client | Behavior | Verified |
 |---|---|---|
-| [Apple](clients/apple/) | SwiftUI and AVFoundation on tvOS 26, iOS 26 and macOS 26. Quick Connect, direct play and Live TV with a guide. | The macOS build and 75 tests pass. The tvOS and iOS targets require Xcode. |
+| [Apple](clients/apple/) | SwiftUI and AVFoundation on tvOS 26, iOS 26 and macOS 26. Quick Connect, direct play and Live TV with a guide. On a foldable iPhone in Clamshell, video sits on the upper half and the lower half holds playback controls, captions, audio, speed and episodes, or the Live TV channel list. | The macOS build and 75 tests pass. The tvOS and iOS targets require Xcode. |
 | [Android](clients/android-tv/) | One Compose and Media3 APK supports Android TV D-pad navigation and foldable layouts. | All 63 tests pass. The headless Android TV API 34 emulator also passes the end-to-end test. |
 
 ## Client verification

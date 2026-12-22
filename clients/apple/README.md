@@ -57,6 +57,7 @@ A session saved on one device appears on the person's other Apple devices throug
 | Navigation | Top tab bar, focus engine, `.card` buttons | Bottom tabs on iPhone, sidebar on iPad | Sidebar window, hover physics |
 | VOD player | `AVPlayerViewController` with title and Info metadata and a Subtitles menu, full-screen cover | System `VideoPlayer`, Subtitles menu over it | System player in a sheet with Close |
 | Live TV guide | Time grid: channels down, 30-minute slots across, muted preview of the focused channel after 2 s | Channel cards | Channel cards |
+| Foldable iPhone | — | Clamshell (iOS 27.1+): video on the upper half; the lower half holds scrubber, transport, captions, audio, speed, AirPlay and episodes, or the Live TV channel list | — |
 | Live TV | Custom HUD: swipe up/down zaps, Right opens the channel strip, Play/Pause, Menu closes the strip or drawer, then the player | Swipe up/down zaps, swipe left opens the Guide | ↑/↓ zap, Space pauses, G guide, L last channel, Esc closes |
 
 ## Verification status

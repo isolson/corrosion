@@ -14,6 +14,17 @@ final class PlayerModel {
     var ended = false
     var nextEpisode: Item?
     var error: String?
+    /// The clamshell deck's state. Only the deck reads these, so the rest of the player does not redraw each tick.
+    var position: Double = 0
+    var duration: Double = 0
+    var playing = false
+    var rate: Float = 1
+    /// The series' episodes in order, for the deck's episode rail.
+    var episodes: [Item] = []
+    var audioGroup: AVMediaSelectionGroup?
+    var audioOption: AVMediaSelectionOption?
+    /// The track the captions toggle turns back on.
+    private var lastSubtitle: SubtitleTrack?
 
     private var cues: [SubtitleCue] = []
     private var schedule = ReportSchedule()
@@ -34,6 +45,10 @@ final class PlayerModel {
         stopped = false
         ended = false
         resumeApplied = presentation.startTicks == 0
+        position = presentation.startTicks.seconds
+        duration = presentation.item.runTimeTicks?.seconds ?? 0
+        audioGroup = nil
+        audioOption = nil
         let item = AVPlayerItem(url: presentation.url)
         #if os(tvOS)
         describe(item)
@@ -53,7 +68,10 @@ final class PlayerModel {
             for await status in item.publisher(for: \.status).values {
                 guard let self else { return }
                 switch status {
-                case .readyToPlay: self.applyResumeIfNeeded()
+                case .readyToPlay:
+                    self.applyResumeIfNeeded()
+                    if item.duration.seconds.isFinite, item.duration.seconds > 0 { self.duration = item.duration.seconds }
+                    await self.loadAudio(item)
                 case .failed: self.error = CorrosionError.incompatible.message
                 default: break
                 }
@@ -78,6 +96,12 @@ final class PlayerModel {
         })
         watchers.append(Task { [weak self] in
             guard let player = self?.player else { return }
+            for await status in player.publisher(for: \.timeControlStatus).values {
+                self?.playing = status != .paused
+            }
+        })
+        watchers.append(Task { [weak self] in
+            guard let player = self?.player else { return }
             for await status in player.publisher(for: \.timeControlStatus).values where status == .paused {
                 guard let self, !self.stopped, self.resumeApplied else { continue }
                 await self.report(.progress, force: true)
@@ -89,6 +113,7 @@ final class PlayerModel {
                 guard let self else { return }
                 let episodes = (try? await account.client.episodes(seriesId: seriesId)) ?? []
                 guard !Task.isCancelled else { return }
+                self.episodes = episodes
                 nextEpisode = EpisodeOrder.next(after: presentation.item, in: episodes)
             }
         }
@@ -107,6 +132,7 @@ final class PlayerModel {
     }
 
     private func tick(_ time: CMTime) {
+        if time.seconds.isFinite, resumeApplied, time.seconds != position { position = time.seconds }
         if !cues.isEmpty {
             let nextText = WebVTT.text(at: time.seconds, in: cues)
             if nextText != subtitleText {
@@ -154,6 +180,7 @@ final class PlayerModel {
         subtitleTask?.cancel()
         subtitleTask = nil
         selectedSubtitle = track
+        if let track { lastSubtitle = track }
         cues = []
         if subtitleText != nil { subtitleText = nil }
         guard let track else { return }
@@ -165,6 +192,50 @@ final class PlayerModel {
             guard !Task.isCancelled else { return }
             self?.cues = parsed
         }
+    }
+
+    /// Captions on or off in one tap: back to the last track, else the preferred language, else the first.
+    func toggleCaptions(language: String?) {
+        if selectedSubtitle != nil {
+            select(nil)
+        } else {
+            select(lastSubtitle ?? language.flatMap { presentation.preferredSubtitle(language: $0) } ?? presentation.subtitles.first)
+        }
+    }
+
+    func togglePlay() {
+        if playing { player.pause() } else { player.play() }
+    }
+
+    func skip(by seconds: Double) {
+        seek(to: position + seconds)
+    }
+
+    func seek(to seconds: Double) {
+        let target = min(max(0, seconds), duration > 0 ? duration : seconds)
+        position = target
+        player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+    }
+
+    /// The speed survives pause and play through `defaultRate`.
+    func setRate(_ value: Float) {
+        rate = value
+        player.defaultRate = value
+        if player.timeControlStatus != .paused { player.rate = value }
+    }
+
+    /// Lists the file's audio tracks when it has more than one.
+    private func loadAudio(_ item: AVPlayerItem) async {
+        guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible), group.options.count > 1,
+              player.currentItem === item else { return }
+        audioGroup = group
+        audioOption = item.currentMediaSelection.selectedMediaOption(in: group)
+    }
+
+    func selectAudio(_ option: AVMediaSelectionOption) {
+        guard let audioGroup else { return }
+        player.currentItem?.select(option, in: audioGroup)
+        audioOption = option
     }
 
     private func finish() async {
@@ -198,6 +269,7 @@ final class PlayerModel {
         await stop(position: presentation.item.runTimeTicks)
         presentation = try await account.client.presentation(for: item, fromStart: true)
         nextEpisode = nil
+        lastSubtitle = nil
         start(settings: settings)
     }
 }
@@ -210,6 +282,7 @@ struct VideoPlayerView: View {
     @Environment(PlaybackCoordinator.self) private var playback
     @Environment(\.dismiss) private var dismiss
     @State private var countdown: Int?
+    @State private var clamshell: Clamshell?
 
     init(presentation: Presentation, account: SessionModel.Account) {
         self.presentation = presentation
@@ -224,9 +297,24 @@ struct VideoPlayerView: View {
             TVPlayerController(model: model)
                 .ignoresSafeArea()
             #else
-            // The overlay closure is display-only; interactive controls sit in the ZStack above.
-            VideoPlayer(player: model.player) {
-                SubtitleLayer(model: model)
+            // One tree in both postures, so folding never rebuilds the system player.
+            // In a clamshell the picture takes the upper half and the deck the lower; nothing sits on the fold.
+            VStack(spacing: 0) {
+                // The overlay closure is display-only; interactive controls sit in the ZStack above.
+                VideoPlayer(player: model.player) {
+                    SubtitleLayer(model: model)
+                }
+                .frame(height: clamshell?.band.minY)
+                #if os(iOS)
+                if let clamshell {
+                    Color.black.frame(height: clamshell.band.height)
+                    VideoDeck(model: model, subtitleLanguage: session.settings.preferredSubtitleLanguage, client: account.client) { episode in
+                        play(episode)
+                    }
+                    .frame(maxHeight: .infinity)
+                    .transition(.move(edge: .bottom).combined(with: .opacity))
+                }
+                #endif
             }
             .ignoresSafeArea()
             controls
@@ -238,6 +326,10 @@ struct VideoPlayerView: View {
                 errorCard(error)
             }
         }
+        #if os(iOS)
+        .readClamshell($clamshell)
+        .animation(.easeInOut(duration: 0.25), value: clamshell)
+        #endif
         .task { model.start(settings: session.settings) }
         .onChange(of: model.ended) { _, ended in
             guard ended else { return }
@@ -252,7 +344,7 @@ struct VideoPlayerView: View {
             if value == 0 {
                 if let next = model.nextEpisode {
                     countdown = nil
-                    do { try await model.advance(to: next, settings: session.settings) } catch { session.report(error); close() }
+                    await advance(to: next)
                 }
                 return
             }
@@ -277,13 +369,23 @@ struct VideoPlayerView: View {
         dismiss()
     }
 
+    private func advance(to episode: Item) async {
+        do { try await model.advance(to: episode, settings: session.settings) } catch { session.report(error); close() }
+    }
+
+    private func play(_ episode: Item) {
+        countdown = nil
+        Task { await advance(to: episode) }
+    }
+
     /// Close and subtitle controls above the system player, pointer and touch platforms only.
     private var controls: some View {
         VStack {
             HStack {
                 Button { close() } label: { Image(systemName: "xmark") }.glassPillStyle().accessibilityLabel("Close")
                 Spacer()
-                if !model.presentation.subtitles.isEmpty {
+                // In a clamshell the deck carries the captions controls.
+                if clamshell == nil, !model.presentation.subtitles.isEmpty {
                     Menu {
                         Button("Off") { model.select(nil) }
                         ForEach(model.presentation.subtitles) { track in

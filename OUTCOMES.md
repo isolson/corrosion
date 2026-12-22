@@ -108,9 +108,10 @@ Implementation notes: [docs/native-clients.md](docs/native-clients.md).
 - Sign in with Quick Connect first and an app password as the fallback. Keep the session in the platform keystore. On Apple platforms, sync the session and server history through iCloud so a second device signs in without a new code.
 - Browse Movies, Shows, Up Next, genres, search and detail with seasons and episodes. Play by direct play through the system player, resume, report progress, mark played and favorite.
 - Watch Live TV with a guide, a player HUD, channel zapping and lease release on exit.
+- On a foldable iPhone in Clamshell, show video on the upper half and the player controls (or the Live TV channel list) on the lower half, with nothing on the fold.
 - Show the direct-play incompatibility as a clear message, never a hang.
 
 ### Acceptance
-- Automated tests with mock servers cover sign-in (Quick Connect polling, app password, 401 recovery), credential lifecycle, home composition, resume, playback reporting payloads, guide now/next, zapping order and lease release.
+- Automated tests with mock servers cover sign-in (Quick Connect polling, app password, 401 recovery), credential lifecycle, home composition, resume, playback reporting payloads, guide now/next, zapping order and lease release. `ClamshellTests` cover the fold posture decision.
 - `swift build` and `swift test` pass for the shared package and the macOS app. `./gradlew assembleDebug testDebugUnitTest` passes for Android TV.
 - The tvOS and iOS targets build in Xcode from `clients/apple/project.yml`. Record any target not built on the development host in the PR.

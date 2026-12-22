@@ -19,6 +19,10 @@ final class LivePlayerModel {
     var guideOpen = false {
         didSet { if !guideOpen { showHUD() } }
     }
+    /// The tvOS channel logo strip along the bottom.
+    var stripOpen = false {
+        didSet { if !stripOpen { showHUD() } }
+    }
     var error: String?
     var tuning = false
     var paused = false
@@ -224,7 +228,7 @@ final class LivePlayerModel {
         hideTask?.cancel()
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
-            guard let self, !Task.isCancelled, !paused, !guideOpen, error == nil else { return }
+            guard let self, !Task.isCancelled, !paused, !guideOpen, !stripOpen, error == nil else { return }
             hudVisible = false
         }
     }
@@ -265,6 +269,7 @@ struct LivePlayerView: View {
 
     enum Focus: Hashable { case stage, drawer }
     @FocusState private var focus: Focus?
+    @FocusState private var stripFocus: String?
     @State private var drawerQuery = ""
     @State private var drawerGroup: String?
 
@@ -288,14 +293,28 @@ struct LivePlayerView: View {
             if model.guideOpen {
                 guideDrawer.transition(.move(edge: .trailing))
             }
+            #if os(tvOS)
+            if model.stripOpen {
+                channelStrip.transition(.move(edge: .bottom).combined(with: .opacity))
+            }
+            #endif
             if let error = model.error {
                 errorCard(error)
             }
         }
         .animation(.easeInOut(duration: 0.25), value: model.hudVisible)
         .animation(.easeInOut(duration: 0.25), value: model.guideOpen)
+        .animation(.easeInOut(duration: 0.25), value: model.stripOpen)
         .animation(.easeInOut(duration: 0.2), value: model.banner)
         .task { model.start() }
+        .onChange(of: model.stripOpen) { _, open in
+            if open {
+                // Land on the playing channel once the strip has scrolled to it.
+                Task { @MainActor in stripFocus = model.channel.id }
+            } else {
+                focus = .stage
+            }
+        }
         .onChange(of: model.guideOpen) { _, open in
             focus = open ? .drawer : .stage
             if !open {
@@ -334,7 +353,7 @@ struct LivePlayerView: View {
             }
             Spacer()
             #if os(tvOS)
-            Text("Swipe up or down to change channel · Select for the Guide · Left for the last channel")
+            Text("Up or down to change channel · Right for channels · Select for the Guide · Left for the last channel")
                 .font(.system(size: Theme.caption, weight: .medium)).foregroundStyle(Theme.text2)
                 .padding(.horizontal, 20).padding(.vertical, 12).glass()
             #else
@@ -484,6 +503,59 @@ struct LivePlayerView: View {
         .id(row.channel.id)
     }
 
+    #if os(tvOS)
+    /// Channel logos along the bottom: left and right browse, Select tunes, Menu closes.
+    private var channelStrip: some View {
+        VStack {
+            Spacer()
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: 20) {
+                        ForEach(model.channels) { channel in
+                            Button {
+                                model.stripOpen = false
+                                Task { await model.tune(to: channel) }
+                            } label: {
+                                stripTile(channel)
+                            }
+                            .cardStyle()
+                            .focused($stripFocus, equals: channel.id)
+                            .id(channel.id)
+                        }
+                    }
+                    .padding(.horizontal, Theme.safeInset)
+                    .padding(.vertical, 28)
+                }
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled()
+                .onAppear { proxy.scrollTo(model.channel.id, anchor: .center) }
+            }
+            .background(
+                LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
+                    .ignoresSafeArea()
+                    .allowsHitTesting(false)
+            )
+            .focusSectionIfAvailable()
+        }
+    }
+
+    private func stripTile(_ channel: Item) -> some View {
+        let current = channel.id == model.channel.id
+        return VStack(spacing: 8) {
+            ZStack(alignment: .topTrailing) {
+                ChannelLogo(channel: channel, client: account.client, size: 96)
+                if current { LiveBadge().offset(x: 18, y: -10) }
+            }
+            Text([channel.number, GuideGrid.displayName(channel.name)].compactMap { $0 }.joined(separator: " "))
+                .font(.system(size: Theme.caption, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+            Text(model.row(for: channel.id)?.now?.name ?? " ")
+                .font(.system(size: Theme.caption - 2)).foregroundStyle(Theme.text2).lineLimit(1)
+        }
+        .frame(width: 210)
+        .padding(.vertical, 14)
+    }
+    #endif
+
     private var drawerWidth: CGFloat {
         #if os(tvOS)
         560
@@ -527,21 +599,27 @@ struct StageInput: ViewModifier {
             .focused(focus, equals: .stage)
             .onAppear { focus.wrappedValue = .stage }
             .onMoveCommand { direction in
-                guard !model.guideOpen else { return }
+                guard !model.guideOpen, !model.stripOpen else { return }
                 switch direction {
                 case .up: Task { await model.zap(step: -1) }
                 case .down: Task { await model.zap(step: 1) }
                 case .left: Task { await model.lastChannel() }
-                case .right: model.showHUD()
+                case .right: if model.error == nil { model.stripOpen = true }
                 @unknown default: model.showHUD()
                 }
             }
             .onTapGesture {
-                if model.error == nil { model.guideOpen.toggle() }
+                if model.error == nil, !model.stripOpen { model.guideOpen.toggle() }
             }
             .onPlayPauseCommand { model.togglePause() }
             .onExitCommand {
-                if model.guideOpen { model.guideOpen = false } else { close() }
+                if model.stripOpen {
+                    model.stripOpen = false
+                } else if model.guideOpen {
+                    model.guideOpen = false
+                } else {
+                    close()
+                }
             }
         #elseif os(macOS)
         content

@@ -35,6 +35,9 @@ final class PlayerModel {
         ended = false
         resumeApplied = presentation.startTicks == 0
         let item = AVPlayerItem(url: presentation.url)
+        #if os(tvOS)
+        describe(item)
+        #endif
         player.replaceCurrentItem(with: item)
         player.play()
         // The first periodic report comes 15 s after the start report.
@@ -133,6 +136,20 @@ final class PlayerModel {
         }
     }
 
+    #if os(tvOS)
+    /// Fills the title line and Info tab, then adds the poster when it arrives.
+    private func describe(_ item: AVPlayerItem) {
+        let shown = presentation.item
+        item.externalMetadata = PlayerMetadata.items(for: PlayerInfo(item: shown))
+        guard let poster = account.client.posterURL(shown, width: 600) else { return }
+        watchers.append(Task { [weak item] in
+            guard let (data, _) = try? await URLSessionTransport.defaultSession.data(from: poster), !Task.isCancelled,
+                  let item else { return }
+            item.externalMetadata.append(PlayerMetadata.artwork(data))
+        })
+    }
+    #endif
+
     func select(_ track: SubtitleTrack?) {
         subtitleTask?.cancel()
         subtitleTask = nil
@@ -203,12 +220,15 @@ struct VideoPlayerView: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             Color.black.ignoresSafeArea()
+            #if os(tvOS)
+            TVPlayerController(model: model)
+                .ignoresSafeArea()
+            #else
             // The overlay closure is display-only; interactive controls sit in the ZStack above.
             VideoPlayer(player: model.player) {
-                subtitleOverlay
+                SubtitleLayer(model: model)
             }
             .ignoresSafeArea()
-            #if !os(tvOS)
             controls
             #endif
             if let countdown, let next = model.nextEpisode {
@@ -255,23 +275,6 @@ struct VideoPlayerView: View {
     private func close() {
         playback.screen = nil
         dismiss()
-    }
-
-    @ViewBuilder
-    private var subtitleOverlay: some View {
-        VStack {
-            Spacer()
-            if let text = model.subtitleText {
-                Text(text)
-                    .font(.system(size: Theme.body * 1.5, weight: .medium))
-                    .multilineTextAlignment(.center)
-                    .foregroundStyle(.white)
-                    .padding(.horizontal, 16).padding(.vertical, 8)
-                    .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
-                    .padding(.bottom, 96)
-                    .accessibilityLabel("Subtitle: \(text)")
-            }
-        }
     }
 
     /// Close and subtitle controls above the system player, pointer and touch platforms only.
@@ -361,5 +364,27 @@ struct UnplayableView: View {
             dismiss()
         }
         #endif
+    }
+}
+
+/// The active cue, drawn over the video. Display only.
+struct SubtitleLayer: View {
+    var model: PlayerModel
+
+    var body: some View {
+        VStack {
+            Spacer()
+            if let text = model.subtitleText {
+                Text(text)
+                    .font(.system(size: Theme.body * 1.5, weight: .medium))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.bottom, 96)
+                    .accessibilityLabel("Subtitle: \(text)")
+            }
+        }
+        .allowsHitTesting(false)
     }
 }

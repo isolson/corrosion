@@ -31,6 +31,19 @@ public final class CorrosionClient: Sendable {
         return c.string ?? "\(baseURL.absoluteString)/#/connect"
     }
 
+    /// The approval page with `code` filled in, for a browser sheet on this device where the person
+    /// signs in with a passkey. `return=corrosion` asks the page to finish at `corrosion://connected`.
+    /// Nil for http: passkeys need HTTPS with a trusted certificate.
+    public func approvalURL(code: String) -> URL? {
+        guard baseURL.scheme?.lowercased() == "https" else { return nil }
+        var c = URLComponents()
+        c.scheme = "https"
+        c.host = baseURL.host
+        c.port = baseURL.port
+        c.fragment = "/connect?code=\(code)&return=corrosion"
+        return c.url
+    }
+
     // MARK: Sign-in
 
     public func publicInfo() async throws -> PublicInfo {
@@ -61,7 +74,7 @@ public final class CorrosionClient: Sendable {
 
     public func items(type: ItemType? = nil, sortBy: String = "SortName", descending: Bool = false,
                       startIndex: Int = 0, limit: Int = 60, nameStartsWith: String? = nil, nameLessThan: String? = nil,
-                      genreIds: [String] = [], favoritesOnly: Bool = false) async throws -> ItemPage {
+                      genreIds: [String] = [], favoritesOnly: Bool = false, seed: String? = nil) async throws -> ItemPage {
         var q: [String: String] = [
             "Recursive": "true", "SortBy": sortBy, "SortOrder": descending ? "Descending" : "Ascending",
             "StartIndex": String(startIndex), "Limit": String(limit),
@@ -71,6 +84,8 @@ public final class CorrosionClient: Sendable {
         if let nameLessThan { q["NameLessThan"] = nameLessThan }
         if !genreIds.isEmpty { q["GenreIds"] = genreIds.joined(separator: ",") }
         if favoritesOnly { q["IsFavorite"] = "true" }
+        // With SortBy=Random, the same seed returns the same order; older servers ignore it.
+        if let seed { q["Seed"] = seed }
         return try await get("Items", query: q)
     }
 
@@ -182,7 +197,8 @@ public final class CorrosionClient: Sendable {
         guard info.errorCode == nil, let source = info.mediaSources.first else { throw CorrosionError.incompatible }
         let path = source.directStreamUrl ?? "/Videos/\(item.id)/stream?Static=true"
         guard let url = absolute(path, extra: token.map { ["api_key": $0] } ?? [:]) else { throw CorrosionError.invalidURL }
-        let subtitles = source.mediaStreams.filter { $0.type == "Subtitle" && $0.isExternal }
+        // A subtitle with a DeliveryUrl is deliverable as WebVTT, sidecar or embedded text.
+        let subtitles = source.mediaStreams.filter { $0.type == "Subtitle" && $0.deliveryUrl != nil }
             .compactMap { stream -> SubtitleTrack? in
                 guard let delivery = stream.deliveryUrl, let url = absolute(delivery, extra: token.map { ["api_key": $0] } ?? [:]) else { return nil }
                 return SubtitleTrack(id: stream.index, label: stream.label, url: url)
@@ -198,6 +214,9 @@ public final class CorrosionClient: Sendable {
         do {
             info = try await send("Items/\(channel.id)/PlaybackInfo", method: "POST", body: request)
         } catch CorrosionError.http(let code) where code == 502 || code == 504 {
+            throw CorrosionError.channelUnavailable
+        } catch CorrosionError.rateLimited {
+            // On a tune, 429 means every provider slot is busy, not too many sign-in attempts.
             throw CorrosionError.channelUnavailable
         }
         guard let source = info.mediaSources.first, let lease = source.liveStreamId,
@@ -238,6 +257,19 @@ public final class CorrosionClient: Sendable {
     public func upcomingPrograms(from date: Date, limit: Int) async throws -> [Item] {
         let page: ItemPage = try await get("LiveTv/Programs", query: ["MinStartDate": Format.rfc3339(date), "Limit": String(limit)])
         return page.items
+    }
+
+    /// Every programme on any channel that overlaps [start, end], fetched in pages.
+    public func programs(overlapping start: Date, until end: Date, pageSize: Int = 1000) async throws -> [Item] {
+        var out: [Item] = []
+        while true {
+            let page: ItemPage = try await get("LiveTv/Programs", query: [
+                "MinEndDate": Format.rfc3339(start), "MaxStartDate": Format.rfc3339(end),
+                "StartIndex": String(out.count), "Limit": String(pageSize),
+            ])
+            out += page.items
+            if page.items.isEmpty || out.count >= page.totalRecordCount { return out }
+        }
     }
 
     // MARK: Transport

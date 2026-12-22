@@ -236,6 +236,7 @@ struct DetailView: View {
                 }
                 .scrollIndicators(.hidden)
                 .scrollClipDisabled()
+                .focusSectionIfAvailable()
             }
             let episodes = model.seasonEpisodes
             if model.loaded, episodes.isEmpty {

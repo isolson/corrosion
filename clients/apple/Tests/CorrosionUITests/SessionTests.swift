@@ -7,7 +7,13 @@ import Testing
 final class ScriptedTransport: Transport, @unchecked Sendable {
     private let lock = NSLock()
     private var replies: [String: [(Int, String)]] = [:]
+    private var delays: [String: Duration] = [:]
     private(set) var calls: [String] = []
+
+    /// Holds every reply to "METHOD /path" for `duration`, to model a request still in flight.
+    func delay(_ method: String, _ path: String, by duration: Duration) {
+        lock.withLock { delays["\(method) \(path)"] = duration }
+    }
 
     func respond(_ method: String, _ path: String, status: Int = 200, body: String = "{}") {
         lock.withLock { replies["\(method) \(path)", default: []].append((status, body)) }
@@ -22,6 +28,7 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
             replies[key] = queue.isEmpty ? [first] : queue
             return first
         }
+        if let delay = lock.withLock({ delays[key] }) { try await Task.sleep(for: delay) }
         if status == 599 { throw URLError(.cannotConnectToHost) }
         return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }
@@ -135,6 +142,40 @@ let me = "{\"Id\":\"u1\",\"Name\":\"house\",\"Policy\":{\"IsAdministrator\":fals
         model.cancel()
         #expect(model.phase == .idle)
         #expect(session.account == nil)
+    }
+
+    @Test func passkeySignInOpensTheApprovalPageForTheCode() async throws {
+        let t = ScriptedTransport()
+        t.respond("POST", "/QuickConnect/Initiate", body: "{\"Code\":\"424242\",\"Secret\":\"s\"}")
+        t.respond("GET", "/QuickConnect/Connect", body: "{\"Secret\":\"s\",\"Code\":\"424242\",\"Authenticated\":false}")
+        t.respond("GET", "/QuickConnect/Connect", body: "{\"Secret\":\"s\",\"Code\":\"424242\",\"Authenticated\":true}")
+        t.respond("POST", "/Users/AuthenticateWithQuickConnect", body: "{\"AccessToken\":\"tv\",\"User\":\(me)}")
+        let (session, _, _) = makeSession(t)
+        let model = SignInModel(session: session, pollInterval: .milliseconds(50))
+        model.serverText = "https://tv.example.com"
+        #expect(model.passkeyURL == nil)
+        model.startQuickConnect(viaPasskey: true)
+        for _ in 0..<200 where model.phase == .busy {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.passkeyURL?.absoluteString == "https://tv.example.com#/connect?code=424242&return=corrosion")
+        for _ in 0..<200 where session.account == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(session.account?.client.token == "tv", "the app signs in through its own polling")
+        #expect(model.passkeyURL == nil, "the sheet closes once signed in")
+        #expect(!model.viaPasskey)
+    }
+
+    @Test func passkeySignInNeedsHTTPS() {
+        let t = ScriptedTransport()
+        let (session, _, _) = makeSession(t)
+        let model = SignInModel(session: session)
+        model.serverText = "http://10.0.0.5:8097"
+        model.startQuickConnect(viaPasskey: true)
+        #expect(model.error == "Passkeys need an https:// server address. Connect with a code instead.")
+        #expect(model.phase == .idle)
+        #expect(t.calls.isEmpty)
     }
 
     @Test func expiredSecretEndsPollingWithAClearMessage() async throws {
@@ -414,7 +455,7 @@ private func makeDelayedAccount(_ t: DelayedTransport, liveTv: Bool = true) thro
         #expect(bhCache.misses == 3)
 
         // Create a valid 1x1 PNG once for ArtworkCache coalescing + hit-rate test
-        let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+aK1EAAAAASUVORK5CYII="
+        let pngBase64 = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP4z8DwHwAFAAH/VscvDQAAAABJRU5ErkJggg=="
         let pngData = try #require(Data(base64Encoded: pngBase64))
         let fetchCount = NSLockBox(0)
         let artCache = ArtworkCache(countLimit: 10, totalCostLimit: 1 << 20) { _ in

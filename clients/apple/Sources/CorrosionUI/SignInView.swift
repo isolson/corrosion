@@ -1,7 +1,8 @@
 import CorrosionKit
 import SwiftUI
 
-/// Quick Connect first; app password behind one disclosure.
+/// Quick Connect first; app password behind one disclosure. On iPhone, iPad and Mac a passkey
+/// approves the same code in a browser sheet on this device.
 @MainActor @Observable
 final class SignInModel {
     enum Phase: Equatable {
@@ -13,8 +14,12 @@ final class SignInModel {
     var serverText = ""
     var username = ""
     var password = ""
-    var phase: Phase = .idle
+    var phase: Phase = .idle {
+        didSet { if phase == .idle { viaPasskey = false } }
+    }
     var error: String?
+    /// The code is being approved with a passkey in this device's browser sheet.
+    private(set) var viaPasskey = false
     var server: URL?
 
     private let session: SessionModel
@@ -32,13 +37,24 @@ final class SignInModel {
 
     var canStart: Bool { phase == .idle && !serverText.trimmingCharacters(in: .whitespaces).isEmpty }
 
-    func startQuickConnect() {
+    /// The approval page for the browser sheet, while a passkey sign-in waits.
+    var passkeyURL: URL? {
+        guard viaPasskey, case .waiting(let code) = phase, let server else { return nil }
+        return session.client(for: server).approvalURL(code: code)
+    }
+
+    func startQuickConnect(viaPasskey: Bool = false) {
         guard case .success(let url) = ServerAddress.parse(serverText) else {
             error = CorrosionError.invalidURL.message
             return
         }
+        if viaPasskey, url.scheme?.lowercased() != "https" {
+            error = "Passkeys need an https:// server address. Connect with a code instead."
+            return
+        }
         error = nil
         server = url
+        self.viaPasskey = viaPasskey
         phase = .busy
         polling?.cancel()
         polling = Task { [weak self] in
@@ -99,6 +115,9 @@ struct SignInView: View {
     @Environment(SessionModel.self) private var session
     @State private var model: SignInModel
     @State private var showPassword = false
+    #if os(iOS) || os(macOS)
+    @State private var browser = BrowserApproval()
+    #endif
 
     init(session: SessionModel) {
         _model = State(initialValue: SignInModel(session: session))
@@ -124,7 +143,18 @@ struct SignInView: View {
             .frame(maxWidth: .infinity)
         }
         .background(Theme.canvas.ignoresSafeArea())
+        #if os(iOS) || os(macOS)
+        .onChange(of: model.passkeyURL) { _, url in
+            // Closing the sheet keeps the code on screen, so another device can still approve it.
+            if let url { browser.open(url) {} } else { browser.cancel() }
+        }
+        .onDisappear {
+            browser.cancel()
+            model.cancel()
+        }
+        #else
         .onDisappear { model.cancel() }
+        #endif
     }
 
     private var sheetWidth: CGFloat {
@@ -161,6 +191,22 @@ struct SignInView: View {
             if !model.serverText.isEmpty, model.phase == .idle, session.recentServers.count > 1 {
                 recentServers
             }
+            #if os(iOS) || os(macOS)
+            Button {
+                model.startQuickConnect(viaPasskey: true)
+            } label: {
+                Label("Sign in with Passkey", systemImage: "person.badge.key.fill").frame(maxWidth: .infinity)
+            }
+            .playPillStyle()
+            .disabled(!model.canStart)
+            Button {
+                model.startQuickConnect()
+            } label: {
+                Label("Connect with a code", systemImage: "tv").frame(maxWidth: .infinity)
+            }
+            .glassPillStyle()
+            .disabled(!model.canStart)
+            #else
             Button {
                 model.startQuickConnect()
             } label: {
@@ -168,6 +214,7 @@ struct SignInView: View {
             }
             .playPillStyle()
             .disabled(!model.canStart)
+            #endif
             Button {
                 withAnimation { showPassword.toggle() }
             } label: {
@@ -235,6 +282,12 @@ struct SignInView: View {
             .font(.system(size: Theme.body))
             .multilineTextAlignment(.center)
             ProgressView().tint(Theme.text2).accessibilityLabel("Waiting for approval")
+            #if os(iOS) || os(macOS)
+            if let url = model.passkeyURL {
+                Button { browser.open(url) {} } label: { Label("Sign in with Passkey", systemImage: "person.badge.key.fill") }
+                    .playPillStyle()
+            }
+            #endif
             Button { model.cancel() } label: { Label("Cancel", systemImage: "xmark") }.glassPillStyle()
         }
         .padding(28)

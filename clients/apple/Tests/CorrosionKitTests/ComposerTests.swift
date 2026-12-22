@@ -39,9 +39,35 @@ import Testing
             item("c", "Movie", genres: ["Drama", "Action"]), item("d", "Movie", genres: ["Action"]),
             item("e", "Movie", genres: ["Action"]), item("f", "Movie", genres: ["Zebra"]),
         ]
-        let shelves = HomeComposer.genreShelves(items)
+        let shelves = HomeComposer.genreShelves(items, day: "2026-12-20")
         #expect(shelves.map(\.title) == ["Action", "Drama"])
         #expect(shelves[1].items.count == 3)
+    }
+
+    @Test func stackedGenreShelvesDoNotRepeatTheirFirstCards() {
+        // Ten blockbusters in three genres, plus ten more titles in each genre alone.
+        let shared = (1...10).map { item("b\($0)", "Movie", genres: ["Action", "Adventure", "Science Fiction"]) }
+        let solo = ["Action", "Adventure", "Science Fiction"].flatMap { genre in
+            (1...10).map { item("\(genre.prefix(3))\($0)", "Movie", genres: [genre]) }
+        }
+        let featured = Array(shared.prefix(3))
+        let shelves = HomeComposer.genreShelves(shared + solo, day: "2026-12-20", featured: featured, lead: 6)
+        #expect(shelves.map(\.title) == ["Action", "Adventure", "Science Fiction"])
+        var lead = Set(featured.map(\.id))
+        for shelf in shelves {
+            let first = shelf.items.prefix(6).map(\.id)
+            #expect(lead.isDisjoint(with: first), "\(shelf.title) repeats a card shown earlier")
+            lead.formUnion(first)
+            #expect(shelf.items.count == 20, "every title stays in each of its genres")
+        }
+        // Stable for the day, different the next day.
+        let again = HomeComposer.genreShelves(shared + solo, day: "2026-12-20", featured: featured, lead: 6)
+        #expect(again.map { $0.items.map(\.id) } == shelves.map { $0.items.map(\.id) })
+        let tomorrow = HomeComposer.genreShelves(shared + solo, day: "2026-12-21", featured: featured, lead: 6)
+        #expect(tomorrow.map { $0.items.map(\.id) } != shelves.map { $0.items.map(\.id) })
+        // The same titles in any fetch order give the same shelves.
+        let reordered = HomeComposer.genreShelves((shared + solo).reversed(), day: "2026-12-20", featured: featured, lead: 6)
+        #expect(reordered.map { $0.items.map(\.id) } == shelves.map { $0.items.map(\.id) })
     }
 
     @Test func metadataAndCaptions() {
@@ -58,6 +84,75 @@ import Testing
         #expect(abs(episode.progress - 0.2) < 0.001)
         #expect(Format.clock(3723) == "1:02:03")
         #expect(Format.clock(59) == "0:59")
+    }
+
+    @Test func rankMatchesTheSharedVectors() {
+        // FNV-1a 64 over UTF-8, then one SplitMix64 step. Every client and the server use these values.
+        #expect(HomeComposer.rank("2026-12-21|Drama|m1") == 13_204_314_138_053_317_407)
+        #expect(HomeComposer.rank("2026-12-21|Drama|m2") == 14_845_257_111_727_424_823)
+        #expect(HomeComposer.rank("2026-12-21|m1") == 9_941_058_526_492_039_250)
+        #expect(HomeComposer.rank("") == 14_087_677_454_934_409_008)
+    }
+
+    @Test func aNewTitleTakesItsOwnSpotWithoutMovingTheOthers() {
+        let drama = (1...8).map { item("m\($0)", "Movie", genres: ["Drama"]) }
+        let before = HomeComposer.genreShelves(drama, day: "2026-12-21")
+        #expect(before.first?.items.map(\.id) == ["m6", "m8", "m5", "m4", "m7", "m3", "m1", "m2"])
+        let after = HomeComposer.genreShelves(drama + [item("m9", "Movie", genres: ["Drama"])], day: "2026-12-21")
+        #expect(after.first?.items.map(\.id) == ["m6", "m8", "m5", "m9", "m4", "m7", "m3", "m1", "m2"])
+    }
+
+    @Test func randomSampleCarriesTheSeed() async throws {
+        let t = MockTransport()
+        t.respond("GET", "/Items", body: "{\"Items\":[],\"TotalRecordCount\":0}")
+        _ = try await CorrosionClient.mock(t).items(type: .movie, sortBy: "Random", limit: 300, seed: "2026-12-21")
+        let query = try #require(t.requests("GET", "/Items").first).query
+        #expect(query["SortBy"] == "Random")
+        #expect(query["Seed"] == "2026-12-21")
+        #expect(query["Limit"] == "300")
+    }
+
+    @Test func playerInfoFillsTheTitleLineAndInfoTab() {
+        let movie = Fixtures.decode("""
+        {"Id":"m","Name":"Harbor Lights","Type":"Movie","ProductionYear":2023,"OfficialRating":"PG-13","Overview":"A keeper's last summer.","Genres":["Drama","Romance","Noir","Extra"]}
+        """)
+        let info = PlayerInfo(item: movie)
+        #expect(info.title == "Harbor Lights")
+        #expect(info.subtitle == "2023 · PG-13")
+        #expect(info.description == "A keeper's last summer.")
+        #expect(info.rating == "PG-13")
+        #expect(info.genre == "Drama, Romance, Noir")
+        let episode = Fixtures.decode("""
+        {"Id":"e","Name":"Undertow","Type":"Episode","SeriesName":"Tides","ParentIndexNumber":2,"IndexNumber":3,"Overview":""}
+        """)
+        let episodeInfo = PlayerInfo(item: episode)
+        #expect(episodeInfo.title == "Tides")
+        #expect(episodeInfo.subtitle == "S2 E3 · Undertow")
+        #expect(episodeInfo.description == nil)
+        #expect(episodeInfo.genre == nil)
+    }
+
+    @Test func rowCaptionSkipsZeroRuntimes() {
+        let series = Fixtures.decode("""
+        {"Id":"s","Name":"Arrested Development","Type":"Series","ProductionYear":2003,"OfficialRating":"TV-14","RunTimeTicks":0,"Genres":["Comedy"]}
+        """)
+        #expect(series.rowCaption == "2003 · TV-14 · Comedy")
+        let movie = Fixtures.decode("""
+        {"Id":"m","Name":"Harbor Lights","Type":"Movie","ProductionYear":2023,"RunTimeTicks":70800000000}
+        """)
+        #expect(movie.rowCaption == "2023 · 1 h 58 min")
+        let episode = Fixtures.decode("""
+        {"Id":"e","Name":"Pilot","Type":"Episode","RunTimeTicks":13200000000}
+        """)
+        #expect(episode.rowCaption == "22 min")
+        let short = Fixtures.decode("""
+        {"Id":"x","Name":"Teaser","Type":"Episode","RunTimeTicks":300000000}
+        """)
+        #expect(short.rowCaption == nil)
+        let bare = Fixtures.decode("""
+        {"Id":"b","Name":"Bare","Type":"Series"}
+        """)
+        #expect(bare.rowCaption == nil)
     }
 
     @Test func episodeOrderAndNextEpisode() {
@@ -311,5 +406,13 @@ import Testing
         let identity = ClientIdentity(clientName: "Corrosion macOS", deviceName: "Mac", deviceId: "d", version: "1")
         #expect(CorrosionClient(baseURL: URL(string: "http://10.0.0.5:8097")!, identity: identity).connectAddress == "http://10.0.0.5:8097#/connect")
         #expect(CorrosionClient(baseURL: URL(string: "https://tv.example.com")!, identity: identity).connectAddress == "https://tv.example.com#/connect")
+    }
+
+    @Test func approvalURLCarriesTheCodeAndNeedsHTTPS() {
+        let identity = ClientIdentity(clientName: "Corrosion iOS", deviceName: "Phone", deviceId: "d", version: "1")
+        let secure = CorrosionClient(baseURL: URL(string: "https://tv.example.com:8443/")!, identity: identity)
+        #expect(secure.approvalURL(code: "123456")?.absoluteString == "https://tv.example.com:8443#/connect?code=123456&return=corrosion")
+        let plain = CorrosionClient(baseURL: URL(string: "http://10.0.0.5:8097")!, identity: identity)
+        #expect(plain.approvalURL(code: "123456") == nil, "passkeys need HTTPS")
     }
 }

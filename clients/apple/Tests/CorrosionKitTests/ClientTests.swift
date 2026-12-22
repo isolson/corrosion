@@ -69,14 +69,16 @@ import Testing
         t.respond("POST", "/Items/m1/PlaybackInfo", body: """
         {"PlaySessionId":"ps1","MediaSources":[{"Id":"m1","Container":"mp4","SupportsDirectPlay":true,
           "DirectStreamUrl":"/Videos/m1/stream?Static=true",
-          "MediaStreams":[{"Index":0,"Type":"Video","Codec":"h264"},{"Index":2,"Type":"Subtitle","IsExternal":true,"Language":"eng","DeliveryUrl":"/Videos/m1/m1/Subtitles/2/Stream.vtt"}]}]}
+          "MediaStreams":[{"Index":0,"Type":"Video","Codec":"h264"},{"Index":2,"Type":"Subtitle","IsExternal":true,"Language":"eng","DeliveryUrl":"/Videos/m1/m1/Subtitles/2/Stream.vtt"},
+            {"Index":3,"Type":"Subtitle","IsExternal":false,"Codec":"subrip","Language":"spa","DeliveryMethod":"External","DeliveryUrl":"/Videos/m1/m1/Subtitles/3/Stream.vtt"},
+            {"Index":4,"Type":"Subtitle","IsExternal":false,"Codec":"PGSSUB","Language":"fra"}]}]}
         """)
         let item = Fixtures.decode(Fixtures.item("m1", name: "Harbor Lights", type: "Movie", position: 1_200_000_000))
         let p = try await CorrosionClient.mock(t).presentation(for: item)
         #expect(p.url.absoluteString == "https://tv.example.com/Videos/m1/stream?Static=true&api_key=tok-123")
         #expect(p.startTicks == 1_200_000_000)
         #expect(p.playSessionId == "ps1")
-        #expect(p.subtitles.count == 1)
+        #expect(p.subtitles.map(\.id) == [2, 3], "embedded text with a DeliveryUrl is listed; image subtitles without one are not")
         #expect(p.subtitles.first?.url.absoluteString == "https://tv.example.com/Videos/m1/m1/Subtitles/2/Stream.vtt?api_key=tok-123")
         let body = try #require(t.requests("POST", "/Items/m1/PlaybackInfo").first).json
         let profile = try #require(body["DeviceProfile"] as? [String: Any])
@@ -114,8 +116,10 @@ import Testing
     @Test func tuneGatewayErrorsBecomeChannelUnavailable() async {
         let t = MockTransport()
         t.respond("POST", "/Items/c9/PlaybackInfo", status: 502, body: "")
+        t.respond("POST", "/Items/c9/PlaybackInfo", status: 429, body: "")
         let channel = Fixtures.decode("{\"Id\":\"c9\",\"Name\":\"Dead\",\"Type\":\"TvChannel\"}")
         await #expect(throws: CorrosionError.channelUnavailable) { _ = try await CorrosionClient.mock(t).tune(channel) }
+        await #expect(throws: CorrosionError.channelUnavailable, "429: provider slots full") { _ = try await CorrosionClient.mock(t).tune(channel) }
         #expect(CorrosionError.channelUnavailable.message == "Channel unavailable right now.")
     }
 

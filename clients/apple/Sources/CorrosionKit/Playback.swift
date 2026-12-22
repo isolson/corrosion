@@ -222,3 +222,24 @@ public enum EpisodeOrder {
             ?? ordered.first
     }
 }
+
+/// What the system player shows for a title: the line above the timeline and the Info tab.
+public struct PlayerInfo: Equatable, Sendable {
+    public var title: String
+    /// "S2 E3 · Undertow" for an episode, "2023 · PG-13" for anything else.
+    public var subtitle: String?
+    public var description: String?
+    public var rating: String?
+    public var genre: String?
+
+    public init(item: Item) {
+        title = item.displayTitle
+        let parts: [String] = item.type == .episode
+            ? [item.episodeCode, item.name].compactMap { $0 }
+            : [item.productionYear.map(String.init), item.officialRating].compactMap { $0 }.filter { !$0.isEmpty }
+        subtitle = parts.isEmpty ? nil : parts.joined(separator: " · ")
+        description = item.overview.flatMap { $0.isEmpty ? nil : $0 }
+        rating = item.officialRating.flatMap { $0.isEmpty ? nil : $0 }
+        genre = item.genres.isEmpty ? nil : item.genres.prefix(3).joined(separator: ", ")
+    }
+}

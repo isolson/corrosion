@@ -23,7 +23,10 @@ packages:
 targets:
   Corrosion TV:
     type: application
-    scheme: {}
+    scheme:
+      testTargets:
+        - package: Corrosion/CorrosionKitTests
+        - package: Corrosion/CorrosionUITests
     platform: tvOS
     sources: [Apps/tvOS, Apps/Shared]
     dependencies:

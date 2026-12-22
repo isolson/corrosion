@@ -237,10 +237,6 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         return min(1, max(0, Double(positionTicks) / Double(runTimeTicks)))
     }
 
-    public var externalSubtitles: [MediaStream] {
-        mediaStreams.filter { $0.type == "Subtitle" && $0.isExternal && $0.deliveryUrl != nil }
-    }
-
     /// "S2 E3" for an episode.
     public var episodeCode: String? {
         guard type == .episode else { return nil }
@@ -259,6 +255,16 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         if let runTimeTicks, runTimeTicks >= 60 * Ticks.perSecond { parts.append(Format.runtime(runTimeTicks)) }
         if !genres.isEmpty { parts.append(genres.prefix(3).joined(separator: ", ")) }
         return parts.joined(separator: " · ")
+    }
+
+    /// Caption under a wide row: an episode's runtime, the metadata line for anything else.
+    /// Runtimes under a minute (a series reports 0) are left out.
+    public var rowCaption: String? {
+        if type == .episode {
+            guard let runTimeTicks, runTimeTicks >= 60 * Ticks.perSecond else { return nil }
+            return Format.runtime(runTimeTicks)
+        }
+        return metadataLine.isEmpty ? nil : metadataLine
     }
 
     /// Context line under an Up Next card.

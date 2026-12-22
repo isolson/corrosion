@@ -19,6 +19,8 @@ final class HomeModel {
     var recentPreview: [Item] = []
     var genres: [Shelf] = []
     var total = 0
+    /// The day's seeded library sample for the genre shelves: the same 300 titles all day on every client.
+    private var genrePool: (day: String, items: [Item])?
 
     init(tab: LibraryTab, account: SessionModel.Account) {
         self.tab = tab
@@ -34,6 +36,9 @@ final class HomeModel {
             async let pool = try? client.items(type: tab.itemType, sortBy: "SortName", limit: 100)
             async let latest = try? client.latest(type: tab.itemType, limit: 20)
             async let resume = try? client.resume()
+            let day = HomeComposer.daySeed()
+            let needsSample = genrePool?.day != day
+            async let sample: ItemPage? = needsSample ? (try? await client.items(type: tab.itemType, sortBy: "Random", limit: 300, seed: day)) : nil
             async let nextUp: [Item]? = tab == .shows ? (try? await client.nextUp()) : nil
             let page = try await primary
             let titles = HomeComposer.titles(page.items)
@@ -41,9 +46,12 @@ final class HomeModel {
             recentPreview = Array(titles.prefix(24))
             total = page.totalRecordCount
             let heroPool = HomeComposer.titles(await pool?.items ?? titles)
-            hero = HomeComposer.heroSlides(pool: heroPool, latest: await latest ?? [], day: HomeComposer.daySeed())
+            hero = HomeComposer.heroSlides(pool: heroPool, latest: await latest ?? [], day: day)
             upNext = HomeComposer.upNext(tab: tab, resume: await resume ?? [], nextUp: await nextUp ?? [])
-            genres = HomeComposer.genreShelves(titles)
+            if let fresh = await sample { genrePool = (day, HomeComposer.titles(fresh.items)) }
+            var seen = Set<String>()
+            let genreSource = ((genrePool?.items ?? []) + titles).filter { seen.insert($0.id).inserted }
+            genres = HomeComposer.genreShelves(genreSource, day: day, featured: hero + upNext + Array(titles.prefix(6)))
             failure = nil
             phase = .ready
         } catch {

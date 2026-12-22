@@ -144,6 +144,40 @@ let me = "{\"Id\":\"u1\",\"Name\":\"house\",\"Policy\":{\"IsAdministrator\":fals
         #expect(session.account == nil)
     }
 
+    @Test func passkeySignInOpensTheApprovalPageForTheCode() async throws {
+        let t = ScriptedTransport()
+        t.respond("POST", "/QuickConnect/Initiate", body: "{\"Code\":\"424242\",\"Secret\":\"s\"}")
+        t.respond("GET", "/QuickConnect/Connect", body: "{\"Secret\":\"s\",\"Code\":\"424242\",\"Authenticated\":false}")
+        t.respond("GET", "/QuickConnect/Connect", body: "{\"Secret\":\"s\",\"Code\":\"424242\",\"Authenticated\":true}")
+        t.respond("POST", "/Users/AuthenticateWithQuickConnect", body: "{\"AccessToken\":\"tv\",\"User\":\(me)}")
+        let (session, _, _) = makeSession(t)
+        let model = SignInModel(session: session, pollInterval: .milliseconds(50))
+        model.serverText = "https://tv.example.com"
+        #expect(model.passkeyURL == nil)
+        model.startQuickConnect(viaPasskey: true)
+        for _ in 0..<200 where model.phase == .busy {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(model.passkeyURL?.absoluteString == "https://tv.example.com#/connect?code=424242&return=corrosion")
+        for _ in 0..<200 where session.account == nil {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(session.account?.client.token == "tv", "the app signs in through its own polling")
+        #expect(model.passkeyURL == nil, "the sheet closes once signed in")
+        #expect(!model.viaPasskey)
+    }
+
+    @Test func passkeySignInNeedsHTTPS() {
+        let t = ScriptedTransport()
+        let (session, _, _) = makeSession(t)
+        let model = SignInModel(session: session)
+        model.serverText = "http://10.0.0.5:8097"
+        model.startQuickConnect(viaPasskey: true)
+        #expect(model.error == "Passkeys need an https:// server address. Connect with a code instead.")
+        #expect(model.phase == .idle)
+        #expect(t.calls.isEmpty)
+    }
+
     @Test func expiredSecretEndsPollingWithAClearMessage() async throws {
         let t = ScriptedTransport()
         t.respond("POST", "/QuickConnect/Initiate", body: "{\"Code\":\"424242\",\"Secret\":\"s\"}")

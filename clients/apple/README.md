@@ -46,6 +46,8 @@ Enable the iCloud capability with Key-value storage on the tvOS and iOS targets 
 2. On a phone, open that page, enter the code and approve. The app polls every 2 s and signs in.
 3. Fallback: "Use an app password" with a user name and a password made on the web under Connect a TV.
 
+On iPhone, iPad and Mac, **Sign in with Passkey** does steps 1 and 2 on the same device: the app starts the code and opens `https://<host>/#/connect?code=<code>&return=corrosion` in a system browser sheet (`ASWebAuthenticationSession`), which shares the device's passkeys and browser sign-in. The person approves there; the app signs in through its own polling, so no token passes through a URL. It needs an `https://` server with a trusted certificate. Closing the sheet keeps the code on screen for another device.
+
 A session saved on one device appears on the person's other Apple devices through iCloud Keychain. Recent servers and the last user name sync through iCloud key-value storage.
 
 ## Platform behavior

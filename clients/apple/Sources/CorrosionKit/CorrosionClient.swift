@@ -31,6 +31,19 @@ public final class CorrosionClient: Sendable {
         return c.string ?? "\(baseURL.absoluteString)/#/connect"
     }
 
+    /// The approval page with `code` filled in, for a browser sheet on this device where the person
+    /// signs in with a passkey. `return=corrosion` asks the page to finish at `corrosion://connected`.
+    /// Nil for http: passkeys need HTTPS with a trusted certificate.
+    public func approvalURL(code: String) -> URL? {
+        guard baseURL.scheme?.lowercased() == "https" else { return nil }
+        var c = URLComponents()
+        c.scheme = "https"
+        c.host = baseURL.host
+        c.port = baseURL.port
+        c.fragment = "/connect?code=\(code)&return=corrosion"
+        return c.url
+    }
+
     // MARK: Sign-in
 
     public func publicInfo() async throws -> PublicInfo {

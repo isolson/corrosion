@@ -407,4 +407,12 @@ import Testing
         #expect(CorrosionClient(baseURL: URL(string: "http://10.0.0.5:8097")!, identity: identity).connectAddress == "http://10.0.0.5:8097#/connect")
         #expect(CorrosionClient(baseURL: URL(string: "https://tv.example.com")!, identity: identity).connectAddress == "https://tv.example.com#/connect")
     }
+
+    @Test func approvalURLCarriesTheCodeAndNeedsHTTPS() {
+        let identity = ClientIdentity(clientName: "Corrosion iOS", deviceName: "Phone", deviceId: "d", version: "1")
+        let secure = CorrosionClient(baseURL: URL(string: "https://tv.example.com:8443/")!, identity: identity)
+        #expect(secure.approvalURL(code: "123456")?.absoluteString == "https://tv.example.com:8443#/connect?code=123456&return=corrosion")
+        let plain = CorrosionClient(baseURL: URL(string: "http://10.0.0.5:8097")!, identity: identity)
+        #expect(plain.approvalURL(code: "123456") == nil, "passkeys need HTTPS")
+    }
 }

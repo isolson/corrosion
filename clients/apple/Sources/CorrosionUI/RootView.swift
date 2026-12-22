@@ -49,12 +49,13 @@ public struct RootView: View {
             ToastView(toast: $session.toast)
         }
         .animation(.easeInOut(duration: 0.22), value: session.toast)
+        // Inside the environment modifiers: the presenter and the player read both objects.
+        .playerPresentation()
         .environment(session)
         .environment(playback)
         .preferredColorScheme(.dark)
         .tint(Theme.text)
         .task { await session.restore() }
-        .playerPresentation()
     }
 }
 

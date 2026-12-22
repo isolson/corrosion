@@ -13,6 +13,7 @@ mod playback;
 mod scan;
 mod search;
 mod setup;
+mod subtitles;
 #[cfg(feature = "live-tv")]
 mod tuner;
 mod users_scale;

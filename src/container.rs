@@ -5,13 +5,13 @@ use serde_json::{Value as V, json};
 use std::{fs::File, os::unix::fs::FileExt};
 
 // Largest single header box or element read into memory.
-const LIMIT: u64 = 1 << 20;
+pub(crate) const LIMIT: u64 = 1 << 20;
 // Most sibling boxes or elements visited before giving up.
 const STEPS: usize = 256;
 // Jellyfin clients read RunTimeTicks as a signed 64-bit value.
 const MAX_TICKS: u64 = i64::MAX as u64;
 
-fn read(f: &File, at: u64, len: u64) -> Option<Vec<u8>> {
+pub(crate) fn read(f: &File, at: u64, len: u64) -> Option<Vec<u8>> {
     if len > LIMIT {
         return None;
     }
@@ -19,10 +19,10 @@ fn read(f: &File, at: u64, len: u64) -> Option<Vec<u8>> {
     f.read_exact_at(&mut buf, at).ok()?;
     Some(buf)
 }
-fn be(b: &[u8]) -> u64 {
+pub(crate) fn be(b: &[u8]) -> u64 {
     b.iter().fold(0, |n, x| n << 8 | u64::from(*x))
 }
-fn at(b: &[u8], i: usize, n: usize) -> Option<u64> {
+pub(crate) fn at(b: &[u8], i: usize, n: usize) -> Option<u64> {
     b.get(i..i.checked_add(n)?).map(be)
 }
 
@@ -64,7 +64,11 @@ pub fn mp4(f: &File, len: u64) -> Option<Tracks> {
     Some(out)
 }
 // Yield (type, body start, body end) for each box in [from, to).
-fn boxes(f: &File, from: u64, to: u64) -> impl Iterator<Item = ([u8; 4], u64, u64)> + '_ {
+pub(crate) fn boxes(
+    f: &File,
+    from: u64,
+    to: u64,
+) -> impl Iterator<Item = ([u8; 4], u64, u64)> + '_ {
     let mut pos = from;
     std::iter::from_fn(move || {
         let head = read(f, pos, 16.min(to.checked_sub(pos)?)).filter(|h| h.len() >= 8)?;
@@ -80,19 +84,20 @@ fn boxes(f: &File, from: u64, to: u64) -> impl Iterator<Item = ([u8; 4], u64, u6
     })
     .take(STEPS)
 }
-fn find(f: &File, from: u64, to: u64, path: &[&[u8; 4]]) -> Option<(u64, u64)> {
+pub(crate) fn find(f: &File, from: u64, to: u64, path: &[&[u8; 4]]) -> Option<(u64, u64)> {
     let Some((first, rest)) = path.split_first() else {
         return Some((from, to));
     };
     let (_, a, b) = boxes(f, from, to).find(|b| &&b.0 == first)?;
     find(f, a, b, rest)
 }
-fn track(f: &File, from: u64, to: u64) -> Option<V> {
+pub(crate) fn track(f: &File, from: u64, to: u64) -> Option<V> {
     let (a, b) = find(f, from, to, &[b"mdia"])?;
     let (h, _) = find(f, a, b, &[b"hdlr"])?;
     let kind = match read(f, h + 8, 4)?.as_slice() {
         b"vide" => "Video",
         b"soun" => "Audio",
+        b"sbtl" | b"text" | b"subt" => "Subtitle",
         _ => return None,
     };
     let (s, e) = find(f, a, b, &[b"minf", b"stbl", b"stsd"])?;
@@ -102,6 +107,35 @@ fn track(f: &File, from: u64, to: u64) -> Option<V> {
     let entry = entry.get(..(at(entry, 0, 4)? as usize).min(entry.len()))?;
     let fourcc = entry.get(4..8)?;
     let body = entry.get(8..)?;
+    if kind == "Subtitle" {
+        let codec = match fourcc {
+            b"tx3g" | b"text" => "mov_text".into(),
+            b"wvtt" => "webvtt".into(),
+            other => fourcc_name(other),
+        };
+        let mut s = stream(kind, &codec, None, None);
+        // mdhd packs ISO 639-2 into three 5-bit letters. Lower values are
+        // Macintosh codes, where 0 is English. Anything else, such as the
+        // unspecified 0x7FFF, is undetermined.
+        let (m, me) = find(f, a, b, &[b"mdhd"])?;
+        let head = read(f, m, (me - m).min(36))?;
+        let code = at(&head, if head.first() == Some(&1) { 32 } else { 20 }, 2);
+        let letters = code.map(|c| [10, 5, 0].map(|n| (c >> n & 0x1F) as u8));
+        s["Language"] = json!(match (code, letters) {
+            (Some(0), _) => "eng".into(),
+            (Some(0x400..), Some(l)) if l.iter().all(|x| (1..=26).contains(x)) => {
+                l.iter().map(|x| char::from(x + 0x60)).collect::<String>()
+            }
+            _ => "und".into(),
+        });
+        // FFmpeg, and so Jellyfin, reads an enabled track as the default.
+        let (t, _) = find(f, from, to, &[b"tkhd"])?;
+        s["IsDefault"] = json!(at(&read(f, t, 4)?, 3, 1)? & 1 == 1);
+        s["IsForced"] = json!(false);
+        s["IsExternal"] = json!(false);
+        s["IsTextSubtitleStream"] = json!(matches!(fourcc, b"tx3g" | b"text" | b"wvtt"));
+        return Some(s);
+    }
     if kind == "Video" {
         let codec = match fourcc {
             b"avc1" | b"avc3" => "h264",
@@ -152,7 +186,7 @@ fn fourcc_name(b: &[u8]) -> String {
     String::from_utf8_lossy(b).trim().to_ascii_lowercase()
 }
 // Find a child box body in an in-memory buffer.
-fn children<'a>(mut b: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
+pub(crate) fn children<'a>(mut b: &'a [u8], name: &[u8; 4]) -> Option<&'a [u8]> {
     while b.len() >= 8 {
         let size = (at(b, 0, 4)? as usize).clamp(8, b.len());
         if &b[4..8] == name {
@@ -226,53 +260,7 @@ fn ac3(b: &[u8], offset: usize) -> Option<u64> {
 // Matroska and WebM. Read EBML Info and Tracks; stop at the first cluster
 // and use SeekHead positions for anything not seen yet.
 pub fn mkv(f: &File, len: u64) -> Option<Tracks> {
-    let (id, start, size) = vint_head(f, 0)?;
-    if id != 0x1A45DFA3 {
-        return None;
-    }
-    let (id, seg, size) = vint_head(f, start.checked_add(size?)?)?;
-    if id != 0x18538067 {
-        return None;
-    }
-    let end = size
-        .and_then(|s| seg.checked_add(s))
-        .unwrap_or(len)
-        .min(len);
-    let (mut info, mut tracks, mut seeks) = (None, None, vec![]);
-    let mut pos = seg;
-    for _ in 0..STEPS {
-        if info.is_some() && tracks.is_some() {
-            break;
-        }
-        let Some((id, body, size)) = vint_head(f, pos).filter(|h| h.1 < end) else {
-            break;
-        };
-        let Some(size) = size else { break };
-        match id {
-            0x1549A966 => info = read(f, body, size),
-            0x1654AE6B => tracks = read(f, body, size),
-            0x114D9B74 => {
-                let head = read(f, body, size).unwrap_or_default();
-                for (_, seek) in ebml(&head).filter(|e| e.0 == 0x4DBB) {
-                    let field = |id| ebml(seek).find(|x| x.0 == id).map(|x| be(x.1));
-                    if let (Some(t), Some(off)) = (field(0x53AB), field(0x53AC)) {
-                        seeks.push((t, off))
-                    }
-                }
-            }
-            0x1F43B675 => break,
-            _ => {}
-        }
-        pos = body.checked_add(size)?;
-    }
-    let load = |want: u64| -> Option<Vec<u8>> {
-        let (_, off) = seeks.iter().find(|s| s.0 == want)?;
-        let (id, body, size) = vint_head(f, seg.checked_add(*off)?)?;
-        (id == want).then_some(())?;
-        read(f, body, size?)
-    };
-    let info = info.or_else(|| load(0x1549A966));
-    let tracks = tracks.or_else(|| load(0x1654AE6B))?;
+    let MkvHead { info, tracks, .. } = mkv_head(f, len)?;
     let mut out = Tracks {
         streams: vec![],
         ticks: 0,
@@ -322,9 +310,127 @@ pub fn mkv(f: &File, len: u64) -> Option<Tracks> {
         let audio = ebml(entry).find(|e| e.0 == 0xE1).map(|e| e.1);
         let size = video.map(|v| (uint(v, 0xB0).unwrap_or(0), uint(v, 0xBA).unwrap_or(0)));
         let channels = audio.map(|a| uint(a, 0x9F).unwrap_or(1));
-        out.streams.push(stream(kind, &codec, size, channels));
+        let mut s = stream(kind, &codec, size, channels);
+        if kind == "Subtitle" {
+            let text = |id| {
+                ebml(entry).find(|e| e.0 == id).map(|e| {
+                    String::from_utf8_lossy(e.1)
+                        .trim_end_matches('\0')
+                        .to_owned()
+                })
+            };
+            // Matroska defaults: English, default on, forced off.
+            s["Language"] = json!(text(0x22B59C).or(text(0x22B59D)).unwrap_or("eng".into()));
+            if let Some(title) = text(0x536E) {
+                s["Title"] = json!(title)
+            }
+            s["IsDefault"] = json!(uint(entry, 0x88).unwrap_or(1) == 1);
+            s["IsForced"] = json!(uint(entry, 0x55AA).unwrap_or(0) == 1);
+            s["IsExternal"] = json!(false);
+            s["IsTextSubtitleStream"] = json!(text_codec(&codec) && encoding(entry).is_some());
+        }
+        out.streams.push(s);
     }
     Some(out)
+}
+// Segment body bounds and the Info and Tracks element bodies.
+pub(crate) struct MkvHead {
+    pub seg: u64,
+    pub end: u64,
+    pub info: Option<Vec<u8>>,
+    pub tracks: Vec<u8>,
+}
+pub(crate) fn mkv_head(f: &File, len: u64) -> Option<MkvHead> {
+    let (id, start, size) = vint_head(f, 0)?;
+    if id != 0x1A45DFA3 {
+        return None;
+    }
+    let (id, seg, size) = vint_head(f, start.checked_add(size?)?)?;
+    if id != 0x18538067 {
+        return None;
+    }
+    let end = size
+        .and_then(|s| seg.checked_add(s))
+        .unwrap_or(len)
+        .min(len);
+    let (mut info, mut tracks, mut seeks) = (None, None, vec![]);
+    let mut pos = seg;
+    for _ in 0..STEPS {
+        if info.is_some() && tracks.is_some() {
+            break;
+        }
+        let Some((id, body, size)) = vint_head(f, pos).filter(|h| h.1 < end) else {
+            break;
+        };
+        let Some(size) = size else { break };
+        match id {
+            0x1549A966 => info = read(f, body, size),
+            0x1654AE6B => tracks = read(f, body, size),
+            0x114D9B74 => {
+                let head = read(f, body, size).unwrap_or_default();
+                for (_, seek) in ebml(&head).filter(|e| e.0 == 0x4DBB) {
+                    let field = |id| ebml(seek).find(|x| x.0 == id).map(|x| be(x.1));
+                    if let (Some(t), Some(off)) = (field(0x53AB), field(0x53AC)) {
+                        seeks.push((t, off))
+                    }
+                }
+            }
+            0x1F43B675 => break,
+            _ => {}
+        }
+        pos = body.checked_add(size)?;
+    }
+    let load = |want: u64| -> Option<Vec<u8>> {
+        let (_, off) = seeks.iter().find(|s| s.0 == want)?;
+        let (id, body, size) = vint_head(f, seg.checked_add(*off)?)?;
+        (id == want).then_some(())?;
+        read(f, body, size?)
+    };
+    let info = info.or_else(|| load(0x1549A966));
+    let tracks = tracks.or_else(|| load(0x1654AE6B))?;
+    Some(MkvHead {
+        seg,
+        end,
+        info,
+        tracks,
+    })
+}
+// Track content encodings the subtitle reader can undo. None for anything
+// else, such as encryption or a chain of encodings.
+pub(crate) enum Encoding {
+    Plain,
+    Zlib,
+    // Header stripping: prepend these bytes to every frame.
+    Strip(Vec<u8>),
+}
+pub(crate) fn encoding(entry: &[u8]) -> Option<Encoding> {
+    let Some((_, list)) = ebml(entry).find(|e| e.0 == 0x6D80) else {
+        return Some(Encoding::Plain);
+    };
+    let mut all = ebml(list).filter(|e| e.0 == 0x6240);
+    let (Some((_, enc)), None) = (all.next(), all.next()) else {
+        return None;
+    };
+    let uint = |b: &[u8], id, or| ebml(b).find(|e| e.0 == id).map_or(or, |e| be(e.1));
+    // Type 0 is compression. Scope bit 1 covers frame contents.
+    if uint(enc, 0x5033, 0) != 0 || uint(enc, 0x5032, 1) & 1 == 0 {
+        return None;
+    }
+    let comp = ebml(enc).find(|e| e.0 == 0x5034)?.1;
+    match uint(comp, 0x4254, 0) {
+        0 => Some(Encoding::Zlib),
+        3 => Some(Encoding::Strip(
+            ebml(comp)
+                .find(|e| e.0 == 0x4255)
+                .map(|e| e.1.to_vec())
+                .unwrap_or_default(),
+        )),
+        _ => None,
+    }
+}
+// Subtitle codecs that convert to WebVTT.
+pub(crate) fn text_codec(codec: &str) -> bool {
+    matches!(codec, "subrip" | "ass" | "webvtt" | "mov_text")
 }
 // Jellyfin codec names for Matroska codec IDs, so device profiles match.
 // Names that are already normalized map to themselves.
@@ -360,7 +466,9 @@ pub fn codec(id: &str, fourcc: Option<&str>) -> String {
         "A_ALAC" => "alac",
         "S_TEXT/UTF8" => "subrip",
         "S_TEXT/ASS" | "S_TEXT/SSA" | "S_ASS" | "S_SSA" => "ass",
-        "S_TEXT/WEBVTT" => "webvtt",
+        "S_TEXT/WEBVTT" | "D_WEBVTT/SUBTITLES" | "D_WEBVTT/CAPTIONS" | "D_WEBVTT/DESCRIPTIONS" => {
+            "webvtt"
+        }
         "S_HDMV/PGS" => "pgssub",
         "S_VOBSUB" => "dvdsub",
         _ if id.starts_with("A_AAC") => "aac",
@@ -371,7 +479,7 @@ pub fn codec(id: &str, fourcc: Option<&str>) -> String {
     name.into()
 }
 // EBML variable-length integer at b[0..]: (value, length). Keep the marker for IDs.
-fn vint(b: &[u8], id: bool) -> Option<(u64, usize)> {
+pub(crate) fn vint(b: &[u8], id: bool) -> Option<(u64, usize)> {
     let first = *b.first()?;
     let n = first.leading_zeros() as usize + 1;
     if n > 8 || (id && n > 4) {
@@ -387,7 +495,7 @@ fn vint(b: &[u8], id: bool) -> Option<(u64, usize)> {
     Some((v, n))
 }
 // Element header at file offset: (id, body offset, size or None if unknown).
-fn vint_head(f: &File, pos: u64) -> Option<(u64, u64, Option<u64>)> {
+pub(crate) fn vint_head(f: &File, pos: u64) -> Option<(u64, u64, Option<u64>)> {
     let mut b = [0; 12];
     let got = f.read_at(&mut b, pos).ok()?;
     let b = &b[..got];
@@ -396,7 +504,7 @@ fn vint_head(f: &File, pos: u64) -> Option<(u64, u64, Option<u64>)> {
     Some((id, pos + (a + c) as u64, (size != u64::MAX).then_some(size)))
 }
 // Iterate child elements of an in-memory element body.
-fn ebml(mut b: &[u8]) -> impl Iterator<Item = (u64, &[u8])> {
+pub(crate) fn ebml(mut b: &[u8]) -> impl Iterator<Item = (u64, &[u8])> {
     std::iter::from_fn(move || {
         let (id, a) = vint(b, true)?;
         let (size, c) = vint(b.get(a..)?, false)?;
@@ -443,6 +551,7 @@ mod tests {
             ("S_TEXT/ASS", "ass"),
             ("S_TEXT/SSA", "ass"),
             ("S_TEXT/WEBVTT", "webvtt"),
+            ("D_WEBVTT/SUBTITLES", "webvtt"),
             ("S_HDMV/PGS", "pgssub"),
             ("S_VOBSUB", "dvdsub"),
             // Already normalized names are stable.

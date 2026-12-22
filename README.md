@@ -44,7 +44,7 @@ Files that don't fit get fixed once, not on every play. A remux at idle priority
 Download a prebuilt static Linux binary from [Releases](https://github.com/isolson/corrosion/releases), or [build from source](#build-from-source).
 
 1. **Get the binary.** Pick `corrosion-linux-x86_64-musl` for every feature or `corrosion-core-linux-x86_64-musl` for VOD only. Verify it against `SHA256SUMS.txt`, make it executable and put it on your `PATH` as `corrosion`. If you run Jellyfin, leave it alone; Corrosion uses its own port and origin. Starting fresh? [Prepare your library and hostname](docs/HOW-TO-USE.md#starting-without-jellyfin-greenfield) first.
-2. **Configure.** Copy the [example configuration](docs/HOW-TO-USE.md#2-build-and-configure) to `~/.config/corrosion/server.json` with mode 0600. Set a private API key, a writable state path and read-only media paths. Corrosion writes `state.json`, the library index `state.json.library` and the imported metadata `state.json.meta` with mode 0600, creates a `thumb-cache` directory beside them, and adds an `artwork` directory on import.
+2. **Configure.** Copy the [example configuration](docs/HOW-TO-USE.md#2-build-and-configure) to `~/.config/corrosion/server.json` with mode 0600. Set a private API key, a writable state path and read-only media paths. Corrosion writes `state.json`, the library index `state.json.library` and the imported metadata `state.json.meta` with mode 0600, creates `thumb-cache` and `subtitle-cache` directories beside them, and adds an `artwork` directory on import.
 3. **Set the HTTPS origin and mint a setup code.** [Set up HTTPS on your private LAN](docs/HOW-TO-USE.md#https-on-a-private-lan-zero-open-ports) and put the final HTTPS URL in `origin` before you register any passkey. Then mint the one-time code. It prints once as `XXXXX-XXXXX`, lasts 24 hours and allows five attempts.
 
    ```sh
@@ -101,10 +101,9 @@ Hand this prompt to a coding agent with a local checkout and it will audit your 
    For mismatches, plan a dry run of remux-direct-play.sh on staged copies
    under nice and ionice. Copy video (-c:v copy), tag HEVC (-tag:v hvc1),
    use -movflags +faststart within the size limit, keep or convert surround
-   to E-AC-3 as needed and ensure AAC 2.0 at 192 kbps. Extract text to .srt.
-   PGS needs OCR or replacement. Archive originals. Never delete before
-   verification.
-
+   to E-AC-3 as needed and ensure AAC 2.0 at 192 kbps. Embedded text subtitles
+   play as is. PGS needs OCR or replacement. Archive originals. Never delete
+   before verification.
 3. For small in-scope Rust fixes, follow CONTRIBUTING.md. Start with a failing
    synthetic test, patch and run the feature matrix. List larger gaps and
    fallbacks.

@@ -26,6 +26,7 @@ mod library;
 #[cfg(feature = "live-tv")]
 mod live;
 mod search;
+mod subtitle;
 type Result<T = Response> = std::result::Result<T, Code>;
 type App = Arc<Server>;
 const BAD: Code = Code::BAD_REQUEST;
@@ -129,6 +130,7 @@ struct Server {
     probes: Mutex<library::Probes>,
     nfos: Mutex<library::Nfos>,
     art: library::Art,
+    subs: library::Subs,
     // Scans running now and the most ever running at once.
     #[cfg(test)]
     scans: [std::sync::atomic::AtomicUsize; 2],
@@ -162,6 +164,7 @@ impl Server {
             probes: Mutex::new(probes),
             nfos: Mutex::new(nfos),
             art: library::Art::new(&cfg.state),
+            subs: library::Subs::new(&cfg.state),
             #[cfg(feature = "live-tv")]
             live,
             db: Mutex::new(db),

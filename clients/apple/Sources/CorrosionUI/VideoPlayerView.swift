@@ -35,6 +35,7 @@ final class PlayerModel {
     private var startReport: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
     private var nextEpisodeTask: Task<Void, Never>?
+    private var statusObservation: NSKeyValueObservation?
 
     init(presentation: Presentation, account: SessionModel.Account) {
         self.presentation = presentation
@@ -94,12 +95,11 @@ final class PlayerModel {
                 await self.report(.progress, force: true)
             }
         })
-        watchers.append(Task { [weak self] in
-            guard let player = self?.player else { return }
-            for await status in player.publisher(for: \.timeControlStatus).values {
-                self?.playing = status != .paused
-            }
-        })
+        // Plain KVO: the async publisher can drop a quick play-then-pause and leave the deck on Pause.
+        // Each change reads the status afresh on the main queue, so the last one always lands.
+        statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
+            DispatchQueue.main.async { self?.playing = player.timeControlStatus != .paused }
+        }
         watchers.append(Task { [weak self] in
             guard let player = self?.player else { return }
             for await status in player.publisher(for: \.timeControlStatus).values where status == .paused {
@@ -259,6 +259,8 @@ final class PlayerModel {
         nextEpisodeTask = nil
         watchers.forEach { $0.cancel() }
         watchers = []
+        statusObservation?.invalidate()
+        statusObservation = nil
         playing = false
         await startReport?.value
         await report(.stopped, position: final)

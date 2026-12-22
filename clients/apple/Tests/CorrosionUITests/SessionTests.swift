@@ -7,7 +7,13 @@ import Testing
 final class ScriptedTransport: Transport, @unchecked Sendable {
     private let lock = NSLock()
     private var replies: [String: [(Int, String)]] = [:]
+    private var delays: [String: Duration] = [:]
     private(set) var calls: [String] = []
+
+    /// Holds every reply to "METHOD /path" for `duration`, to model a request still in flight.
+    func delay(_ method: String, _ path: String, by duration: Duration) {
+        lock.withLock { delays["\(method) \(path)"] = duration }
+    }
 
     func respond(_ method: String, _ path: String, status: Int = 200, body: String = "{}") {
         lock.withLock { replies["\(method) \(path)", default: []].append((status, body)) }
@@ -22,6 +28,7 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
             replies[key] = queue.isEmpty ? [first] : queue
             return first
         }
+        if let delay = lock.withLock({ delays[key] }) { try await Task.sleep(for: delay) }
         if status == 599 { throw URLError(.cannotConnectToHost) }
         return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)
     }

@@ -52,6 +52,23 @@ import Testing
         #expect(preview.tune == nil)
     }
 
+    @Test func aTuneSupersededInFlightClosesItsLeaseWhenItArrives() async throws {
+        let (t, account, c1, c2) = try setUp()
+        t.delay("POST", "/Items/c1/PlaybackInfo", by: .milliseconds(150))
+        let preview = GuidePreview(account: account, delay: .milliseconds(1))
+        let first = Task { await preview.tune(to: c1) }
+        try await Task.sleep(for: .milliseconds(30)) // c1's PlaybackInfo is in flight
+        await preview.tune(to: c2)
+        await first.value
+        #expect(preview.tune?.leaseId == "lease-2")
+        let close1 = try #require(t.calls.firstIndex { $0 == "POST /LiveStreams/Close?LiveStreamId=lease-1" },
+                                  "the server allocated lease-1, so it must be closed")
+        let tune2 = try #require(t.calls.firstIndex { $0 == "POST /Items/c2/PlaybackInfo" })
+        #expect(close1 < tune2, "the stale lease closes before the next tune")
+        await preview.stop()
+        #expect(closes(t) == ["POST /LiveStreams/Close?LiveStreamId=lease-1", "POST /LiveStreams/Close?LiveStreamId=lease-2"])
+    }
+
     @Test func handOffGivesTheLeaseAwayWithoutClosingIt() async throws {
         let (t, account, c1, _) = try setUp()
         let preview = GuidePreview(account: account, delay: .milliseconds(1))

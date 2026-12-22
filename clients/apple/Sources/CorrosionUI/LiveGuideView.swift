@@ -40,6 +40,8 @@ final class LiveModel {
     private(set) var gridPrograms: [Item] = [] {
         didSet { gridCache = nil }
     }
+    /// Bumped when channels are refreshed, so the grid refetches at once.
+    private(set) var gridEpoch = 0
     @ObservationIgnored private var gridRange: (start: Date, end: Date)?
     @ObservationIgnored private var gridFetchedAt: Date?
     @ObservationIgnored private var gridLoading = false
@@ -102,6 +104,8 @@ final class LiveModel {
         do {
             try await account.client.refreshLiveTv()
             channels = []
+            gridFetchedAt = nil
+            gridEpoch += 1
             await refresh()
         } catch {
             self.error = (error as? CorrosionError)?.message ?? "Couldn't refresh channels."

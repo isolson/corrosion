@@ -67,7 +67,13 @@ struct GuideGridView: View {
             }
         }
         .padding(.horizontal, Theme.safeInset)
-        .task(id: windowStart) { await model.ensureGrid(from: windowStart, to: windowEnd) }
+        .task(id: "\(windowStart.timeIntervalSince1970)|\(model.gridEpoch)") {
+            // ensureGrid refetches only when the window is uncovered or the data is five minutes old.
+            while !Task.isCancelled {
+                await model.ensureGrid(from: windowStart, to: windowEnd)
+                try? await Task.sleep(for: .seconds(60))
+            }
+        }
         .onChange(of: focused) { _, id in focusChanged(id, rows: rows) }
         .onChange(of: playback.screen == nil) { _, closed in
             // Back from full screen: preview the focused channel again.

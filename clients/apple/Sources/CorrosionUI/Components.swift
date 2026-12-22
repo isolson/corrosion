@@ -93,6 +93,8 @@ struct ShelfView<Card: View>: View {
             .scrollIndicators(.hidden)
             .scrollTargetBehavior(.viewAligned)
             .scrollClipDisabled()
+            // The full-width rail takes focus moving up or down, even past a short row's last card.
+            .focusSectionIfAvailable()
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
@@ -252,8 +254,8 @@ struct EpisodeRow: View {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.text2).accessibilityLabel("Watched")
                         }
                     }
-                    if let ticks = episode.runTimeTicks {
-                        Text(Format.runtime(ticks)).font(.system(size: Theme.caption)).foregroundStyle(Theme.text3)
+                    if let caption = episode.rowCaption {
+                        Text(caption).font(.system(size: Theme.caption)).foregroundStyle(Theme.text3).lineLimit(1)
                     }
                     if let overview = episode.overview {
                         Text(overview).font(.system(size: Theme.caption + 1)).foregroundStyle(Theme.text2).lineLimit(2)

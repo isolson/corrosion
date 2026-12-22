@@ -90,16 +90,26 @@ public enum HomeComposer {
     }
 
     /// One shelf per genre with at least `minimum` titles, sorted by name.
-    public static func genreShelves(_ items: [Item], minimum: Int = 3) -> [Shelf] {
+    /// Each shelf has its own order for the day. A title already in the first
+    /// `lead` places of `featured` or of an earlier shelf moves behind the titles
+    /// not yet shown, so the first cards of stacked shelves do not repeat.
+    public static func genreShelves(_ items: [Item], day: String, featured: [Item] = [], lead: Int = 6, minimum: Int = 3) -> [Shelf] {
         var buckets: [String: [Item]] = [:]
         for item in items {
             for genre in item.genres where !genre.isEmpty {
                 buckets[genre, default: []].append(item)
             }
         }
-        return buckets.filter { $0.value.count >= minimum }
-            .sorted { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }
-            .map { Shelf(title: $0.key, items: $0.value) }
+        var shown = Set(featured.map(\.id))
+        var shelves: [Shelf] = []
+        for (genre, titles) in buckets.filter({ $0.value.count >= minimum })
+            .sorted(by: { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }) {
+            let shuffled = seededShuffle(titles, seed: "\(day)|\(genre)")
+            let ordered = shuffled.filter { !shown.contains($0.id) } + shuffled.filter { shown.contains($0.id) }
+            shown.formUnion(ordered.prefix(lead).map(\.id))
+            shelves.append(Shelf(title: genre, items: ordered))
+        }
+        return shelves
     }
 
     /// Folders are never titles, except a series.

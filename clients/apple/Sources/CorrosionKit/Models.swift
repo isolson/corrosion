@@ -261,6 +261,16 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         return parts.joined(separator: " · ")
     }
 
+    /// Caption under a wide row: an episode's runtime, the metadata line for anything else.
+    /// Runtimes under a minute (a series reports 0) are left out.
+    public var rowCaption: String? {
+        if type == .episode {
+            guard let runTimeTicks, runTimeTicks >= 60 * Ticks.perSecond else { return nil }
+            return Format.runtime(runTimeTicks)
+        }
+        return metadataLine.isEmpty ? nil : metadataLine
+    }
+
     /// Context line under an Up Next card.
     public var upNextCaption: String {
         let left = runTimeTicks.map { Format.minutesLeft(total: $0, position: positionTicks) }

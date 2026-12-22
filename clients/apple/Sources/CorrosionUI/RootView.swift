@@ -72,8 +72,15 @@ struct MainTabs: View {
                 HomeView(tab: .shows, account: account)
             }
             if account.user.policy.enableLiveTvAccess {
-                Tab("Live TV", systemImage: "antenna.radiowaves.left.and.right") {
+                Tab {
                     LiveGuideView(account: account)
+                } label: {
+                    // Monochrome: the hierarchical waves layer otherwise keeps a lighter tint when selected.
+                    Label {
+                        Text("Live TV")
+                    } icon: {
+                        Image(systemName: "antenna.radiowaves.left.and.right").symbolRenderingMode(.monochrome)
+                    }
                 }
             }
             Tab("Search", systemImage: "magnifyingglass", role: .search) {

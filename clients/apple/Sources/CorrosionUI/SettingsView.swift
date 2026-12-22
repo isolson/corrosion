@@ -13,8 +13,8 @@ struct SettingsView: View {
         NavigationStack {
             Form {
                 Section("Account") {
-                    LabeledContent("Signed in as", value: account.user.name)
-                    LabeledContent("Server", value: account.client.host)
+                    LabeledContent("Signed in as", value: account.user.name).readOnlyRow()
+                    LabeledContent("Server", value: account.client.host).readOnlyRow()
                     if session.storedSessions.count > 1 {
                         ForEach(session.storedSessions.filter { $0.key != account.stored.key }, id: \.key) { stored in
                             Button {
@@ -37,6 +37,7 @@ struct SettingsView: View {
                 Section("Connect another TV") {
                     Text("On the TV, choose Connect with a code. On your phone, open \(account.client.connectAddress) and enter it.")
                         .foregroundStyle(Theme.text2)
+                        .readOnlyRow()
                 }
                 if account.user.policy.isAdministrator {
                     Section("Server") {
@@ -58,8 +59,8 @@ struct SettingsView: View {
                     }
                 }
                 Section("About") {
-                    LabeledContent("Corrosion", value: session.identity.version)
-                    LabeledContent("This device", value: session.identity.deviceName)
+                    LabeledContent("Corrosion", value: session.identity.version).readOnlyRow()
+                    LabeledContent("This device", value: session.identity.deviceName).readOnlyRow()
                 }
             }
             #if !os(tvOS)
@@ -69,5 +70,17 @@ struct SettingsView: View {
             .background(Theme.canvas.ignoresSafeArea())
             .navigationTitle("Settings")
         }
+    }
+}
+
+private extension View {
+    /// tvOS scrolls a form only to a focused row; a read-only row must take focus or the rows below it stay out of reach.
+    @ViewBuilder
+    func readOnlyRow() -> some View {
+        #if os(tvOS)
+        focusable()
+        #else
+        self
+        #endif
     }
 }

@@ -119,6 +119,7 @@ struct LibraryGridView: View {
         }
         .scrollIndicators(.hidden)
         .scrollClipDisabled()
+        .focusSectionIfAvailable()
         .accessibilityLabel("Jump to letter")
     }
 }

@@ -200,6 +200,9 @@ public final class CorrosionClient: Sendable {
             info = try await send("Items/\(channel.id)/PlaybackInfo", method: "POST", body: request)
         } catch CorrosionError.http(let code) where code == 502 || code == 504 {
             throw CorrosionError.channelUnavailable
+        } catch CorrosionError.rateLimited {
+            // On a tune, 429 means every provider slot is busy, not too many sign-in attempts.
+            throw CorrosionError.channelUnavailable
         }
         guard let source = info.mediaSources.first, let lease = source.liveStreamId,
               let path = source.path, let url = absolute(path, extra: [:]) else {

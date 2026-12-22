@@ -116,8 +116,10 @@ import Testing
     @Test func tuneGatewayErrorsBecomeChannelUnavailable() async {
         let t = MockTransport()
         t.respond("POST", "/Items/c9/PlaybackInfo", status: 502, body: "")
+        t.respond("POST", "/Items/c9/PlaybackInfo", status: 429, body: "")
         let channel = Fixtures.decode("{\"Id\":\"c9\",\"Name\":\"Dead\",\"Type\":\"TvChannel\"}")
         await #expect(throws: CorrosionError.channelUnavailable) { _ = try await CorrosionClient.mock(t).tune(channel) }
+        await #expect(throws: CorrosionError.channelUnavailable, "429: provider slots full") { _ = try await CorrosionClient.mock(t).tune(channel) }
         #expect(CorrosionError.channelUnavailable.message == "Channel unavailable right now.")
     }
 

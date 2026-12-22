@@ -26,11 +26,13 @@ import Testing
 
     @Test func scrollingPastChannelsTunesOnlyWhereFocusRests() async throws {
         let (t, account, c1, c2) = try setUp()
-        let preview = GuidePreview(account: account, delay: .milliseconds(80))
+        let preview = GuidePreview(account: account, delay: .milliseconds(200))
         preview.focus(c1)
-        try await Task.sleep(for: .milliseconds(20))
         preview.focus(c2)
-        try await Task.sleep(for: .milliseconds(400))
+        for _ in 0..<400 where preview.tune == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        try await Task.sleep(for: .milliseconds(300)) // past the delay c1 would have used
         #expect(tunes(t) == ["POST /Items/c2/PlaybackInfo"], "the channel focus passed over is never tuned")
         #expect(preview.tune?.leaseId == "lease-2")
         await preview.stop()
@@ -54,10 +56,14 @@ import Testing
 
     @Test func aTuneSupersededInFlightClosesItsLeaseWhenItArrives() async throws {
         let (t, account, c1, c2) = try setUp()
-        t.delay("POST", "/Items/c1/PlaybackInfo", by: .milliseconds(150))
+        t.delay("POST", "/Items/c1/PlaybackInfo", by: .milliseconds(300))
         let preview = GuidePreview(account: account, delay: .milliseconds(1))
         let first = Task { await preview.tune(to: c1) }
-        try await Task.sleep(for: .milliseconds(30)) // c1's PlaybackInfo is in flight
+        // Supersede only once c1's PlaybackInfo has reached the transport, however busy the host is.
+        for _ in 0..<200 where !t.calls.contains("POST /Items/c1/PlaybackInfo") {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(t.calls.contains("POST /Items/c1/PlaybackInfo"))
         await preview.tune(to: c2)
         await first.value
         #expect(preview.tune?.leaseId == "lease-2")

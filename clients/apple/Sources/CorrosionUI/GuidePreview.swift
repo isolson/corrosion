@@ -60,8 +60,7 @@ final class GuidePreview {
                 }
                 tune = fresh
                 failed = false
-                let item = AVPlayerItem(url: fresh.url)
-                item.preferredForwardBufferDuration = 2
+                let item = LivePlayerModel.livePlayerItem(url: fresh.url)
                 player.replaceCurrentItem(with: item)
                 player.play()
             } catch {

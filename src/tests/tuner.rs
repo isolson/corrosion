@@ -301,6 +301,80 @@ async fn upstream(State(m): State<Arc<Mock>>, req: Request) -> Response {
         "/mid" => [vec![0x47, 0, 1, 16], vec![0; 184], media()]
             .concat()
             .into_response(),
+        "/smooth" => {
+            let base = m.base.lock().unwrap();
+            format!(
+                "#EXTM3U\n#EXTINF:-1 tvg-id=\"glitch\",glitch\n{base}/glitch\n#EXTINF:-1 tvg-id=\"burst\",burst\n{base}/burst\n#EXTINF:-1 tvg-id=\"jitter\",jitter\n{base}/jitter\n"
+            )
+            .into_response()
+        }
+        // HLS playlist that hits one transient 502 on poll 2, then resumes contiguously.
+        "/glitch" => {
+            if hit == 2 {
+                return Code::BAD_GATEWAY.into_response();
+            }
+            let seq = if hit == 1 { 1 } else { hit - 1 };
+            format!(
+                "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:{seq}\n#EXTINF:0.5,\nglitch-{seq}.ts"
+            )
+            .into_response()
+        }
+        p if p.starts_with("/glitch-") => {
+            let n: u64 = p
+                .trim_start_matches("/glitch-")
+                .trim_end_matches(".ts")
+                .parse()
+                .unwrap();
+            let mut v = media();
+            shift(&mut v, n * 45_000);
+            // Fail segment 3 once on its first attempt to prove in-place segment retry.
+            if n == 3 && hit == 1 {
+                return Code::BAD_GATEWAY.into_response();
+            }
+            v.into_response()
+        }
+        // HLS playlist that publishes 1 segment on poll 1, then 5 unseen segments on poll 2.
+        "/burst" => {
+            if hit == 1 {
+                "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n#EXTINF:0.5,\nburst-1.ts"
+                    .into_response()
+            } else {
+                let mut text = "#EXTM3U\n#EXT-X-TARGETDURATION:1\n#EXT-X-MEDIA-SEQUENCE:1\n".to_owned();
+                for n in 1..=6 {
+                    text += &format!("#EXTINF:0.5,\nburst-{n}.ts\n");
+                }
+                text.into_response()
+            }
+        }
+        p if p.starts_with("/burst-") => {
+            let n: u64 = p
+                .trim_start_matches("/burst-")
+                .trim_end_matches(".ts")
+                .parse()
+                .unwrap();
+            let mut v = media();
+            shift(&mut v, n * 45_000);
+            v.into_response()
+        }
+        // TS stream whose third keyframe arrives slightly past `deadline` (400 ms) while
+        // non-IDR packets keep flowing, proving GOP jitter does not force a reconnect.
+        "/jitter" => {
+            let stream = futures_util::stream::unfold(0u64, move |i| async move {
+                sleep(Duration::from_millis(90)).await;
+                let mut v = media();
+                shift(&mut v, i * 54_000);
+                // Keep IDR on i == 0, 1, and every 6th blob after (~540 ms > 400 ms deadline).
+                if i > 1 && !(i - 1).is_multiple_of(6) {
+                    for n in 0..v.len() - 4 {
+                        if v[n..n + 4] == [0, 0, 1, 0x65] {
+                            v[n + 3] = 0x41;
+                        }
+                    }
+                }
+                Some((Ok::<_, std::io::Error>(Bytes::from(v)), i + 1))
+            });
+            Body::from_stream(stream).into_response()
+        }
         _ => MISS.into_response(),
     }
 }
@@ -1765,4 +1839,155 @@ async fn stalled_direct_ts_reader_releases_slot() {
         )
         .header("x-emby-token", &token);
     value(request).await;
+}
+
+#[tokio::test]
+async fn hls_transient_glitches_and_bursts_avoid_discontinuities_and_keep_evicted_segments() {
+    let (s, m) = site_with(
+        1,
+        |base, _| json!({"playlists": [format!("{base}/smooth")], "guides": []}),
+    )
+    .await;
+    s.app.live.refresh().await.unwrap();
+
+    // Transient playlist 502 and segment 502 recover without emitting EXT-X-DISCONTINUITY.
+    let info = value(tune(&s, "glitch")).await;
+    let path = info["MediaSources"][0]["Path"].as_str().unwrap();
+    let list = timeout(Duration::from_secs(4), async {
+        loop {
+            let list = expect(s.public("GET", path), 200)
+                .await
+                .text()
+                .await
+                .unwrap();
+            if list.matches("#EXTINF:").count() >= 4 {
+                return list;
+            }
+            sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(list.contains("#EXT-X-INDEPENDENT-SEGMENTS\n"), "{list}");
+    assert!(!list.contains("#EXT-X-DISCONTINUITY\n"), "{list}");
+    assert_eq!(m.hits.lock().unwrap()["/glitch-3.ts"], 2);
+    expect(
+        s.req(
+            "POST",
+            &format!(
+                "/LiveStreams/Close?LiveStreamId={}",
+                info["PlaySessionId"].as_str().unwrap()
+            ),
+        ),
+        204,
+    )
+    .await;
+    unused(&s).await;
+
+    // 5 unseen segments arriving in one poll are all published contiguously with no skip.
+    let info = value(tune(&s, "burst")).await;
+    let path = info["MediaSources"][0]["Path"].as_str().unwrap();
+    let list = timeout(Duration::from_secs(3), async {
+        loop {
+            let list = expect(s.public("GET", path), 200)
+                .await
+                .text()
+                .await
+                .unwrap();
+            if list.matches("#EXTINF:").count() >= 6 {
+                return list;
+            }
+            sleep(Duration::from_millis(30)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!list.contains("#EXT-X-DISCONTINUITY\n"), "{list}");
+    assert_eq!(list.matches("#EXTINF:").count(), 6);
+    expect(
+        s.req(
+            "POST",
+            &format!(
+                "/LiveStreams/Close?LiveStreamId={}",
+                info["PlaySessionId"].as_str().unwrap()
+            ),
+        ),
+        204,
+    )
+    .await;
+    unused(&s).await;
+
+    // TS GOP arriving slightly past deadline (540 ms vs 400 ms) stays on one connection.
+    let info = value(tune(&s, "jitter")).await;
+    let path = info["MediaSources"][0]["Path"].as_str().unwrap();
+    let list = timeout(Duration::from_secs(3), async {
+        loop {
+            let list = expect(s.public("GET", path), 200)
+                .await
+                .text()
+                .await
+                .unwrap();
+            if list.matches("#EXTINF:").count() >= 3 {
+                return list;
+            }
+            sleep(Duration::from_millis(40)).await;
+        }
+    })
+    .await
+    .unwrap();
+    assert!(!list.contains("#EXT-X-DISCONTINUITY\n"), "{list}");
+    assert_eq!(m.hits.lock().unwrap()["/jitter"], 1);
+    expect(
+        s.req(
+            "POST",
+            &format!(
+                "/LiveStreams/Close?LiveStreamId={}",
+                info["PlaySessionId"].as_str().unwrap()
+            ),
+        ),
+        204,
+    )
+    .await;
+    unused(&s).await;
+}
+
+#[tokio::test]
+async fn recently_evicted_hls_segment_remains_fetchable_after_leaving_playlist() {
+    let (s, _) = site(1).await;
+    let info = value(tune(&s, "paced")).await;
+    let path = info["MediaSources"][0]["Path"].as_str().unwrap();
+    let first = expect(s.public("GET", path), 200)
+        .await
+        .text()
+        .await
+        .unwrap();
+    let seg0 = first
+        .lines()
+        .find(|l| l.starts_with('/'))
+        .unwrap()
+        .to_owned();
+    assert!(seg0.contains("/segments/0.ts?"));
+    // Wait until segment 0 has just aged out of the playlist window.
+    timeout(Duration::from_secs(3), async {
+        loop {
+            let list = expect(s.public("GET", path), 200)
+                .await
+                .text()
+                .await
+                .unwrap();
+            if !list.contains("/segments/0.ts?") {
+                break;
+            }
+            sleep(Duration::from_millis(20)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // Segment 0 is still fetchable from the retention tail, preventing race-condition 404s.
+    let bytes = expect(s.public("GET", &seg0), 200)
+        .await
+        .bytes()
+        .await
+        .unwrap();
+    assert_eq!(bytes[0], 0x47);
 }

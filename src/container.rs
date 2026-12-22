@@ -207,14 +207,23 @@ pub(crate) fn track(f: &File, from: u64, to: u64) -> Option<V> {
     }
     if kind == "Video" {
         let codec = match fourcc {
-            b"avc1" | b"avc3" => "h264",
-            b"hvc1" | b"hev1" => "hevc",
+            b"avc1" | b"avc3" | b"dva1" | b"dvav" => "h264",
+            b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" => "hevc",
             b"vp09" => "vp9",
             b"av01" => "av1",
             other => return Some(stream(kind, &fourcc_name(other), None, None)),
         };
         let size = (at(body, 24, 2)?, at(body, 26, 2)?);
-        return Some(stream(kind, codec, Some(size), None));
+        let mut s = stream(kind, codec, Some(size), None);
+        // Child boxes follow the 78-byte VisualSampleEntry fields.
+        let config = [b"dvcC", b"dvvC", b"dvwC"]
+            .into_iter()
+            .find_map(|name| children(body.get(78..)?, name));
+        let tagged = matches!(fourcc, b"dva1" | b"dvav" | b"dvh1" | b"dvhe");
+        if tagged || config.is_some() {
+            dolby_vision(&mut s, fourcc, config);
+        }
+        return Some(s);
     }
     // AudioSampleEntry: QuickTime versions 1 and 2 extend the fixed fields.
     let fixed = match at(body, 8, 2)? {
@@ -250,6 +259,24 @@ pub(crate) fn track(f: &File, from: u64, to: u64) -> Option<V> {
         other => return Some(stream(kind, &fourcc_name(other), None, Some(count))),
     };
     Some(stream(kind, codec, None, channels))
+}
+// Dolby Vision configuration record: dv_profile is the top 7 bits of byte 2 and
+// dv_bl_signal_compatibility_id is the top 4 bits of byte 4. Range names follow Jellyfin.
+// Only a cross-compatible base layer plays without a Dolby Vision decoder.
+fn dolby_vision(s: &mut V, fourcc: &[u8], config: Option<&[u8]>) {
+    let profile = config.and_then(|c| c.get(2)).map(|b| b >> 1);
+    let compat = config.and_then(|c| c.get(4)).map(|b| b >> 4);
+    let (range, kind) = match compat {
+        Some(1 | 6) => ("HDR", "DOVIWithHDR10"),
+        Some(2) => ("SDR", "DOVIWithSDR"),
+        Some(4) => ("HDR", "DOVIWithHLG"),
+        _ => ("HDR", "DOVI"),
+    };
+    s["CodecTag"] = json!(fourcc_name(fourcc));
+    s["VideoRange"] = json!(range);
+    s["VideoRangeType"] = json!(kind);
+    s["DvProfile"] = json!(profile);
+    s["DvBlSignalCompatibilityId"] = json!(compat);
 }
 fn fourcc_name(b: &[u8]) -> String {
     String::from_utf8_lossy(b).trim().to_ascii_lowercase()

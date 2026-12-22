@@ -1224,3 +1224,97 @@ fn ffmpeg_chapters_read_from_chpl_and_its_chapter_track_is_not_a_subtitle() {
         ]
     );
 }
+
+// One 3840x1600 video track with `fourcc` and an optional Dolby Vision config box.
+fn dv_mp4(fourcc: &[u8; 4], config: Option<(&[u8; 4], u8, u8)>) -> Vec<u8> {
+    let atom = |kind: &[u8], body: &[u8]| {
+        [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+    };
+    let mut entry = vec![0; 78];
+    entry[24..28].copy_from_slice(&[0x0F, 0x00, 0x06, 0x40]);
+    if let Some((name, profile, compat)) = config {
+        // version 1.0, profile and level 6, rpu and bl present, compatibility id.
+        let bits = u16::from(profile) << 9 | 6 << 3 | 0b101;
+        let record = [&[1, 0][..], &bits.to_be_bytes(), &[compat << 4], &[0; 19]].concat();
+        entry.extend(atom(name, &record));
+    }
+    let stsd = atom(
+        b"stsd",
+        &[&[0; 4][..], &1u32.to_be_bytes(), &atom(fourcc, &entry)].concat(),
+    );
+    let hdlr = atom(b"hdlr", &[&[0; 8][..], b"vide", &[0; 13]].concat());
+    let minf = atom(b"minf", &atom(b"stbl", &stsd));
+    let trak = atom(b"trak", &atom(b"mdia", &[hdlr, minf].concat()));
+    let moov = atom(b"moov", &trak);
+    [atom(b"ftyp", b"isom\0\0\0\0"), moov].concat()
+}
+
+#[test]
+fn dolby_vision_mp4_reports_the_base_codec_and_range() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("dv.mp4");
+    let none = V::Null;
+    for (fourcc, config, codec, range, kind, profile) in [
+        // Profile 8.1: HDR10 base layer.
+        (
+            b"dvh1",
+            Some((b"dvcC", 8, 1)),
+            "hevc",
+            "HDR",
+            "DOVIWithHDR10",
+            json!(8),
+        ),
+        (
+            b"hvc1",
+            Some((b"dvcC", 8, 1)),
+            "hevc",
+            "HDR",
+            "DOVIWithHDR10",
+            json!(8),
+        ),
+        (
+            b"dvhe",
+            Some((b"dvcC", 8, 4)),
+            "hevc",
+            "HDR",
+            "DOVIWithHLG",
+            json!(8),
+        ),
+        // Profile 9: SDR H.264 base layer.
+        (
+            b"dva1",
+            Some((b"dvcC", 9, 2)),
+            "h264",
+            "SDR",
+            "DOVIWithSDR",
+            json!(9),
+        ),
+        // Profile 5: no compatible base layer.
+        (
+            b"dvh1",
+            Some((b"dvcC", 5, 0)),
+            "hevc",
+            "HDR",
+            "DOVI",
+            json!(5),
+        ),
+        (b"dvhe", None, "hevc", "HDR", "DOVI", none.clone()),
+        // Plain HEVC has no range fields.
+        (b"hvc1", None, "hevc", "", "", none.clone()),
+    ] {
+        fs::write(&path, dv_mp4(fourcc, config)).unwrap();
+        let f = fs::File::open(&path).unwrap();
+        let s = &container::mp4(&f, f.metadata().unwrap().len())
+            .unwrap()
+            .streams[0];
+        let tag = std::str::from_utf8(fourcc).unwrap();
+        assert_eq!(s["Codec"], codec, "{tag}");
+        assert_eq!(
+            (s["Width"].clone(), s["Height"].clone()),
+            (json!(3840), json!(1600))
+        );
+        assert_eq!(s["VideoRange"].as_str().unwrap_or(""), range, "{tag}");
+        assert_eq!(s["VideoRangeType"].as_str().unwrap_or(""), kind, "{tag}");
+        assert_eq!(s["DvProfile"], profile, "{tag}");
+    }
+}

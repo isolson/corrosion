@@ -100,3 +100,54 @@ async fn eac3_only_mp4_plays_when_the_web_profile_lists_eac3() {
         assert_eq!(got["ErrorCode"], "NoCompatibleStream");
     }
 }
+// Replace the film's streams with Dolby Vision `range` HEVC video and E-AC-3 5.1 in MP4.
+async fn dolby_vision(range: &str) -> (Site, String) {
+    let s = Site::new(json!({})).await;
+    let k = s.movie().await["Id"].as_str().unwrap().to_owned();
+    let mut items = s.app.items.read().unwrap().to_vec();
+    for it in items.iter_mut().filter(|it| it.data()["Id"] == k.as_str()) {
+        let source = &mut it.data_mut()["MediaSources"][0];
+        source["Container"] = json!("mp4");
+        source["MediaStreams"] = json!([
+            {"Type":"Video","Index":0,"Codec":"hevc","CodecTag":"dvh1","Width":3840,"Height":1600,
+             "VideoRange":"HDR","VideoRangeType":range},
+            {"Type":"Audio","Index":1,"Codec":"eac3","Channels":6}
+        ]);
+    }
+    *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(items));
+    (s, format!("/Items/{k}/PlaybackInfo"))
+}
+#[tokio::test]
+async fn dolby_vision_without_a_base_layer_needs_explicit_support() {
+    let video = |codecs: &str| {
+        json!({"DeviceProfile":{"DirectPlayProfiles":[{"Type":"Video",
+            "Container":"mp4","VideoCodec":codecs,"AudioCodec":"aac,eac3,"}]}})
+    };
+    let mut dovi_condition = video("hevc");
+    dovi_condition["DeviceProfile"]["CodecProfiles"] = json!([{"Type":"Video","Codec":"hevc",
+        "Conditions":[{"Condition":"EqualsAny","Property":"VideoRangeType","Value":"SDR|HDR10|DOVI"}]}]);
+    let apple = video("h264,hevc");
+    for (range, q, body, plays) in [
+        // A compatible base layer plays on any HEVC client.
+        ("DOVIWithHDR10", "", apple.clone(), true),
+        ("DOVIWithHDR10", "", video("h264,hevc,dvh1"), true),
+        ("DOVIWithHDR10", "", video("h264"), false),
+        // Profile 5 needs a Dolby Vision codec or a DOVI range condition.
+        ("DOVI", "", apple.clone(), false),
+        ("DOVI", "?VideoCodec=hevc", json!({}), false),
+        ("DOVI", "", video("h264,hevc,dvh1"), true),
+        ("DOVI", "", video("dvhe"), true),
+        ("DOVI", "?VideoCodec=hevc,dvh1", json!({}), true),
+        ("DOVI", "", dovi_condition, true),
+        // An unconstrained client keeps direct play.
+        ("DOVI", "", json!({}), true),
+    ] {
+        let (s, path) = dolby_vision(range).await;
+        let got = s.post(&format!("{path}{q}"), body).await;
+        assert_eq!(
+            got["MediaSources"][0]["DefaultAudioStreamIndex"] == 1,
+            plays,
+            "{range} {q} {got}"
+        );
+    }
+}

@@ -47,6 +47,9 @@ function deviceProfile() {
     vp9: 'video/webm; codecs="vp9"',
     av1: 'video/mp4; codecs="av01.0.05M.08"',
     hevc: 'video/mp4; codecs="hvc1"',
+    // Dolby Vision profile 5. The server requires it for files without a fallback base layer.
+    dvh1: 'video/mp4; codecs="dvh1.05.06"',
+    dvhe: 'video/mp4; codecs="dvhe.05.06"',
   });
   const a = supported({
     aac: 'audio/mp4; codecs="mp4a.40.2"',

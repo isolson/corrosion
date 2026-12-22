@@ -240,6 +240,19 @@ public final class CorrosionClient: Sendable {
         return page.items
     }
 
+    /// Every programme on any channel that overlaps [start, end], fetched in pages.
+    public func programs(overlapping start: Date, until end: Date, pageSize: Int = 1000) async throws -> [Item] {
+        var out: [Item] = []
+        while true {
+            let page: ItemPage = try await get("LiveTv/Programs", query: [
+                "MinEndDate": Format.rfc3339(start), "MaxStartDate": Format.rfc3339(end),
+                "StartIndex": String(out.count), "Limit": String(pageSize),
+            ])
+            out += page.items
+            if page.items.isEmpty || out.count >= page.totalRecordCount { return out }
+        }
+    }
+
     // MARK: Transport
 
     func url(_ path: String, query: [String: String]) -> URL {

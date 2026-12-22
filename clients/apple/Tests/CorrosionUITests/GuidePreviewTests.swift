@@ -1,0 +1,86 @@
+import CorrosionKit
+import Foundation
+import Testing
+@testable import CorrosionUI
+
+@Suite @MainActor struct GuidePreviewTests {
+    func setUp() throws -> (ScriptedTransport, SessionModel.Account, Item, Item) {
+        let t = ScriptedTransport()
+        t.respond("POST", "/LiveStreams/Close", status: 204, body: "")
+        for n in 1...3 {
+            t.respond("POST", "/Items/c\(n)/PlaybackInfo", body: """
+            {"PlaySessionId":"lease-\(n)","MediaSources":[{"Id":"c\(n)","LiveStreamId":"lease-\(n)","Path":"/Videos/c\(n)/live.m3u8?LiveStreamId=lease-\(n)"}]}
+            """)
+        }
+        let (session, _, _) = makeSession(t)
+        let auth = try JSONDecoder().decode(AuthResult.self, from: Data("{\"AccessToken\":\"x\",\"User\":\(me)}".utf8))
+        session.complete(auth, server: server)
+        let account = try #require(session.account)
+        let c1 = try JSONDecoder().decode(Item.self, from: Data("{\"Id\":\"c1\",\"Name\":\"One\",\"Type\":\"TvChannel\",\"Number\":\"1\"}".utf8))
+        let c2 = try JSONDecoder().decode(Item.self, from: Data("{\"Id\":\"c2\",\"Name\":\"Two\",\"Type\":\"TvChannel\",\"Number\":\"2\"}".utf8))
+        return (t, account, c1, c2)
+    }
+
+    func tunes(_ t: ScriptedTransport) -> [String] { t.calls.filter { $0.hasSuffix("/PlaybackInfo") } }
+    func closes(_ t: ScriptedTransport) -> [String] { t.calls.filter { $0.hasPrefix("POST /LiveStreams/Close") } }
+
+    @Test func scrollingPastChannelsTunesOnlyWhereFocusRests() async throws {
+        let (t, account, c1, c2) = try setUp()
+        let preview = GuidePreview(account: account, delay: .milliseconds(80))
+        preview.focus(c1)
+        try await Task.sleep(for: .milliseconds(20))
+        preview.focus(c2)
+        try await Task.sleep(for: .milliseconds(400))
+        #expect(tunes(t) == ["POST /Items/c2/PlaybackInfo"], "the channel focus passed over is never tuned")
+        #expect(preview.tune?.leaseId == "lease-2")
+        await preview.stop()
+        #expect(closes(t) == ["POST /LiveStreams/Close?LiveStreamId=lease-2"])
+    }
+
+    @Test func eachTuneClosesThePreviousLeaseFirstAndStopClosesOnce() async throws {
+        let (t, account, c1, c2) = try setUp()
+        let preview = GuidePreview(account: account, delay: .milliseconds(1))
+        await preview.tune(to: c1)
+        await preview.tune(to: c2)
+        let close1 = try #require(t.calls.firstIndex { $0 == "POST /LiveStreams/Close?LiveStreamId=lease-1" })
+        let tune2 = try #require(t.calls.firstIndex { $0 == "POST /Items/c2/PlaybackInfo" })
+        #expect(close1 < tune2, "the old lease closes before the next tune")
+        await preview.stop()
+        await preview.stop()
+        #expect(closes(t) == ["POST /LiveStreams/Close?LiveStreamId=lease-1", "POST /LiveStreams/Close?LiveStreamId=lease-2"],
+                "each lease closes once")
+        #expect(preview.tune == nil)
+    }
+
+    @Test func handOffGivesTheLeaseAwayWithoutClosingIt() async throws {
+        let (t, account, c1, _) = try setUp()
+        let preview = GuidePreview(account: account, delay: .milliseconds(1))
+        await preview.tune(to: c1)
+        let handed = await preview.handOff()
+        #expect(handed?.leaseId == "lease-1")
+        await preview.stop()
+        #expect(closes(t).isEmpty, "the full-screen player owns the lease now")
+        #expect(tunes(t).count == 1, "no second tune for full screen")
+    }
+
+    @Test func stopDuringTheDelayTunesNothing() async throws {
+        let (t, account, c1, _) = try setUp()
+        let preview = GuidePreview(account: account, delay: .milliseconds(80))
+        preview.focus(c1)
+        await preview.stop()
+        try await Task.sleep(for: .milliseconds(250))
+        #expect(tunes(t).isEmpty)
+        #expect(closes(t).isEmpty)
+    }
+
+    @Test func aFailedTuneHoldsNoLease() async throws {
+        let (t, account, _, _) = try setUp()
+        let dead = try JSONDecoder().decode(Item.self, from: Data("{\"Id\":\"c9\",\"Name\":\"Dead\",\"Type\":\"TvChannel\"}".utf8))
+        let preview = GuidePreview(account: account, delay: .milliseconds(1))
+        await preview.tune(to: dead)
+        #expect(preview.failed)
+        #expect(preview.tune == nil)
+        await preview.stop()
+        #expect(closes(t).isEmpty)
+    }
+}

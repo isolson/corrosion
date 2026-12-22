@@ -34,6 +34,43 @@ final class LiveModel {
         group = nil
     }
 
+    // MARK: Time grid
+
+    /// Programmes for the time grid, any channel, covering `gridRange`.
+    private(set) var gridPrograms: [Item] = [] {
+        didSet { gridCache = nil }
+    }
+    @ObservationIgnored private var gridRange: (start: Date, end: Date)?
+    @ObservationIgnored private var gridFetchedAt: Date?
+    @ObservationIgnored private var gridLoading = false
+    /// Written while views read it, so changes must not notify observers.
+    @ObservationIgnored private var gridCache: (key: String, rows: [GuideGridRow])?
+
+    /// Fetches programmes so [start, end] is covered. Refetches after five minutes so late guide edits appear.
+    func ensureGrid(from start: Date, to end: Date) async {
+        let fresh = gridFetchedAt.map { Date().timeIntervalSince($0) < 300 } ?? false
+        if fresh, let range = gridRange, range.start <= start, range.end >= end { return }
+        guard !gridLoading else { return }
+        gridLoading = true
+        defer { gridLoading = false }
+        let from = min(start, GuideGrid.slotStart(Date()))
+        let until = max(end, start.addingTimeInterval(6 * 3600))
+        guard let list = try? await account.client.programs(overlapping: from, until: until) else { return }
+        gridPrograms = list
+        gridRange = (from, until)
+        gridFetchedAt = Date()
+    }
+
+    /// Grid rows for the filtered channels in [start, end], cached until the inputs change.
+    func gridRows(from start: Date, to end: Date) -> [GuideGridRow] {
+        let channels = filtered.map(\.channel)
+        let key = "\(start.timeIntervalSince1970)|\(end.timeIntervalSince1970)|\(channels.map(\.id).joined(separator: ","))"
+        if let gridCache, gridCache.key == key { return gridCache.rows }
+        let rows = GuideGrid.rows(channels: channels, programs: gridPrograms, from: start, to: end)
+        gridCache = (key, rows)
+        return rows
+    }
+
     /// Loads channels once (concurrently with airing programmes), then upcoming programmes.
     /// Failures keep the last rows.
     func refresh() async {
@@ -89,59 +126,17 @@ struct LiveGuideView: View {
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 16) {
-                    HStack {
-                        Text("Live TV").font(Theme.display(Theme.heroTitle * 0.66)).foregroundStyle(Theme.text)
-                        Spacer()
-                        if account.user.policy.isAdministrator {
-                            Button {
-                                Task { await model.refreshChannels() }
-                            } label: {
-                                Label("Refresh channels", systemImage: "arrow.clockwise")
-                            }
-                            .glassPillStyle()
-                            .disabled(model.refreshing)
-                        }
-                    }
-                    .padding(.horizontal, Theme.safeInset).padding(.top, 24)
-                    if let error = model.error {
-                        ErrorRow(text: error) { Task { await model.refresh() } }
-                    }
-                    if model.loaded, model.rows.isEmpty, model.error == nil {
-                        EmptyRow(text: account.user.policy.isAdministrator ? "No channels. Check the tuner on the server." : "No channels available.")
-                    } else if !model.loaded {
-                        LazyVGrid(columns: columns, spacing: 12) {
-                            ForEach(0..<9, id: \.self) { _ in
-                                RoundedRectangle(cornerRadius: 16).fill(Theme.surface).frame(height: Theme.channelTile + 24)
-                            }
-                        }
-                        .padding(.horizontal, Theme.safeInset)
-                        .accessibilityLabel("Loading")
-                    } else if !model.rows.isEmpty {
-                        let groups = model.groups
-                        if GuideFilterBar.hasContent(groups: groups) {
-                            GuideFilterBar(query: $model.query, group: $model.group, groups: groups)
-                                .padding(.horizontal, Theme.safeInset)
-                        }
-                        let visible = model.filtered
-                        if visible.isEmpty {
-                            EmptyRow(text: "No channels match.", action: ("Clear", "xmark", { model.clearFilter() }))
-                        } else {
-                            LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
-                                ForEach(visible) { row in
-                                    ChannelCard(row: row, client: account.client, now: model.now) {
-                                        Task { await Navigation.tune(row.channel, channels: model.channels, account: account, session: session, playback: playback) }
-                                    }
-                                }
-                            }
-                            .padding(.horizontal, Theme.safeInset)
-                        }
-                    }
+            Group {
+                #if os(tvOS)
+                if model.loaded, !model.rows.isEmpty {
+                    GuideGridView(model: model, account: account)
+                } else {
+                    cards
                 }
-                .padding(.bottom, Theme.sectionGap)
+                #else
+                cards
+                #endif
             }
-            .scrollIndicators(.hidden)
             .background(Theme.canvas.ignoresSafeArea())
             .hideNavigationBar()
         }
@@ -152,5 +147,62 @@ struct LiveGuideView: View {
                 try? await Task.sleep(for: .seconds(60))
             }
         }
+    }
+
+    /// The channel cards: loading, empty and error states everywhere, and the guide on iPhone, iPad and Mac.
+    private var cards: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                HStack {
+                    Text("Live TV").font(Theme.display(Theme.heroTitle * 0.66)).foregroundStyle(Theme.text)
+                    Spacer()
+                    if account.user.policy.isAdministrator {
+                        Button {
+                            Task { await model.refreshChannels() }
+                        } label: {
+                            Label("Refresh channels", systemImage: "arrow.clockwise")
+                        }
+                        .glassPillStyle()
+                        .disabled(model.refreshing)
+                    }
+                }
+                .padding(.horizontal, Theme.safeInset).padding(.top, 24)
+                if let error = model.error {
+                    ErrorRow(text: error) { Task { await model.refresh() } }
+                }
+                if model.loaded, model.rows.isEmpty, model.error == nil {
+                    EmptyRow(text: account.user.policy.isAdministrator ? "No channels. Check the tuner on the server." : "No channels available.")
+                } else if !model.loaded {
+                    LazyVGrid(columns: columns, spacing: 12) {
+                        ForEach(0..<9, id: \.self) { _ in
+                            RoundedRectangle(cornerRadius: 16).fill(Theme.surface).frame(height: Theme.channelTile + 24)
+                        }
+                    }
+                    .padding(.horizontal, Theme.safeInset)
+                    .accessibilityLabel("Loading")
+                } else if !model.rows.isEmpty {
+                    let groups = model.groups
+                    if GuideFilterBar.hasContent(groups: groups) {
+                        GuideFilterBar(query: $model.query, group: $model.group, groups: groups)
+                            .padding(.horizontal, Theme.safeInset)
+                    }
+                    let visible = model.filtered
+                    if visible.isEmpty {
+                        EmptyRow(text: "No channels match.", action: ("Clear", "xmark", { model.clearFilter() }))
+                    } else {
+                        LazyVGrid(columns: columns, alignment: .leading, spacing: 12) {
+                            ForEach(visible) { row in
+                                ChannelCard(row: row, client: account.client, now: model.now) {
+                                    Task { await Navigation.tune(row.channel, channels: model.channels, account: account, session: session, playback: playback) }
+                                }
+                            }
+                        }
+                        .padding(.horizontal, Theme.safeInset)
+                    }
+                }
+            }
+            .padding(.bottom, Theme.sectionGap)
+        }
+        .scrollIndicators(.hidden)
     }
 }

@@ -73,40 +73,35 @@ object HomeComposer {
     }
 
     /**
-     * Fisher-Yates driven by SplitMix64 seeded with the FNV-1a hash of [seed]'s UTF-8 bytes.
-     * Bit-identical to the Apple `HomeComposer.seededShuffle`, so genre shelves match across clients.
+     * Stable pseudo-random rank of [key]: FNV-1a 64 over its UTF-8 bytes, then one SplitMix64 step.
+     * Bit-identical to the Apple `HomeComposer.rank`, so genre shelves match across clients.
      */
-    fun <T> seededShuffle(list: List<T>, seed: String): List<T> {
+    fun rank(key: String): ULong {
         var state = 0xcbf29ce484222325UL
-        for (b in seed.toByteArray(Charsets.UTF_8)) state = (state xor b.toUByte().toULong()) * 0x100000001b3UL
-        val out = list.toMutableList()
-        for (i in out.size - 1 downTo 1) {
-            state += 0x9e3779b97f4a7c15UL
-            var z = state
-            z = (z xor (z shr 30)) * 0xbf58476d1ce4e5b9UL
-            z = (z xor (z shr 27)) * 0x94d049bb133111ebUL
-            z = z xor (z shr 31)
-            val j = (z % (i + 1).toULong()).toInt()
-            val tmp = out[i]; out[i] = out[j]; out[j] = tmp
-        }
-        return out
+        for (b in key.toByteArray(Charsets.UTF_8)) state = (state xor b.toUByte().toULong()) * 0x100000001b3UL
+        var z = state + 0x9e3779b97f4a7c15UL
+        z = (z xor (z shr 30)) * 0xbf58476d1ce4e5b9UL
+        z = (z xor (z shr 27)) * 0x94d049bb133111ebUL
+        return z xor (z shr 31)
     }
 
     /**
-     * One shelf per genre with at least [minimum] titles, sorted by name. Each shelf has its own
-     * order for the [day]. A title already in the first [lead] places of [featured] or of an earlier
+     * One shelf per genre with at least [minimum] titles, sorted by name. Each shelf is ordered by
+     * `rank("<day>|<genre>|<Id>")`, ties by Id, so the order holds for the [day] whatever order the
+     * titles arrive in. A title already in the first [lead] places of [featured] or of an earlier
      * shelf moves behind the titles not yet shown, so the first cards of stacked shelves do not repeat.
-     * Titles are ordered by Id before the shuffle: the random sample arrives in a new order on every
-     * fetch, and the day's order must not depend on it.
      */
     fun genreShelves(items: List<Item>, day: String, featured: List<Item> = emptyList(), lead: Int = 6, minimum: Int = 3): List<Shelf> {
         val buckets = LinkedHashMap<String, MutableList<Item>>()
-        for (i in items.sortedBy { it.id }) for (g in i.genres) if (g.isNotEmpty()) buckets.getOrPut(g) { mutableListOf() }.add(i)
+        for (i in items) for (g in i.genres) if (g.isNotEmpty()) buckets.getOrPut(g) { mutableListOf() }.add(i)
         val shown = featured.mapTo(HashSet()) { it.id }
         return buckets.filter { it.value.size >= minimum }.entries
             .sortedWith(compareBy(String.CASE_INSENSITIVE_ORDER) { it.key })
             .map { (genre, titles) ->
-                val (fresh, seen) = seededShuffle(titles, "$day|$genre").partition { it.id !in shown }
+                val ranked = titles.map { rank("$day|$genre|${it.id}") to it }
+                    .sortedWith(compareBy<Pair<ULong, Item>> { it.first }.thenBy { it.second.id })
+                    .map { it.second }
+                val (fresh, seen) = ranked.partition { it.id !in shown }
                 val ordered = fresh + seen
                 ordered.take(lead).forEach { shown += it.id }
                 Shelf(genre, ordered)
@@ -170,7 +165,8 @@ suspend fun loadHome(api: CorrosionApi, tab: HomeTab, date: LocalDate, genrePool
     val sample = async {
         if (genrePool.day != day) {
             runCatching {
-                api.items("Recursive" to "true", "IncludeItemTypes" to type, "SortBy" to "Random", "Limit" to "300").items
+                // Seed makes the server's sample the same all day; older servers ignore it.
+                api.items("Recursive" to "true", "IncludeItemTypes" to type, "SortBy" to "Random", "Seed" to day, "Limit" to "300").items
             }.onSuccess { genrePool.items = it; genrePool.day = day }
         }
         genrePool.items

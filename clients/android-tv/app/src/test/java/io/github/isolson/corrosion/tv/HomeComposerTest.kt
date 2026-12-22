@@ -64,13 +64,23 @@ class HomeComposerTest {
         assertTrue(HomeComposer.genreShelves(items.take(2), "2026-12-20").isEmpty())
     }
 
-    @Test fun seededShuffleMatchesAppleClients() {
-        // Vectors from the Swift HomeComposer.seededShuffle (FNV-1a 64 + SplitMix64) for the same seeds.
-        assertEquals(listOf(0, 2, 3, 4, 9, 7, 8, 6, 1, 5), HomeComposer.seededShuffle((0 until 10).toList(), "2026-12-20"))
-        assertEquals(listOf(5, 4, 1, 8, 3, 7, 0, 6, 9, 2), HomeComposer.seededShuffle((0 until 10).toList(), "2026-12-20|Science Fiction"))
-        // UTF-8 bytes, not UTF-16 chars.
-        assertEquals(listOf(1, 4, 6, 2, 7, 0, 5, 3), HomeComposer.seededShuffle((0 until 8).toList(), "2026-12-21|Comédie"))
-        assertEquals(listOf(7), HomeComposer.seededShuffle(listOf(7), "x"))
+    @Test fun rankMatchesAppleClients() {
+        // Vectors from the Swift HomeComposer.rank (FNV-1a 64, then one SplitMix64 step).
+        assertEquals(13204314138053317407UL, HomeComposer.rank("2026-12-21|Drama|m1"))
+        assertEquals(14845257111727424823UL, HomeComposer.rank("2026-12-21|Drama|m2"))
+        assertEquals(9941058526492039250UL, HomeComposer.rank("2026-12-21|m1"))
+        assertEquals(14087677454934409008UL, HomeComposer.rank(""))
+        // Ranks above Long.MAX_VALUE must sort as unsigned.
+        val drama = (1..8).map { movie("m$it", genres = listOf("Drama")) }
+        assertEquals(
+            listOf("m6", "m8", "m5", "m4", "m7", "m3", "m1", "m2"),
+            HomeComposer.genreShelves(drama, "2026-12-21").single().items.map { it.id },
+        )
+        // A new title slots in; the others keep their relative order.
+        assertEquals(
+            listOf("m6", "m8", "m5", "m9", "m4", "m7", "m3", "m1", "m2"),
+            HomeComposer.genreShelves(drama + movie("m9", genres = listOf("Drama")), "2026-12-21").single().items.map { it.id },
+        )
     }
 
     @Test fun stackedGenreShelvesDoNotRepeatTheirFirstCards() {

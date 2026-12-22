@@ -61,7 +61,7 @@ Install Playwright Core and its Chromium build once before offline testing.
 
 ```sh
 TOOLS=$(mktemp -d)
-npm install --prefix "$TOOLS" --ignore-scripts playwright-core@1.66.0
+npm install --prefix "$TOOLS" --ignore-scripts playwright-core@1.66.0 axe-core@4.11.0
 "$TOOLS/node_modules/.bin/playwright-core" install chromium
 export NODE_PATH="$TOOLS/node_modules"
 ```
@@ -76,6 +76,8 @@ VOD_ONLY=1 node tests/browser.cjs
 node tests/browser.cjs
 node tests/ui-eval/run.cjs --headed
 ```
+
+`phones()` in `tests/browser.cjs` checks every screen at the iPhone and iPhone Duo sizes. Set `PHONE_SHOTS=<dir>` to save a capture per screen and viewport, `PHONE_REPORT=<file>` to write the failure list to a file, and `PHONE_ONLY=<name>` (for example `duo-folded`) to check one viewport.
 
 For UI changes, include the [evaluation scores](tests/ui-eval/README.md) and sanitized captures.
 Check keyboard focus, pointer input, reduced motion and small screens. Distinguish protocol tests from physical device results.

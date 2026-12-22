@@ -5,7 +5,7 @@
   --surface: #0f1013;
   --text: #f5f5f7;
   --text-2: rgba(245, 245, 247, 0.68);
-  --text-3: rgba(245, 245, 247, 0.45);
+  --text-3: rgba(245, 245, 247, 0.52);
   --glass: rgba(255, 255, 255, 0.1);
   --glass-strong: rgba(255, 255, 255, 0.16);
   --glass-blur: blur(28px) saturate(180%);
@@ -2694,6 +2694,7 @@ body[data-player] .nav-connect {
   /* The hub's top bar is the only chrome on a phone or tablet. */
   body[data-view="connect"] [data-ui="nav"],
   body[data-view="connect"] [data-ui="account-entry"],
+  body[data-view="connect"] [data-ui="search-entry"],
   body[data-view="connect"] .brand {
     display: none;
   }
@@ -4839,4 +4840,126 @@ body[data-player] .nav-search {
 }
 #usersMore {
   margin-top: 12px;
+}
+
+/* ---- phones and iPhone Duo (≤ 890 px): 44 px touch targets, text at least 12 px ---- */
+@media (min-width: 601px) and (max-width: 890px) {
+  :root {
+    --nav: 54px;
+  }
+  /* Search is a round glyph button, so it never runs into the tab pill. */
+  .nav-search {
+    width: var(--nav);
+    padding: 0;
+    justify-content: center;
+  }
+  .nav-search kbd {
+    display: none;
+  }
+  .nav-search .lbl {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+}
+/* Too narrow to centre the tab pill between the wordmark and the buttons: logo, then pill. */
+@media (min-width: 601px) and (max-width: 720px) {
+  .brand span {
+    display: none;
+  }
+  [data-ui="nav"] {
+    left: calc(var(--inset) + 46px);
+    transform: none;
+  }
+  [data-ui="tab"] {
+    gap: 6px;
+    padding: 0 12px;
+  }
+}
+@media (max-width: 890px) {
+  .btn.small,
+  .browse-bar .seg,
+  .chip.host,
+  .chips.compact .chip,
+  .pill,
+  .slots select,
+  .live-filter {
+    height: 44px;
+  }
+  .az-option {
+    min-width: 44px;
+    height: 44px;
+  }
+  .segmented {
+    height: 50px;
+  }
+  /* Preset chips wrap instead of hiding the last one off the edge. */
+  .chips.compact {
+    flex-wrap: wrap;
+  }
+  /* Hero dots keep their 8 px look inside a 44 px tap area. */
+  .dots {
+    gap: 0;
+    bottom: 4px;
+  }
+  .dot,
+  .dot[aria-selected="true"] {
+    box-sizing: content-box;
+    padding: 18px;
+    background-clip: content-box;
+  }
+  .badge {
+    font-size: 12px;
+  }
+  .device-text small {
+    font-size: max(12px, calc(var(--t-body) - 4px));
+  }
+  /* A long label wraps inside its row instead of spilling into the next one. */
+  .list-row {
+    height: auto;
+    min-height: 52px;
+    padding-block: 8px;
+  }
+  /* Device cards shrink to the screen; their text wraps and Revoke stays in view. */
+  .devices {
+    grid-template-columns: minmax(0, 1fr);
+  }
+}
+@media (max-width: 600px) {
+  /* The hero grows to fit its lockup, so a short phone never slides the title under the nav. */
+  #hero {
+    display: flex;
+    align-items: flex-end;
+    height: auto;
+    min-height: var(--hero-h);
+    padding: calc(max(12px, env(safe-area-inset-top)) + var(--nav) + 16px) var(--inset) 40px;
+  }
+  .hero-lockup {
+    position: relative;
+    right: auto;
+    bottom: auto;
+    left: auto;
+    width: 100%;
+  }
+}
+@media (max-width: 360px) {
+  /* "App Password" stays on one line beside "TV Code". */
+  .seg-tab svg {
+    display: none;
+  }
+  /* The film dock (no Guide button) packs its zones so full screen stays on screen. */
+  .chrome-bottom {
+    padding-left: max(12px, env(safe-area-inset-left));
+    padding-right: max(12px, env(safe-area-inset-right));
+  }
+  .zone {
+    gap: 2px;
+  }
+  #player:not([data-live]) .controls {
+    grid-template-columns: auto 1fr auto;
+    gap: 4px;
+  }
 }

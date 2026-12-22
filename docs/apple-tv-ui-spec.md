@@ -283,7 +283,9 @@ Budgets: every transition ≥ 3 intermediate frames at 60 frames/s; durations wi
 | 1920×1080 (TV, D-pad) | Full spec; 7 posters visible per rail; nav pill 52 px; focus ring prominent; cursor hidden after 3 s idle. |
 | 1440×900 (desktop) | 6 posters per rail; hover physics; hero 66 vh. |
 | 1024×768 (tablet) | 5 posters; touch press physics; nav pill 46 px. |
-| 390×844 (iPhone) | Nav pill fits (≤ 358 px) with 44 px targets; hero 56 vh with the lockup at the bottom and a single full-width Play pill plus a glass More Info pill; posters 132 px; Up Next cards 288 px; sign-in and Quick Connect sheets full width; `viewport-fit=cover`, `theme-color #050506`; no horizontal overflow on any screen. |
+| 890×626 (iPhone Duo unfolded), 601–890 | Top nav pill 54 px with 44 px tabs; Search is a round glyph button; at ≤ 720 px the wordmark hides and the pill sits beside the logo. Hero dots keep an 8 px look inside 44 px tap areas. |
+| 466×678 (iPhone Duo folded), 320×568 (compact) | Same as iPhone. Every control at ≤ 890 px is at least 44 px. The hero grows past 56 vh when its lockup needs the room, so the title never slides under the nav. At ≤ 360 px the Connect a TV segment labels drop their glyphs to stay on one line and the film dock packs its zones so full screen stays in view. Hub rows and device cards wrap their text instead of clipping. |
+| 390×844 (iPhone) | Nav pill fits (≤ 358 px) with 44 px targets; hero at least 56 vh with the lockup at the bottom and a single full-width Play pill plus a glass More Info pill; posters 132 px; Up Next cards 288 px; sign-in and Quick Connect sheets full width; `viewport-fit=cover`, `theme-color #050506`; no horizontal overflow on any screen. |
 
 ## 8. Selector and compatibility contract
 

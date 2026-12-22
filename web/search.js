@@ -102,7 +102,7 @@ function rank(entries, q) {
 function group(title, body, kind) {
   return h("section", { class: "shelf-section search-group", data: { ui: "search-group", kind } }, h("h2", { class: "shelf-title", text: title }), body);
 }
-const railOf = (items) => h("div", { class: "rail", data: { group: "h" }, role: "list" }, items.map((i) => card(i)));
+const railOf = (items) => h("div", { class: "rail", data: { group: "h" } }, items.map((i) => card(i)));
 
 function paint(q, hints, live) {
   const video = hints.map(normal).filter((i) => ["Movie", "Series", "Episode"].includes(i.Type));

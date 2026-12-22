@@ -300,7 +300,6 @@ function shelf(title, items, primary) {
       class: "rail",
       data: { ui: "shelf", group: "h" },
       id: primary ? "grid" : null,
-      role: "list",
     },
     items.map((i) => card(i)),
   );

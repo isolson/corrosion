@@ -466,6 +466,280 @@ async function subtitleTracks({ browser, origin, state }) {
   await context.close();
 }
 
+// ---- Phones: every screen fits iPhone and iPhone Duo viewports ----
+// Same sizes as the media-server cross-viewport gate. `keyboard` is the soft keyboard height.
+const PHONES = [
+  { name: "duo-folded", width: 466, height: 678, keyboard: 380 },
+  { name: "duo-unfolded", width: 890, height: 626 },
+  { name: "iphone", width: 390, height: 844, keyboard: 430 },
+  { name: "compact", width: 320, height: 568 },
+];
+// Runs in the page: horizontal overflow, targets under 44 px, text under 12 px, inputs under 16 px (iOS zooms them),
+// clipped text and controls, and floating chrome over content.
+function phoneAudit() {
+  const shown = (e) => e.checkVisibility({ visibilityProperty: true, opacityProperty: true }) && !e.closest("[inert], [aria-hidden=true]");
+  const name = (e) => (e.dataset.ui || e.id || e.tagName.toLowerCase()) + (e.textContent.trim() ? " '" + e.textContent.trim().replace(/\s+/g, " ").slice(0, 24) + "'" : "");
+  const out = { overflow: document.documentElement.scrollWidth - innerWidth, small: [], tiny: [], zoom: [], wide: [], covered: [] };
+  // Floating chrome (nav, search, account) never sits on top of the page at rest.
+  const floats = scrollY > 0 ? [] : [...document.querySelectorAll("body *")].filter((e) => {
+    // A faded-out float (pointer-events: none) is on its way off screen.
+    if (getComputedStyle(e).position !== "fixed" || getComputedStyle(e).pointerEvents === "none" || !shown(e)) return false;
+    const r = e.getBoundingClientRect();
+    return r.width * r.height > 0 && r.width * r.height < innerWidth * innerHeight * 0.25;
+  });
+  const under = (e) => {
+    const r = e.getBoundingClientRect();
+    return floats.find((f) => {
+      if (f.contains(e) || e.contains(f)) return false;
+      const o = f.getBoundingClientRect();
+      return Math.min(r.right, o.right) - Math.max(r.left, o.left) > 4 && Math.min(r.bottom, o.bottom) - Math.max(r.top, o.top) > 4;
+    });
+  };
+  // Text or a control past the screen edge or outside a box that clips it. A scroller's content is reachable.
+  const cut = (e) => {
+    const r = e.getBoundingClientRect();
+    for (let a = e.parentElement; a && a !== document.body; a = a.parentElement) {
+      const s = getComputedStyle(a);
+      if (s.overflowX === "visible" && s.overflowY === "visible") continue;
+      if (/auto|scroll/.test(s.overflowX + s.overflowY)) return false;
+      const o = a.getBoundingClientRect();
+      if (r.left < o.left - 1 || r.right > o.right + 1 || r.top < o.top - 1 || r.bottom > o.bottom + 1) return true;
+    }
+    return r.left < -1 || r.right > innerWidth + 1;
+  };
+  // The six TV code cells take one tap (focus starts at the first empty cell), so the row is the target.
+  for (const e of document.querySelectorAll("button, a[href], input:not([type=hidden]):not([data-ui=qc-digit]), select, textarea, summary, [role=button], [role=tab], [role=option], [data-ui=qc-keypad]")) {
+    if (!shown(e) || e.disabled) continue;
+    // A box or radio counts with its label, which takes the tap.
+    const r = (/^(checkbox|radio)$/.test(e.type) && e.closest("label")) ? e.closest("label").getBoundingClientRect() : e.getBoundingClientRect();
+    const over = under(e);
+    if (over) out.covered.push(name(e) + " under " + name(over));
+    if (cut(e)) out.wide.push(name(e));
+    // A 1 px visually hidden mirror (e.g. the TV code for password managers) takes no taps.
+    if (r.width * r.height > 4 && (r.width < 43.5 || r.height < 43.5)) out.small.push(name(e) + " " + Math.round(r.width) + "x" + Math.round(r.height));
+    for (const c of e.dataset.ui === "qc-keypad" ? e.querySelectorAll("input") : [])
+      if (parseFloat(getComputedStyle(c).fontSize) < 16) out.zoom.push("qc-digit " + getComputedStyle(c).fontSize);
+    if (/^(INPUT|SELECT|TEXTAREA)$/.test(e.tagName) && !/^(checkbox|radio|range)$/.test(e.type) && parseFloat(getComputedStyle(e).fontSize) < 16)
+      out.zoom.push(name(e) + " " + getComputedStyle(e).fontSize);
+  }
+  const walk = document.createTreeWalker(document.body, NodeFilter.SHOW_TEXT);
+  const seen = new Set();
+  for (let t; (t = walk.nextNode()); ) {
+    const e = t.parentElement;
+    if (!t.textContent.trim() || seen.has(e) || !shown(e)) continue;
+    seen.add(e);
+    const size = parseFloat(getComputedStyle(e).fontSize);
+    if (size < 12) out.tiny.push(name(e) + " " + size + "px");
+    const over = under(e);
+    if (over && !out.covered.some((c) => c.startsWith(name(e)))) out.covered.push(name(e) + " under " + name(over));
+    const r = e.getBoundingClientRect();
+    if (cut(e)) out.wide.push(name(e));
+  }
+  return out;
+}
+async function phones({ browser, origin, state, vodOnly, shots }) {
+  const axe = fs.readFileSync(require.resolve("axe-core/axe.min.js"), "utf8");
+  const failures = [];
+  const open = async (vp, { signedOut = false, setup } = {}) => {
+    const context = await browser.newContext({
+      viewport: { width: vp.width, height: vp.height },
+      storageState: signedOut ? undefined : state,
+      hasTouch: true,
+      isMobile: true,
+      deviceScaleFactor: 2,
+      // axe is injected as an inline script.
+      bypassCSP: true,
+    });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    const errors = [];
+    page.on("pageerror", (e) => errors.push(e.message));
+    await page.route("**/*", (route) => (route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort()));
+    await page.route("**/Items/*/Images/**", (route) => route.fulfill({ body: PNG, contentType: "image/png" }));
+    await setup?.(page);
+    return { page, errors, close: () => context.close() };
+  };
+  const check = async (page, vp, label) => {
+    await page.waitForTimeout(350);
+    const where = vp.name + " " + label;
+    const a = await page.evaluate(phoneAudit);
+    if (a.overflow > 0) failures.push(where + ": overflows by " + a.overflow + " px");
+    if (a.small.length) failures.push(where + ": targets under 44 px: " + a.small.join(", "));
+    if (a.tiny.length) failures.push(where + ": text under 12 px: " + a.tiny.join(", "));
+    if (a.zoom.length) failures.push(where + ": inputs under 16 px: " + a.zoom.join(", "));
+    if (a.covered.length) failures.push(where + ": covered by floating chrome: " + a.covered.join(", "));
+    if (a.wide.length) failures.push(where + ": cut off: " + a.wide.join(", "));
+    await page.addScriptTag({ content: axe });
+    const violations = await page.evaluate(async () => {
+      const r = await window.axe.run(document, { runOnly: { type: "tag", values: ["wcag2a", "wcag2aa", "wcag21a", "wcag21aa", "wcag22aa"] } });
+      return r.violations
+        .filter((v) => v.impact === "serious" || v.impact === "critical")
+        .map((v) => v.id + " " + v.nodes.slice(0, 3).map((n) => n.target.join(" ") + (v.id === "color-contrast" ? " (" + n.any[0]?.data?.contrastRatio + " " + n.any[0]?.data?.fgColor + " on " + n.any[0]?.data?.bgColor + ")" : "")).join(" | "));
+    });
+    if (violations.length) failures.push(where + ": axe " + violations.join("; "));
+    if (shots) {
+      fs.mkdirSync(shots, { recursive: true });
+      await page.screenshot({ path: shots + "/" + vp.name + "-" + label + ".png" });
+    }
+  };
+  // The soft keyboard shrinks the viewport; the focused field stays on screen and uncovered.
+  const typing = async (page, vp, selector, label) => {
+    if (!vp.keyboard) return;
+    const full = page.viewportSize();
+    await page.setViewportSize({ width: vp.width, height: vp.height - vp.keyboard });
+    const input = page.locator(selector).first();
+    await input.tap();
+    await page.waitForTimeout(400);
+    const box = await input.evaluate((e) => {
+      const r = e.getBoundingClientRect();
+      const hit = document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2);
+      return { top: r.top, bottom: r.bottom, h: innerHeight, focused: document.activeElement === e, covered: !(hit && (hit === e || e.contains(hit) || hit.contains(e) || hit.closest("label")?.contains(e))) };
+    });
+    const where = vp.name + "-keyboard " + label;
+    if (!box.focused) failures.push(where + ": " + selector + " lost focus");
+    if (box.top < 0 || box.bottom > box.h + 1) failures.push(where + ": " + selector + " off screen " + JSON.stringify(box));
+    else if (box.covered) failures.push(where + ": " + selector + " covered by another element");
+    if (shots) await page.screenshot({ path: shots + "/" + vp.name + "-keyboard-" + label + ".png" });
+    await page.locator(selector).first().blur();
+    await page.setViewportSize(full);
+  };
+  const withLibrary = async (page) => {
+    await page.route(
+      (u) => u.pathname === "/Items",
+      (route) => {
+        const q = new URL(route.request().url()).searchParams;
+        const types = q.get("IncludeItemTypes");
+        if (types === "Movie,Series") return route.fulfill({ json: { Items: pool, TotalRecordCount: pool.length } });
+        if (types !== "Movie" && types !== "Series") return route.fallback();
+        const items = library.map((m) => ({ ...m, Type: types, Name: m.Name + (m.Id.endsWith("7") ? ": The Extended Director's Cut Special Edition" : "") }));
+        const start = +(q.get("StartIndex") || 0);
+        const limit = q.get("Limit") ? +q.get("Limit") : items.length;
+        return route.fulfill({ json: { Items: items.slice(start, start + limit), TotalRecordCount: items.length, StartIndex: start } });
+      },
+    );
+  };
+
+  for (const vp of process.env.PHONE_ONLY ? PHONES.filter((p) => p.name === process.env.PHONE_ONLY) : PHONES) {
+    // Signed out: sign-in, administrator setup and first-time setup.
+    {
+      const { page, close } = await open(vp, { signedOut: true });
+      await page.goto(origin);
+      await page.locator('[data-ui="sign-in-name"]').waitFor();
+      await check(page, vp, "sign-in");
+      await typing(page, vp, '[data-ui="sign-in-name"]', "sign-in");
+      await page.locator('[data-ui="bootstrap-toggle"]').tap();
+      await check(page, vp, "sign-in-admin");
+      await typing(page, vp, '[data-ui="bootstrap-key"]', "sign-in-admin");
+      await page.goto(origin + "/#setup");
+      await page.reload();
+      await page.locator('[data-ui="setup-code"]').waitFor();
+      await check(page, vp, "first-setup");
+      await typing(page, vp, '[data-ui="setup-code"]', "first-setup");
+      await close();
+    }
+    // Home, A–Z grid, Shows, Search, detail and the player.
+    {
+      const { page, errors, close } = await open(vp, { setup: withLibrary });
+      await page.goto(origin);
+      await page.locator("#grid [data-ui=card]").first().waitFor();
+      await check(page, vp, "home");
+      // Widths between the phone sizes (small tablets, split view): the floating chrome never collides.
+      if (vp.width > 600) {
+        for (const width of [601, 680, 720, 721, 768, 820]) {
+          await page.setViewportSize({ width, height: vp.height });
+          await page.waitForTimeout(350);
+          const a = await page.evaluate(phoneAudit);
+          if (a.overflow > 0) failures.push(width + " home: overflows by " + a.overflow + " px");
+          if (a.covered.length) failures.push(width + " home: covered by floating chrome: " + a.covered.join(", "));
+          if (shots) await page.screenshot({ path: shots + "/" + width + "-home.png" });
+        }
+        await page.setViewportSize({ width: vp.width, height: vp.height });
+      }
+      await page.locator('[data-ui="az"]').first().scrollIntoViewIfNeeded();
+      await check(page, vp, "movies-az");
+      await page.locator('[data-tab="Series"]:visible').first().tap();
+      await page.waitForFunction(() => document.querySelector("#grid [data-ui=card]"));
+      await check(page, vp, "shows");
+      await page.locator('[data-ui="search-entry"]:visible').first().tap();
+      await page.locator('[data-ui="search-input"]').waitFor();
+      await page.locator('[data-ui="search-input"]').fill("Blue");
+      await page.locator('[data-ui="search-top"]').waitFor();
+      await check(page, vp, "search");
+      await page.locator('[data-ui="search-input"]').fill("");
+      await typing(page, vp, '[data-ui="search-input"]', "search");
+      const blue = await page.request.get(origin + "/Items?Recursive=true&SearchTerm=Blue").then((r) => r.json());
+      await page.goto(origin + "/#/item/" + blue.Items.find((i) => i.Name === "Blue").Id);
+      await page.locator('[data-ui="detail-play"]').waitFor();
+      await check(page, vp, "detail");
+      await page.locator('[data-ui="detail-play"]').tap();
+      await page.waitForFunction(() => document.querySelector("video").currentTime > 0);
+      await page.locator('[data-ui="player"]').tap({ position: { x: 20, y: 120 } });
+      await check(page, vp, "player");
+      await page.click("#stop");
+      if (errors.length) failures.push(vp.name + " browse: " + errors.join("; "));
+      await close();
+    }
+    // Live TV channel cards on a mocked guide.
+    if (!vodOnly) {
+      const { page, close } = await open(vp, {
+        setup: async (p) => {
+          const real = await p.request.get(origin + "/LiveTv/Channels").then((r) => r.json());
+          await routeGuide(p, guideMock(real.Items));
+        },
+      });
+      await page.goto(origin + "/#/live");
+      await page.locator('[data-ui="channel"]').first().waitFor();
+      await check(page, vp, "live");
+      await typing(page, vp, '[data-ui="live-filter"]', "live");
+      await close();
+    }
+    // Settings and admin pages with a crowded household, then the Connect a TV hub.
+    {
+      const future = () => new Date(Date.now() + 300000).toISOString();
+      const { page, close } = await open(vp, {
+        setup: async (p) => {
+          await p.route(
+            (u) => u.pathname === "/account",
+            async (route) => {
+              const response = await route.fetch();
+              const real = await response.json();
+              const people = Array.from({ length: 24 }, (_, i) => ({ Id: "u" + i, Name: "household-member-with-a-long-name-" + i, Policy: { IsAdministrator: false, MaxParentalRatingScore: i % 2 ? 13 : null } }));
+              await route.fulfill({ response, json: { ...real, Users: [real.User, ...people], UsersTotal: 60 } });
+            },
+          );
+          await p.route("**/account/quickconnect/*", (route) =>
+            route.fulfill({ json: { Code: "123456", DeviceName: "Living Room Television With A Long Name", AppName: "Neptune", AppVersion: "3.1", ExpiresAt: future() } }),
+          );
+        },
+      });
+      await page.goto(origin);
+      await page.locator("#grid").waitFor();
+      await page.locator('[data-tab="Account"]:visible').first().tap();
+      await page.locator("#users .row, #users > *").first().waitFor();
+      await check(page, vp, "settings");
+      await typing(page, vp, "#newname", "settings-new-user");
+      await page.goto(origin + "/#/connect");
+      await page.locator('[data-ui="connect"]').waitFor();
+      await check(page, vp, "connect");
+      await typing(page, vp, '[data-ui="qc-digit"]', "connect");
+      // A tap on the last cell of an empty code starts at the first.
+      await page.locator('[data-ui="qc-digit"]').last().tap();
+      assert.equal(await page.evaluate(() => [...document.querySelectorAll('[data-ui="qc-digit"]')].indexOf(document.activeElement)), 0, vp.name + ": code tap skipped cells");
+      await page.fill("#code", "123456");
+      await page.locator('[data-ui="qc-device"]').waitFor();
+      await check(page, vp, "connect-approve");
+      await page.getByRole("tab", { name: "App Password" }).tap();
+      await check(page, vp, "connect-app-password");
+      await typing(page, vp, '[data-ui="app-label"]', "connect-app-password");
+      await page.locator('[data-ui="devices-open"]').tap();
+      await check(page, vp, "connect-devices");
+      await close();
+    }
+  }
+  if (process.env.PHONE_REPORT) fs.writeFileSync(process.env.PHONE_REPORT, failures.join("\n") + "\n");
+  assert.deepEqual(failures, [], failures.length + " phone layout failures");
+}
+
 // ---- 1,000 users: admin-only pickers search /account/users instead of drawing 1,000 chips ----
 async function crowdedPickers({ browser, origin, state }) {
   const people = Array.from({ length: 999 }, (_, i) => {
@@ -1683,6 +1957,13 @@ async function test() {
     await composeRules({ browser, origin, state: await page.context().storageState() });
     await subtitleTracks({ browser, origin, state: await page.context().storageState() });
     await crowdedPickers({ browser, origin, state: await page.context().storageState() });
+    await phones({
+      browser,
+      origin,
+      state: await page.context().storageState(),
+      vodOnly: !!process.env.VOD_ONLY,
+      shots: process.env.PHONE_SHOTS,
+    });
     if (!process.env.VOD_ONLY)
       await liveHud({
         browser,

@@ -38,13 +38,15 @@ export function pickFeatured(pool, recent, seed, size = 6) {
 // Folders are never titles, except a series.
 export const titles = (items) => items.filter((i) => !i.IsFolder || i.Type === "Series");
 
-// One shelf per genre with at least `minimum` titles, sorted by name. Each shelf is shuffled with the seed
-// "<day>|<genre>". A title already in `featured` or in the first `lead` cards of an earlier shelf moves
-// behind the titles not yet shown, so stacked shelves never open on the same cards. Every title stays in
-// each of its genres.
+// One shelf per genre with at least `minimum` titles, sorted by name. The source is sorted by Id first
+// (plain code-unit order), because a random sample arrives in a new order on every fetch. Each shelf is
+// then shuffled with the seed "<day>|<genre>". A title already in `featured` or in the first `lead` cards
+// of an earlier shelf moves behind the titles not yet shown, so stacked shelves never open on the same
+// cards. Every title stays in each of its genres.
 export function genreShelves(items, day, featured = [], lead = 6, minimum = 3) {
   const buckets = new Map();
-  for (const item of items)
+  const byId = [...items].sort((a, b) => (a.Id < b.Id ? -1 : a.Id > b.Id ? 1 : 0));
+  for (const item of byId)
     for (const genre of item.Genres || []) {
       if (!genre) continue;
       if (!buckets.has(genre)) buckets.set(genre, []);

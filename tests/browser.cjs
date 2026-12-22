@@ -366,7 +366,7 @@ async function composeRules({ browser, origin, state }) {
     const item = (id, genres) => ({ Id: id, Genres: genres });
     const shared = Array.from({ length: 10 }, (_, i) => item("b" + (i + 1), ["Action", "Adventure", "Science Fiction"]));
     const solo = ["Action", "Adventure", "Science Fiction"].flatMap((g) => Array.from({ length: 10 }, (_, i) => item(g.slice(0, 3) + (i + 1), [g])));
-    const shelves = (day) => m.genreShelves([...shared, ...solo], day, shared.slice(0, 3)).map((s) => [s.title, s.items.map((i) => i.Id).join(",")]);
+    const shelves = (day, list = [...shared, ...solo]) => m.genreShelves(list, day, shared.slice(0, 3)).map((s) => [s.title, s.items.map((i) => i.Id).join(",")]);
     // GuideGridTests fixture: a 2 h window from 21:00Z.
     const at = (hm) => "2026-12-21T" + hm + ":00Z";
     const p = (id, ch, a, b) => ({ Id: id, Name: "Show " + id, ChannelId: ch, StartDate: at(a), EndDate: at(b) });
@@ -383,6 +383,8 @@ async function composeRules({ browser, origin, state }) {
       shuffles: ["2026-12-20|Action", "2026-12-21|Action", "2026-12-20|Science Fiction", "2026-12-20|Comédie"].map((seed) => m.shuffle(ids, seed).join(",")),
       shelves: shelves("2026-12-20"),
       again: JSON.stringify(shelves("2026-12-20")) === JSON.stringify(shelves("2026-12-20")),
+      // A random sample arrives in a new order on every fetch; the shelves must not follow it.
+      reversed: JSON.stringify(shelves("2026-12-20", [...solo, ...shared].reverse())) === JSON.stringify(shelves("2026-12-20")),
       tomorrow: JSON.stringify(shelves("2026-12-21")) !== JSON.stringify(shelves("2026-12-20")),
       small: m.genreShelves([item("1", ["Drama"]), item("2", ["Drama"]), item("3", [""]), item("4", [""]), item("5", [""])], "d").map((s) => s.title),
       day: m.dayKey(new Date(2026, 0, 5)),
@@ -402,11 +404,12 @@ async function composeRules({ browser, origin, state }) {
     "t11,t6,t5,t7,t4,t9,t8,t1,t2,t10,t3,t0",
   ]);
   assert.deepEqual(r.shelves, [
-    ["Action", "b5,Act5,b10,Act10,Act3,b4,Act1,b6,b9,Act4,b8,b7,Act2,Act6,Act8,Act7,Act9,b1,b2,b3"],
-    ["Adventure", "b8,Adv3,Adv2,Adv9,Adv5,Adv10,b6,Adv7,b7,Adv6,b9,Adv1,Adv8,Adv4,b5,b2,b4,b10,b1,b3"],
-    ["Science Fiction", "Sci7,Sci10,b6,b7,Sci5,Sci2,Sci6,Sci3,Sci8,Sci4,Sci9,b9,Sci1,b1,b4,b2,b8,b10,b5,b3"],
+    ["Action", "Act4,b4,Act9,b9,Act3,Act1,Act10,Act2,Act5,Act8,Act7,Act6,b10,b5,b7,b6,b8,b2,b1,b3"],
+    ["Adventure", "Adv4,Adv7,Adv10,b10,b8,Adv5,b6,Adv6,b5,Adv3,Adv8,Adv9,b7,Adv1,Adv2,b2,b4,b9,b1,b3"],
+    ["Science Fiction", "b6,Sci5,Sci1,Sci6,Sci3,b5,Sci10,Sci7,Sci9,b7,Sci4,Sci8,Sci2,b9,b4,b10,b2,b3,b8,b1"],
   ]);
   assert.ok(r.again && r.tomorrow, "genre shelves are stable for the day and change the next");
+  assert.ok(r.reversed, "the same titles in reversed order give identical shelves");
   assert.deepEqual(r.small, [], "a shelf needs three titles; an empty genre never counts");
   assert.equal(r.day, "2026-01-05");
   assert.deepEqual(r.slot, ["2026-12-21T21:00:00.000Z", "2026-12-21T21:30:00.000Z"]);

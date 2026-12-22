@@ -1,0 +1,138 @@
+import CorrosionKit
+import SwiftUI
+
+@MainActor @Observable
+final class SearchModel {
+    let account: SessionModel.Account
+    var query = ""
+    var groups: [SearchGroup] = []
+    var searched = false
+    var error: String?
+    var channels: [Item] = []
+    private var sequence = 0
+
+    init(account: SessionModel.Account) {
+        self.account = account
+    }
+
+    /// Debounced by the view; late replies are dropped.
+    func search() async {
+        let term = query.trimmingCharacters(in: .whitespaces)
+        sequence += 1
+        let mine = sequence
+        guard !term.isEmpty else {
+            groups = []
+            searched = false
+            return
+        }
+        do {
+            let hints = try await account.client.searchHints(term)
+            guard mine == sequence else { return }
+            groups = SearchGrouper.groups(for: term, hints: hints)
+            searched = true
+            error = nil
+        } catch {
+            guard mine == sequence else { return }
+            groups = []
+            searched = true
+            self.error = "Couldn't search right now."
+        }
+    }
+
+    func loadChannels() async {
+        guard account.user.policy.enableLiveTvAccess, channels.isEmpty else { return }
+        channels = (try? await account.client.channels()) ?? []
+    }
+}
+
+struct SearchView: View {
+    var account: SessionModel.Account
+    @State private var model: SearchModel
+    @State private var path = NavigationPath()
+    @Environment(SessionModel.self) private var session
+    @Environment(PlaybackCoordinator.self) private var playback
+
+    init(account: SessionModel.Account) {
+        self.account = account
+        _model = State(initialValue: SearchModel(account: account))
+    }
+
+    var body: some View {
+        NavigationStack(path: $path) {
+            ScrollView {
+                VStack(alignment: .leading, spacing: Theme.sectionGap) {
+                    if let error = model.error {
+                        ErrorRow(text: error) { Task { await model.search() } }
+                    } else if model.groups.isEmpty {
+                        Text(model.searched ? "No results for “\(model.query)”." : "Search movies, shows, episodes and live channels.")
+                            .font(.system(size: Theme.body)).foregroundStyle(Theme.text2)
+                            .padding(.horizontal, Theme.safeInset).padding(.top, 40)
+                    }
+                    ForEach(model.groups) { group in
+                        section(group)
+                    }
+                }
+                .padding(.vertical, 24)
+            }
+            .scrollIndicators(.hidden)
+            .background(Theme.canvas.ignoresSafeArea())
+            .navigationDestination(for: Route.self) { route in
+                if case .item(let item) = route { DetailView(item: item, account: account) }
+            }
+            .navigationTitle("Search")
+        }
+        .searchable(text: $model.query, prompt: "Movies, shows, genres, channels")
+        .task(id: model.query) {
+            try? await Task.sleep(for: .milliseconds(180))
+            guard !Task.isCancelled else { return }
+            await model.search()
+        }
+        .task { await model.loadChannels() }
+    }
+
+    @ViewBuilder
+    private func section(_ group: SearchGroup) -> some View {
+        switch group.title {
+        case "Top Result", "Episodes":
+            VStack(alignment: .leading, spacing: 12) {
+                Text(group.title).font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
+                    .padding(.horizontal, Theme.safeInset)
+                ForEach(group.items) { item in
+                    if item.type == .tvChannel {
+                        channelRow(item)
+                    } else if item.type == .episode || group.title == "Top Result" {
+                        EpisodeRow(episode: item, client: account.client) { open(item) }
+                            .padding(.horizontal, Theme.safeInset - 12)
+                    }
+                }
+            }
+        case "Live TV":
+            VStack(alignment: .leading, spacing: 12) {
+                Text(group.title).font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
+                    .padding(.horizontal, Theme.safeInset)
+                ForEach(group.items) { channelRow($0) }
+            }
+        default:
+            ShelfView(title: group.title, items: group.items) { item in
+                PosterCard(item: item, client: account.client)
+            }
+        }
+    }
+
+    private func channelRow(_ channel: Item) -> some View {
+        ChannelCard(row: GuideRow(channel: channel, now: nil, next: nil), client: account.client, now: .distantPast) {
+            Task { await Navigation.tune(channel, channels: model.channels.isEmpty ? [channel] : model.channels, account: account, session: session, playback: playback) }
+        }
+        .padding(.horizontal, Theme.safeInset)
+    }
+
+    private func open(_ item: Item) {
+        if item.type == .tvChannel {
+            Task { await Navigation.tune(item, channels: model.channels.isEmpty ? [item] : model.channels, account: account, session: session, playback: playback) }
+        } else if item.type == .episode {
+            Task { await Navigation.play(item, account: account, session: session, playback: playback) }
+        } else {
+            path.append(Route.item(item))
+        }
+    }
+}

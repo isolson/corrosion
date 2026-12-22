@@ -1,0 +1,114 @@
+package io.github.isolson.corrosion.tv.ui
+
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.*
+import androidx.compose.material.icons.outlined.Dns
+import androidx.compose.material.icons.outlined.FavoriteBorder
+import androidx.compose.foundation.Image
+import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.res.painterResource
+import androidx.compose.ui.unit.dp
+import androidx.tv.material3.Tab
+import androidx.tv.material3.TabDefaults
+import androidx.tv.material3.TabRow
+import androidx.tv.material3.TabRowDefaults
+import androidx.tv.material3.Icon
+import androidx.tv.material3.Text
+import androidx.compose.ui.graphics.vector.ImageVector
+import io.github.isolson.corrosion.tv.R
+import io.github.isolson.corrosion.tv.data.Session
+import io.github.isolson.corrosion.tv.domain.HomeTab
+
+private enum class TopTab(val label: String, val icon: ImageVector) {
+    Movies("Movies", Icons.Filled.Movie),
+    Shows("Shows", Icons.Filled.Tv),
+    Live("Live TV", Icons.Filled.LiveTv),
+    Search("Search", Icons.Filled.Search),
+    Settings("Settings", Icons.Filled.Settings),
+}
+
+/** Floating glass pill nav over full-bleed content. Tabs select on focus, as on tvOS. */
+@Composable
+fun MainScreen(nav: Nav, session: Session) {
+    val tabs = TopTab.entries.filter { it != TopTab.Live || session.liveTv }
+    var selected by rememberSaveable { mutableIntStateOf(0) }
+    val tab = tabs[selected.coerceIn(0, tabs.lastIndex)]
+    Box(Modifier.fillMaxSize()) {
+        when (tab) {
+            TopTab.Movies -> HomeScreen(nav, HomeTab.Movies, session)
+            TopTab.Shows -> HomeScreen(nav, HomeTab.Shows, session)
+            TopTab.Live -> LiveGuideScreen(nav, session)
+            TopTab.Search -> SearchScreen(nav)
+            TopTab.Settings -> SettingsScreen(nav, session)
+        }
+        val compact = LocalConfiguration.current.screenWidthDp < 680
+        Row(
+            Modifier.fillMaxWidth().padding(top = 14.dp, start = if (compact) 12.dp else Tokens.SafeX, end = if (compact) 12.dp else Tokens.SafeX),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            Image(painterResource(R.drawable.corrosion_mark), null, Modifier.size(22.dp))
+            if (!compact) {
+                Spacer(Modifier.width(8.dp))
+                Text("Corrosion", style = Tokens.Label, color = Tokens.Text)
+                Spacer(Modifier.weight(1f))
+            } else {
+                Spacer(Modifier.width(10.dp))
+            }
+            Box(if (compact) Modifier.weight(1f).horizontalScroll(rememberScrollState()) else Modifier) {
+                TabRow(
+                    selectedTabIndex = selected,
+                    modifier = Modifier.background(Tokens.Glass, RoundedCornerShape(50)).padding(4.dp),
+                    containerColor = Color.Transparent,
+                    indicator = { positions, focused ->
+                        positions.getOrNull(selected)?.let {
+                            TabRowDefaults.PillIndicator(
+                                currentTabPosition = it, doesTabRowHaveFocus = focused,
+                                activeColor = Color.White, inactiveColor = Color.White.copy(alpha = .85f),
+                            )
+                        }
+                    },
+                ) {
+                    tabs.forEachIndexed { i, t ->
+                        Tab(
+                            selected = i == selected,
+                            // Select on click: passing over tabs must not load screens or start the guide poll.
+                            onFocus = {},
+                            onClick = { selected = i },
+                            colors = TabDefaults.pillIndicatorTabColors(
+                                contentColor = Tokens.Text2, selectedContentColor = Tokens.Ink,
+                                focusedContentColor = Tokens.Ink, focusedSelectedContentColor = Tokens.Ink,
+                            ),
+                        ) {
+                            Icon(t.icon, contentDescription = null, modifier = Modifier.padding(start = 12.dp).size(14.dp))
+                            Text(t.label, style = Tokens.Label, modifier = Modifier.padding(start = 6.dp, end = 14.dp, top = 6.dp, bottom = 6.dp))
+                        }
+                    }
+                }
+            }
+            if (!compact) {
+                Spacer(Modifier.weight(1f))
+                Spacer(Modifier.width(96.dp))
+            }
+        }
+    }
+}

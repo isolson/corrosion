@@ -1,0 +1,255 @@
+import CorrosionKit
+import SwiftUI
+
+@MainActor @Observable
+final class DetailModel {
+    let account: SessionModel.Account
+    var item: Item
+    var seasons: [Item] = []
+    var episodes: [Item] = []
+    var similar: [Item] = []
+    var selectedSeason: Item? {
+        didSet { recomputeSeasonEpisodes() }
+    }
+    private(set) var seasonEpisodes: [Item] = []
+    var loaded = false
+    var error: String?
+
+    init(item: Item, account: SessionModel.Account) {
+        self.item = item
+        self.account = account
+    }
+
+    private func recomputeSeasonEpisodes() {
+        guard let season = selectedSeason else {
+            seasonEpisodes = EpisodeOrder.sorted(episodes)
+            return
+        }
+        seasonEpisodes = EpisodeOrder.sorted(
+            episodes.filter { $0.parentId == season.id || ($0.parentIndexNumber != nil && $0.parentIndexNumber == season.indexNumber) }
+        )
+    }
+
+    func load() async {
+        let client = account.client
+        let id = item.id
+        let likelySeries = item.type == .series
+        do {
+            // Fan out item + similar (and seasons + episodes when already known to be a series) in one RTT.
+            async let fetchedItem = client.item(id)
+            async let fetchedSimilar = try? client.similar(id)
+            async let fetchedSeasons: [Item]? = likelySeries ? (try? await client.seasons(seriesId: id)) : nil
+            async let fetchedEpisodes: [Item]? = likelySeries ? (try? await client.episodes(seriesId: id)) : nil
+
+            let resolved = try await fetchedItem
+            item = resolved
+            if resolved.type == .series {
+                if let s = await fetchedSeasons, let e = await fetchedEpisodes {
+                    seasons = s.sorted { ($0.indexNumber ?? Int.max) < ($1.indexNumber ?? Int.max) }
+                    episodes = e
+                } else {
+                    async let s = client.seasons(seriesId: id)
+                    async let e = client.episodes(seriesId: id)
+                    seasons = try await s.sorted { ($0.indexNumber ?? Int.max) < ($1.indexNumber ?? Int.max) }
+                    episodes = try await e
+                }
+                if selectedSeason == nil { selectedSeason = seasons.first }
+                recomputeSeasonEpisodes()
+            }
+            similar = await fetchedSimilar ?? []
+            error = nil
+        } catch {
+            self.error = (error as? CorrosionError)?.message ?? "Couldn't load this title."
+        }
+        loaded = true
+    }
+
+    func toggleWatched() async {
+        let target = !item.played
+        var data = item.userData ?? UserData()
+        data.played = target
+        if target { data.playbackPositionTicks = 0 }
+        item.userData = data
+        do {
+            try await account.client.setPlayed(target, itemId: item.id, userId: account.user.id)
+        } catch {
+            data.played = !target
+            item.userData = data
+            self.error = (error as? CorrosionError)?.message
+        }
+    }
+
+    func toggleFavorite() async {
+        let target = !item.isFavorite
+        var data = item.userData ?? UserData()
+        data.isFavorite = target
+        item.userData = data
+        do {
+            try await account.client.setFavorite(target, itemId: item.id, userId: account.user.id)
+        } catch {
+            data.isFavorite = !target
+            item.userData = data
+            self.error = (error as? CorrosionError)?.message
+        }
+    }
+}
+
+struct DetailView: View {
+    var account: SessionModel.Account
+    @State private var model: DetailModel
+    @Environment(SessionModel.self) private var session
+    @Environment(PlaybackCoordinator.self) private var playback
+
+    init(item: Item, account: SessionModel.Account) {
+        self.account = account
+        _model = State(initialValue: DetailModel(item: item, account: account))
+    }
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: Theme.sectionGap) {
+                hero
+                if let error = model.error {
+                    ErrorRow(text: error) { Task { await model.load() } }
+                }
+                if model.item.type == .series {
+                    seasons
+                }
+                if !model.similar.isEmpty {
+                    ShelfView(title: "You Might Also Like", items: model.similar) { item in
+                        PosterCard(item: item, client: account.client)
+                    }
+                }
+                Spacer(minLength: Theme.sectionGap)
+            }
+        }
+        .scrollIndicators(.hidden)
+        .background(Theme.canvas.ignoresSafeArea())
+        .task(id: playback.generation) { await model.load() }
+        #if os(iOS)
+        .navigationTitle(model.item.displayTitle)
+        .toolbarBackground(.hidden, for: .navigationBar)
+        #endif
+    }
+
+    private var hero: some View {
+        ZStack(alignment: .bottomLeading) {
+            ArtworkImage(url: account.client.backdropURL(model.item), blurHash: model.item.blurHash(kind: .backdrop), fallbackTitle: model.item.name, aspect: 16 / 9)
+                .frame(maxWidth: .infinity)
+                .overlay {
+                    LinearGradient(stops: [
+                        .init(color: Theme.canvas, location: 0), .init(color: Theme.canvas.opacity(0.9), location: 0.2),
+                        .init(color: Theme.canvas.opacity(0.4), location: 0.55), .init(color: .clear, location: 1),
+                    ], startPoint: .bottom, endPoint: .top)
+                }
+                .clipped()
+            lockup
+        }
+    }
+
+    private var lockup: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let logo = account.client.logoURL(model.item) {
+                RemoteLogoImage(url: logo) { title }
+                    .frame(maxWidth: 420, maxHeight: 120, alignment: .leading)
+            } else {
+                title
+            }
+            if !metadata.isEmpty {
+                Text(metadata.uppercased()).font(.system(size: Theme.caption, weight: .semibold)).tracking(0.8).foregroundStyle(Theme.text2)
+            }
+            if let overview = model.item.overview, !overview.isEmpty {
+                Text(overview).font(.system(size: Theme.body)).foregroundStyle(Theme.text2).lineLimit(6)
+            }
+            actions
+        }
+        .frame(maxWidth: 760, alignment: .leading)
+        .padding(.horizontal, Theme.safeInset)
+        .padding(.bottom, 24)
+    }
+
+    private var title: some View {
+        Text(model.item.name).font(Theme.display(Theme.heroTitle * 0.85)).tracking(-Theme.heroTitle * 0.025)
+            .foregroundStyle(Theme.text).lineLimit(2).minimumScaleFactor(0.6)
+    }
+
+    private var metadata: String {
+        if model.item.type == .series {
+            var parts: [String] = []
+            if let year = model.item.productionYear { parts.append(String(year)) }
+            if let rating = model.item.officialRating, !rating.isEmpty { parts.append(rating) }
+            if !model.seasons.isEmpty { parts.append("\(model.seasons.count) season\(model.seasons.count == 1 ? "" : "s")") }
+            if !model.item.genres.isEmpty { parts.append(model.item.genres.prefix(3).joined(separator: ", ")) }
+            return parts.joined(separator: " · ")
+        }
+        return model.item.metadataLine
+    }
+
+    private var actions: some View {
+        HStack(spacing: 12) {
+            Button {
+                Task { await Navigation.play(model.item, account: account, session: session, playback: playback) }
+            } label: {
+                Label(model.item.isInProgress ? "Resume" : "Play", systemImage: "play.fill")
+            }
+            .playPillStyle()
+            if model.item.isInProgress, model.item.type != .series {
+                Button {
+                    Task { await Navigation.play(model.item, account: account, session: session, playback: playback, fromStart: true) }
+                } label: {
+                    Label("Start Over", systemImage: "arrow.counterclockwise")
+                }
+                .glassPillStyle()
+            }
+            if model.item.type != .series {
+                Button {
+                    Task { await model.toggleWatched() }
+                } label: {
+                    Label(model.item.played ? "Watched" : "Mark as Watched", systemImage: model.item.played ? "checkmark.circle.fill" : "checkmark.circle")
+                }
+                .glassPillStyle()
+            }
+            Button {
+                Task { await model.toggleFavorite() }
+            } label: {
+                Label("Favorite", systemImage: model.item.isFavorite ? "heart.fill" : "heart")
+            }
+            .glassPillStyle()
+        }
+        .padding(.top, 6)
+    }
+
+    @ViewBuilder
+    private var seasons: some View {
+        VStack(alignment: .leading, spacing: 16) {
+            if model.seasons.count > 1 {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        ForEach(model.seasons) { season in
+                            Button(season.name) { model.selectedSeason = season }
+                                .buttonStyle(LetterStyle(selected: season.id == model.selectedSeason?.id))
+                                .accessibilityAddTraits(season.id == model.selectedSeason?.id ? .isSelected : [])
+                        }
+                    }
+                    .padding(.horizontal, Theme.safeInset)
+                    .padding(.vertical, 8)
+                }
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled()
+            }
+            let episodes = model.seasonEpisodes
+            if model.loaded, episodes.isEmpty {
+                EmptyRow(text: "No episodes in this season.")
+            } else {
+                LazyVStack(spacing: 8) {
+                    ForEach(episodes) { episode in
+                        EpisodeRow(episode: episode, client: account.client) {
+                            Task { await Navigation.play(episode, account: account, session: session, playback: playback) }
+                        }
+                    }
+                }
+                .padding(.horizontal, Theme.safeInset - 12)
+            }
+        }
+    }
+}

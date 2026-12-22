@@ -1,0 +1,131 @@
+package io.github.isolson.corrosion.tv.domain
+
+import androidx.compose.runtime.Immutable
+import io.github.isolson.corrosion.tv.data.CorrosionApi
+import io.github.isolson.corrosion.tv.data.Item
+import kotlinx.coroutines.async
+import kotlinx.coroutines.coroutineScope
+import kotlinx.serialization.json.JsonObject
+
+@Immutable
+data class Subtitle(val url: String, val language: String?, val label: String?) {
+    /** The URL carries `api_key`. */
+    override fun toString() = "Subtitle(language=$language, label=$label)"
+}
+
+@Immutable
+sealed interface PlaybackPlan {
+    @Immutable
+    data class Vod(
+        val itemId: String,
+        val url: String,
+        val subtitles: List<Subtitle>,
+        val mediaSourceId: String?,
+        val playSessionId: String?,
+        val startTicks: Long,
+    ) : PlaybackPlan {
+        /** The URL carries `api_key`. */
+        override fun toString() = "Vod(itemId=$itemId, mediaSourceId=$mediaSourceId, startTicks=$startTicks)"
+    }
+
+    /** `NoCompatibleStream`: "Can't play this title on this device." */
+    data object Incompatible : PlaybackPlan
+}
+
+@Immutable
+data class LiveTune(val channelId: String, val liveStreamId: String, val url: String, val playSessionId: String?)
+
+const val INCOMPATIBLE = "Can't play this title on this device."
+const val CHANNEL_UNAVAILABLE = "Channel unavailable right now."
+const val PLAYBACK_FAILED = "Playback stopped. Check the connection and try again."
+
+/** Media3 error codes that mean "this device can't decode it" (not network or server trouble). */
+fun isIncompatibleError(errorCode: Int): Boolean =
+    errorCode in 4000..4999 || errorCode == 3003 // ERROR_CODE_DECODING_*, PARSING_CONTAINER_UNSUPPORTED
+
+/** What the live player does with an ExoPlayer error. */
+enum class LiveErrorAction { Recover, Fail }
+
+/**
+ * Falling behind the server's short HLS window is routine: jump back to the live edge and keep the
+ * lease. Everything else is "Channel unavailable right now." and closes the lease.
+ */
+fun liveErrorAction(errorCode: Int): LiveErrorAction =
+    if (errorCode == androidx.media3.common.PlaybackException.ERROR_CODE_BEHIND_LIVE_WINDOW) LiveErrorAction.Recover
+    else LiveErrorAction.Fail
+
+/** Live offset: about two short segments behind the edge, like hls.js `liveSyncDurationCount=2`. */
+const val LIVE_TARGET_OFFSET_MS = 3_000L
+const val LIVE_MAX_OFFSET_MS = 6_000L
+
+/** Live leases. An interface so the zapping logic is testable without a server. */
+interface LiveTuner {
+    suspend fun tune(channelId: String): LiveTune
+    suspend fun close(liveStreamId: String)
+}
+
+/** PlaybackInfo negotiation and live leases. */
+class Playback(private val api: CorrosionApi, private val profile: JsonObject) : LiveTuner {
+    /**
+     * Re-fetch the item first: search hits and stale lists may lack the current `UserData`,
+     * so resume would start at 0.
+     */
+    suspend fun prepare(item: Item): PlaybackPlan =
+        vod(runCatching { api.item(item.id) }.getOrElse { item })
+
+    suspend fun vod(item: Item): PlaybackPlan {
+        val info = api.playbackInfo(item.id, profile)
+        val source = info.mediaSources.firstOrNull()
+        if (info.errorCode == "NoCompatibleStream" || source?.directStreamUrl == null) return PlaybackPlan.Incompatible
+        val subs = source.mediaStreams
+            .filter { it.type == "Subtitle" && it.isExternal && it.deliveryUrl != null }
+            .map { Subtitle(api.withApiKey(it.deliveryUrl!!), it.language, it.displayTitle) }
+        return PlaybackPlan.Vod(
+            itemId = item.id,
+            url = api.withApiKey(source.directStreamUrl),
+            subtitles = subs,
+            mediaSourceId = source.id,
+            playSessionId = info.playSessionId,
+            startTicks = item.userData.positionTicks,
+        )
+    }
+
+    /** Tune a channel. The lease authorizes the playlist and segments; no token on the URL. */
+    override suspend fun tune(channelId: String): LiveTune {
+        val info = api.playbackInfo(channelId, profile)
+        val source = info.mediaSources.firstOrNull()
+        val lease = source?.liveStreamId ?: throw IllegalStateException(CHANNEL_UNAVAILABLE)
+        val path = source.path ?: throw IllegalStateException(CHANNEL_UNAVAILABLE)
+        return LiveTune(channelId, lease, api.absolute(path), info.playSessionId)
+    }
+
+    override suspend fun close(liveStreamId: String) = api.closeLiveStream(liveStreamId)
+}
+
+/** Next episode in series order (season, then episode), or null at the end. */
+fun nextEpisode(episodes: List<Item>, current: Item): Item? {
+    val sorted = episodes.filter { it.type == "Episode" }
+        .sortedWith(compareBy({ it.parentIndexNumber ?: 0 }, { it.indexNumber ?: 0 }))
+    val i = sorted.indexOfFirst { it.id == current.id }
+    return if (i >= 0) sorted.getOrNull(i + 1) else null
+}
+
+/** What plays after [item] ends: the next episode when autoplay is on, else null. */
+suspend fun nextToPlay(item: Item, autoplay: Boolean, episodes: suspend (seriesId: String) -> List<Item>): Item? {
+    val series = item.seriesId
+    if (!autoplay || item.type != "Episode" || series == null) return null
+    return nextEpisode(episodes(series), item)?.let { it.copy(userData = it.userData.copy(positionTicks = 0)) }
+}
+
+/** Play on a series plays its Resume item, else Next Up, else the first episode. Other items play as is. */
+suspend fun CorrosionApi.playableFor(item: Item): Item? {
+    if (item.type != "Series") return item
+    return coroutineScope {
+        val resumeDeferred = async { runCatching { resume().items }.getOrDefault(emptyList()) }
+        val nextUpDeferred = async { runCatching { nextUp(item.id).items }.getOrDefault(emptyList()) }
+        resumeDeferred.await().firstOrNull { it.seriesId == item.id }?.let { return@coroutineScope it }
+        nextUpDeferred.await().firstOrNull()?.let { return@coroutineScope it }
+        episodes(item.id).items.filter { it.type == "Episode" }
+            .minWithOrNull(compareBy({ it.parentIndexNumber ?: 0 }, { it.indexNumber ?: 0 }))
+    }
+}

@@ -93,3 +93,21 @@ Every failure mode observed in upstream Jellyfin Live TV must be prevented and v
   - Live TV mock-provider fault suite proving every reliability requirement (stalled open isolation, 403/HTML rejection, shared single-slot multi-viewer fanout, slot limit enforcement, stale-close isolation, disconnect leak cleanup, upstream drop reconnect, XMLTV bad-payload protection, custom `User-Agent`, and zero URL leakage in logs).
   - Auth end-to-end tests: Passkey (WebAuthn) flow, generic OIDC flow against a local mock IdP, Quick Connect initiate → web authorize → client token exchange, app-password fallback, and API key auth.
   - Web UI asset serving, API integration, and secret-redaction checks.
+
+---
+
+## 5. Native clients
+
+Implementation notes: [docs/native-clients.md](docs/native-clients.md).
+
+### Outcomes
+- Ship first-party clients for Apple TV, iPhone and iPad, macOS and Android TV under `clients/`. Each one follows its platform's navigation, focus and player conventions and the product grammar of [docs/apple-tv-ui-spec.md](docs/apple-tv-ui-spec.md).
+- Sign in with Quick Connect first and an app password as the fallback. Keep the session in the platform keystore. On Apple platforms, sync the session and server history through iCloud so a second device signs in without a new code.
+- Browse Movies, Shows, Up Next, genres, search and detail with seasons and episodes. Play by direct play through the system player, resume, report progress, mark played and favorite.
+- Watch Live TV with a guide, a player HUD, channel zapping and lease release on exit.
+- Show the direct-play incompatibility as a clear message, never a hang.
+
+### Acceptance
+- Automated tests with mock servers cover sign-in (Quick Connect polling, app password, 401 recovery), credential lifecycle, home composition, resume, playback reporting payloads, guide now/next, zapping order and lease release.
+- `swift build` and `swift test` pass for the shared package and the macOS app. `./gradlew assembleDebug testDebugUnitTest` passes for Android TV.
+- The tvOS and iOS targets build in Xcode from `clients/apple/project.yml`. Record any target not built on the development host in the PR.

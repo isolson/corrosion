@@ -1,0 +1,73 @@
+import CorrosionKit
+import SwiftUI
+
+struct SettingsView: View {
+    var account: SessionModel.Account
+    @Environment(SessionModel.self) private var session
+    @State private var refreshing = false
+
+    private let languages: [(String?, String)] = [(nil, "Off"), ("eng", "English"), ("spa", "Spanish"), ("fra", "French"), ("deu", "German"), ("por", "Portuguese"), ("jpn", "Japanese")]
+
+    var body: some View {
+        @Bindable var session = session
+        NavigationStack {
+            Form {
+                Section("Account") {
+                    LabeledContent("Signed in as", value: account.user.name)
+                    LabeledContent("Server", value: account.client.host)
+                    if session.storedSessions.count > 1 {
+                        ForEach(session.storedSessions.filter { $0.key != account.stored.key }, id: \.key) { stored in
+                            Button {
+                                Task { await session.switchTo(stored) }
+                            } label: {
+                                Label("Switch to \(stored.userName) on \(stored.serverURL.host ?? "")", systemImage: "person.2")
+                            }
+                        }
+                    }
+                    Button(role: .destructive) { session.signOut() } label: { Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right") }
+                }
+                Section("Playback") {
+                    Toggle("Play next episode automatically", isOn: $session.settings.autoplayNextEpisode)
+                    Picker("Subtitles", selection: $session.settings.preferredSubtitleLanguage) {
+                        ForEach(languages, id: \.0) { code, name in
+                            Text(name).tag(code)
+                        }
+                    }
+                }
+                Section("Connect another TV") {
+                    Text("On the TV, choose Connect with a code. On your phone, open \(account.client.connectAddress) and enter it.")
+                        .foregroundStyle(Theme.text2)
+                }
+                if account.user.policy.isAdministrator {
+                    Section("Server") {
+                        Button {
+                            refreshing = true
+                            Task {
+                                do {
+                                    try await account.client.refreshLibrary()
+                                    session.toast = Toast("Library refreshed.")
+                                } catch {
+                                    session.report(error)
+                                }
+                                refreshing = false
+                            }
+                        } label: {
+                            Label("Refresh library", systemImage: "arrow.clockwise")
+                        }
+                        .disabled(refreshing)
+                    }
+                }
+                Section("About") {
+                    LabeledContent("Corrosion", value: session.identity.version)
+                    LabeledContent("This device", value: session.identity.deviceName)
+                }
+            }
+            #if !os(tvOS)
+            .formStyle(.grouped)
+            .scrollContentBackground(.hidden)
+            #endif
+            .background(Theme.canvas.ignoresSafeArea())
+            .navigationTitle("Settings")
+        }
+    }
+}

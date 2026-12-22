@@ -1,0 +1,138 @@
+package io.github.isolson.corrosion.tv
+
+import android.content.Context
+import android.media.MediaCodecList
+import android.os.Build
+import android.provider.Settings
+import androidx.annotation.OptIn
+import androidx.media3.common.C
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.exoplayer.audio.AudioCapabilities
+import coil.ImageLoader
+import coil.disk.DiskCache
+import coil.memory.MemoryCache
+import io.github.isolson.corrosion.tv.data.Auth
+import io.github.isolson.corrosion.tv.data.ClientInfo
+import io.github.isolson.corrosion.tv.data.CorrosionApi
+import io.github.isolson.corrosion.tv.data.KeystoreCipher
+import io.github.isolson.corrosion.tv.data.ServerHistory
+import io.github.isolson.corrosion.tv.data.Session
+import io.github.isolson.corrosion.tv.data.SessionStore
+import io.github.isolson.corrosion.tv.data.defaultHttpClient
+import io.github.isolson.corrosion.tv.data.deviceId
+import io.github.isolson.corrosion.tv.domain.DeviceProfile
+import io.github.isolson.corrosion.tv.domain.Playback
+import kotlinx.coroutines.CoroutineScope
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.SupervisorJob
+import kotlinx.serialization.json.JsonObject
+
+/** Hand-wired dependencies. One per process; no DI framework. */
+class AppGraph(private val context: Context) {
+    private val http = defaultHttpClient()
+    val client = ClientInfo(
+        device = Settings.Global.getString(context.contentResolver, "device_name") ?: Build.MODEL,
+        deviceId = deviceId(context.noBackupFilesDir),
+        version = BuildConfig.VERSION_NAME,
+    )
+    val store = SessionStore(context.noBackupFilesDir, KeystoreCipher())
+    val history = ServerHistory(context.getSharedPreferences(ServerHistory.FILE, Context.MODE_PRIVATE))
+    private val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    /** Outlives screens, so `/Stopped` and lease closes still send while a screen is torn down. */
+    val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
+
+    /**
+     * Tuned Coil ImageLoader sharing our pooled OkHttpClient + sending the anonymous client header:
+     * - 25% of available heap for decoded bitmaps (eliminates re-decode flashes while scrolling rails)
+     * - 200 MB disk cache honoring Corrosion's `immutable` tagged artwork headers
+     * - 150 ms crossfade tuned for 60 fps D-pad scrolling
+     */
+    val imageLoader: ImageLoader by lazy {
+        val imageHttp = http.newBuilder()
+            .addInterceptor { chain ->
+                val b = chain.request().newBuilder()
+                client.anonymousHeaders().forEach { (k, v) -> b.header(k, v) }
+                chain.proceed(b.build())
+            }
+            .build()
+        ImageLoader.Builder(context)
+            .okHttpClient(imageHttp)
+            .memoryCache {
+                MemoryCache.Builder(context)
+                    .maxSizePercent(0.25)
+                    .build()
+            }
+            .diskCache {
+                DiskCache.Builder()
+                    .directory(context.cacheDir.resolve("image_cache"))
+                    .maxSizeBytes(200L * 1024 * 1024)
+                    .build()
+            }
+            .crossfade(150)
+            .respectCacheHeaders(true)
+            .build()
+    }
+
+    fun apiFor(server: String, token: String?) = CorrosionApi(server, client, { token }, http)
+    val auth = Auth(store, ::apiFor)
+
+    @Volatile private var cachedSession: Session? = null
+    @Volatile private var cachedApi: CorrosionApi? = null
+    @Volatile private var cachedPlayback: Playback? = null
+
+    var session: Session? = null
+        set(value) {
+            field = value
+            if (value == null) {
+                cachedSession = null
+                cachedApi = null
+                cachedPlayback = null
+            } else if (value != cachedSession) {
+                val freshApi = apiFor(value.server, value.token)
+                cachedSession = value
+                cachedApi = freshApi
+                cachedPlayback = null
+            }
+        }
+
+    val api: CorrosionApi
+        get() {
+            val s = session!!
+            if (s == cachedSession) cachedApi?.let { return it }
+            return apiFor(s.server, s.token).also {
+                cachedSession = s
+                cachedApi = it
+                cachedPlayback = null
+            }
+        }
+
+    val playback: Playback
+        get() {
+            val currentApi = api
+            cachedPlayback?.let { return it }
+            return Playback(currentApi, profile).also { cachedPlayback = it }
+        }
+
+    var autoplayNext: Boolean
+        get() = settings.getBoolean("autoplay_next", true)
+        set(v) = settings.edit().putBoolean("autoplay_next", v).apply()
+
+    val profile: JsonObject by lazy { DeviceProfile.build(::supported) }
+
+    @OptIn(UnstableApi::class)
+    private fun supported(codec: String): Boolean {
+        val mime = DeviceProfile.MIME[codec] ?: return false
+        val decoders = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
+        if (decoders.any { !it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }) return true
+        // Surround formats often play by HDMI passthrough with no decoder on the device.
+        val encoding = when (codec) {
+            "ac3" -> C.ENCODING_AC3
+            "eac3" -> C.ENCODING_E_AC3
+            "dts" -> C.ENCODING_DTS
+            else -> return false
+        }
+        @Suppress("DEPRECATION")
+        return AudioCapabilities.getCapabilities(context).supportsEncoding(encoding)
+    }
+}

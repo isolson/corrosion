@@ -1,0 +1,356 @@
+import SwiftUI
+
+/// Tokens from docs/apple-tv-ui-spec.md § 3, one value set per platform.
+public enum Theme {
+    public static let canvas = Color(red: 5 / 255, green: 5 / 255, blue: 6 / 255)
+    public static let surface = Color(red: 15 / 255, green: 16 / 255, blue: 19 / 255)
+    public static let text = Color(red: 245 / 255, green: 245 / 255, blue: 247 / 255)
+    public static let text2 = text.opacity(0.68)
+    public static let text3 = text.opacity(0.45)
+    public static let accent = Color(red: 232 / 255, green: 128 / 255, blue: 58 / 255)
+    public static let verdigris = Color(red: 47 / 255, green: 191 / 255, blue: 154 / 255)
+    public static let glass = Color.white.opacity(0.10)
+    public static let glassStrong = Color.white.opacity(0.16)
+    public static let rim = Color.white.opacity(0.14)
+
+    #if os(tvOS)
+    public static let safeInset: CGFloat = 80
+    public static let posterWidth: CGFloat = 256
+    public static let wideWidth: CGFloat = 456
+    public static let railGap: CGFloat = 24
+    public static let sectionGap: CGFloat = 56
+    public static let cardRadius: CGFloat = 14
+    public static let heroTitle: CGFloat = 72
+    public static let shelfTitle: CGFloat = 28
+    public static let caption: CGFloat = 23
+    public static let body: CGFloat = 26
+    public static let codeSize: CGFloat = 72
+    public static let pillHeight: CGFloat = 66
+    public static let heroAspect: CGFloat = 16 / 7
+    public static let channelTile: CGFloat = 72
+    public static let guideCardMin: CGFloat = 520
+    #elseif os(macOS)
+    public static let safeInset: CGFloat = 48
+    public static let posterWidth: CGFloat = 180
+    public static let wideWidth: CGFloat = 320
+    public static let railGap: CGFloat = 16
+    public static let sectionGap: CGFloat = 40
+    public static let cardRadius: CGFloat = 12
+    public static let heroTitle: CGFloat = 48
+    public static let shelfTitle: CGFloat = 22
+    public static let caption: CGFloat = 13
+    public static let body: CGFloat = 15
+    public static let codeSize: CGFloat = 48
+    public static let pillHeight: CGFloat = 48
+    public static let heroAspect: CGFloat = 16 / 7
+    public static let channelTile: CGFloat = 56
+    public static let guideCardMin: CGFloat = 340
+    #else
+    public static let safeInset: CGFloat = 20
+    public static let posterWidth: CGFloat = 132
+    public static let wideWidth: CGFloat = 288
+    public static let railGap: CGFloat = 12
+    public static let sectionGap: CGFloat = 32
+    public static let cardRadius: CGFloat = 10
+    public static let heroTitle: CGFloat = 32
+    public static let shelfTitle: CGFloat = 20
+    public static let caption: CGFloat = 13
+    public static let body: CGFloat = 15
+    public static let codeSize: CGFloat = 40
+    public static let pillHeight: CGFloat = 48
+    public static let heroAspect: CGFloat = 4 / 3
+    public static let channelTile: CGFloat = 48
+    public static let guideCardMin: CGFloat = 340
+    #endif
+
+    public static func display(_ size: CGFloat) -> Font {
+        .system(size: size, weight: .bold, design: .default)
+    }
+}
+
+/// Frosted material. Liquid Glass on every supported system.
+struct GlassBackground: ViewModifier {
+    var shape: AnyShape
+    var strong = false
+
+    func body(content: Content) -> some View {
+        content
+            .background(strong ? Theme.glassStrong : Theme.glass, in: shape)
+            .glassEffect(.regular, in: shape)
+            .overlay(shape.stroke(Theme.rim, lineWidth: 1))
+    }
+}
+
+/// Pointer hover where pointers exist. tvOS uses focus instead, see the button styles.
+struct HoverTracking: ViewModifier {
+    @Binding var hovered: Bool
+
+    func body(content: Content) -> some View {
+        #if os(tvOS)
+        content
+        #else
+        content.onHover { hovered = $0 }
+        #endif
+    }
+}
+
+extension View {
+    /// Hides the navigation bar where one exists; macOS has none.
+    @ViewBuilder
+    func hideNavigationBar() -> some View {
+        #if os(macOS)
+        self
+        #else
+        toolbar(.hidden, for: .navigationBar)
+        #endif
+    }
+
+    func trackHover(_ hovered: Binding<Bool>) -> some View {
+        modifier(HoverTracking(hovered: hovered))
+    }
+
+    /// Groups focus on tvOS and macOS; iOS has no focus sections.
+    @ViewBuilder
+    func focusSectionIfAvailable() -> some View {
+        #if os(iOS)
+        self
+        #else
+        focusSection()
+        #endif
+    }
+
+    func glass(_ shape: some InsettableShape = Capsule(), strong: Bool = false) -> some View {
+        modifier(GlassBackground(shape: AnyShape(shape), strong: strong))
+    }
+
+    /// Applies the platform's native focus and hover physics to a card button.
+    @ViewBuilder
+    func cardStyle() -> some View {
+        #if os(tvOS)
+        buttonStyle(.card)
+        #else
+        buttonStyle(CardButtonStyle())
+        #endif
+    }
+
+    /// Primary white pill with dark label.
+    func playPillStyle() -> some View {
+        buttonStyle(PillButtonStyle(prominent: true))
+    }
+
+    /// Secondary translucent pill.
+    func glassPillStyle() -> some View {
+        buttonStyle(PillButtonStyle(prominent: false))
+    }
+}
+
+/// Scale, lift and shadow on hover, focus and press. § 5 of the spec.
+struct CardButtonStyle: ButtonStyle {
+    func makeBody(configuration: Configuration) -> some View {
+        Styled(configuration: configuration)
+    }
+
+    struct Styled: View {
+        let configuration: Configuration
+        @State private var hovered = false
+        @Environment(\.isFocused) private var focused
+
+        var body: some View {
+            let lifted = (hovered || focused) && !configuration.isPressed
+            configuration.label
+                .scaleEffect(configuration.isPressed ? 0.95 : lifted ? 1.06 : 1)
+                .offset(y: lifted ? -4 : 0)
+                .shadow(color: .black.opacity(lifted ? 0.55 : 0.35), radius: lifted ? 24 : 8, y: lifted ? 24 : 8)
+                .animation(configuration.isPressed ? .easeIn(duration: 0.08) : .spring(response: 0.42, dampingFraction: 0.72), value: configuration.isPressed)
+                .animation(.spring(response: 0.3, dampingFraction: 0.8), value: lifted)
+                .trackHover($hovered)
+        }
+    }
+}
+
+struct PillButtonStyle: ButtonStyle {
+    var prominent: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        Styled(configuration: configuration, prominent: prominent)
+    }
+
+    struct Styled: View {
+        let configuration: Configuration
+        let prominent: Bool
+        @State private var hovered = false
+        @Environment(\.isFocused) private var focused
+        @Environment(\.isEnabled) private var enabled
+
+        var body: some View {
+            let raised = hovered || focused
+            let label = configuration.label
+                .font(.system(size: Theme.body + 2, weight: .semibold))
+                .padding(.horizontal, 22)
+                .frame(minHeight: Theme.pillHeight)
+            Group {
+                if prominent {
+                    label.foregroundStyle(Color(red: 10 / 255, green: 10 / 255, blue: 12 / 255))
+                        .background(Color.white, in: Capsule())
+                } else {
+                    label.foregroundStyle(Theme.text).glass(strong: raised)
+                }
+            }
+            .overlay(Capsule().stroke(Color.white.opacity(focused ? 0.55 : 0), lineWidth: 2).padding(-3))
+            .opacity(enabled ? 1 : 0.5)
+            .scaleEffect(configuration.isPressed ? 0.94 : raised ? 1.04 : 1)
+            .animation(configuration.isPressed ? .easeIn(duration: 0.07) : .spring(response: 0.42, dampingFraction: 0.72), value: configuration.isPressed)
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: raised)
+            .trackHover($hovered)
+        }
+    }
+}
+
+/// Compact selectable chip for letters and seasons; proportional type for category pills.
+struct LetterStyle: ButtonStyle {
+    var selected: Bool
+    var monospaced = true
+
+    func makeBody(configuration: Configuration) -> some View {
+        Styled(configuration: configuration, selected: selected, monospaced: monospaced)
+    }
+
+    struct Styled: View {
+        let configuration: Configuration
+        let selected: Bool
+        let monospaced: Bool
+        @State private var hovered = false
+        @Environment(\.isFocused) private var focused
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: Theme.caption + 2, weight: .semibold, design: monospaced ? .monospaced : .default))
+                .foregroundStyle(selected ? Color.black : Theme.text)
+                .frame(minWidth: 36, minHeight: 36)
+                .padding(.horizontal, 6)
+                .background(selected ? Color.white : (hovered || focused) ? Theme.glassStrong : Theme.glass, in: Capsule())
+                .overlay(Capsule().stroke(Color.white.opacity(focused ? 0.55 : 0), lineWidth: 2).padding(-3))
+                .scaleEffect(configuration.isPressed ? 0.94 : focused ? 1.06 : 1)
+                .animation(.spring(response: 0.3), value: selected)
+                .animation(.spring(response: 0.25), value: focused)
+                .trackHover($hovered)
+        }
+    }
+}
+
+/// 4 px progress bar flush to the bottom of a card.
+struct ProgressBar: View {
+    var fraction: Double
+    var tint: Color = .white
+
+    var body: some View {
+        GeometryReader { geo in
+            ZStack(alignment: .leading) {
+                Color.white.opacity(0.25)
+                tint.frame(width: geo.size.width * max(0, min(1, fraction)))
+            }
+        }
+        .frame(height: 4)
+        .clipShape(Capsule())
+    }
+}
+
+/// One line in text-2 plus an optional action. § 4.13.
+struct EmptyRow: View {
+    var text: String
+    var action: (title: String, icon: String, run: () -> Void)?
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Text(text).foregroundStyle(Theme.text2)
+            if let action {
+                Button(action: action.run) { Label(action.title, systemImage: action.icon) }.glassPillStyle()
+            }
+        }
+        .font(.system(size: Theme.body))
+        .padding(.horizontal, Theme.safeInset)
+        .frame(maxWidth: .infinity, alignment: .leading)
+    }
+}
+
+/// Inline glass row with Retry, never a modal.
+struct ErrorRow: View {
+    var text: String
+    var retry: () -> Void
+
+    var body: some View {
+        HStack(spacing: 16) {
+            Image(systemName: "exclamationmark.circle").foregroundStyle(Theme.accent)
+            Text(text).foregroundStyle(Theme.text)
+            Spacer(minLength: 0)
+            Button(action: retry) { Label("Retry", systemImage: "arrow.clockwise") }.glassPillStyle()
+        }
+        .font(.system(size: Theme.body))
+        .padding(16)
+        .glass(RoundedRectangle(cornerRadius: 16))
+        .padding(.horizontal, Theme.safeInset)
+    }
+}
+
+/// Surface blocks in the final layout while data loads.
+struct SkeletonShelf: View {
+    var wide = false
+    var count = 6
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RoundedRectangle(cornerRadius: 6).fill(Theme.surface).frame(width: 160, height: Theme.shelfTitle)
+            HStack(spacing: Theme.railGap) {
+                ForEach(0..<count, id: \.self) { _ in
+                    RoundedRectangle(cornerRadius: Theme.cardRadius).fill(Theme.surface)
+                        .frame(width: wide ? Theme.wideWidth : Theme.posterWidth,
+                               height: wide ? Theme.wideWidth * 9 / 16 : Theme.posterWidth * 3 / 2)
+                }
+            }
+        }
+        .padding(.horizontal, Theme.safeInset)
+        .redacted(reason: .placeholder)
+        .accessibilityHidden(true)
+    }
+}
+
+/// Transient status at the bottom. Errors stay until dismissed where a tap can
+/// reach them; on tvOS they fade after eight seconds.
+public struct Toast: Equatable, Sendable {
+    public var text: String
+    public var isError: Bool
+
+    public init(_ text: String, isError: Bool = false) {
+        self.text = text
+        self.isError = isError
+    }
+}
+
+struct ToastView: View {
+    @Binding var toast: Toast?
+
+    var body: some View {
+        if let toast {
+            Text(toast.text)
+                .font(.system(size: Theme.body, weight: .medium))
+                .foregroundStyle(Theme.text)
+                .padding(.horizontal, 20)
+                .padding(.vertical, 12)
+                .glass(strong: toast.isError)
+                .padding(.bottom, 24)
+                .transition(.move(edge: .bottom).combined(with: .opacity))
+                .onTapGesture { self.toast = nil }
+                .task(id: toast) {
+                    #if os(tvOS)
+                    let seconds: Double = toast.isError ? 8 : 4
+                    #else
+                    guard !toast.isError else { return }
+                    let seconds: Double = 4
+                    #endif
+                    try? await Task.sleep(for: .seconds(seconds))
+                    if self.toast == toast { self.toast = nil }
+                }
+                .accessibilityAddTraits(.updatesFrequently)
+        }
+    }
+}

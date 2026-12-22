@@ -1,0 +1,870 @@
+package io.github.isolson.corrosion.tv.ui
+
+import android.view.KeyEvent as AKeyEvent
+import androidx.activity.compose.BackHandler
+import androidx.annotation.OptIn
+import androidx.compose.animation.AnimatedVisibility
+import androidx.compose.animation.fadeIn
+import androidx.compose.animation.fadeOut
+import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.background
+import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
+import androidx.compose.foundation.focusable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.awaitFirstDown
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.interaction.MutableInteractionSource
+import androidx.compose.foundation.layout.Arrangement
+import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
+import androidx.compose.foundation.layout.Row
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.foundation.layout.WindowInsetsSides
+import androidx.compose.foundation.layout.fillMaxHeight
+import androidx.compose.foundation.layout.fillMaxSize
+import androidx.compose.foundation.layout.fillMaxWidth
+import androidx.compose.foundation.layout.only
+import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
+import androidx.compose.foundation.layout.safeDrawingPadding
+import androidx.compose.foundation.layout.size
+import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.widthIn
+import androidx.compose.foundation.layout.windowInsetsPadding
+import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.grid.GridCells
+import androidx.compose.foundation.lazy.grid.LazyVerticalGrid
+import androidx.compose.foundation.lazy.grid.items
+import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.foundation.text.BasicTextField
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.automirrored.filled.ArrowBack
+import androidx.compose.material.icons.automirrored.filled.List
+import androidx.compose.material.icons.automirrored.filled.Undo
+import androidx.compose.material.icons.automirrored.filled.VolumeOff
+import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Pause
+import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Search
+import androidx.compose.material.icons.filled.SkipNext
+import androidx.compose.material.icons.filled.SkipPrevious
+import androidx.compose.runtime.Composable
+import androidx.compose.runtime.DisposableEffect
+import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.collectAsState
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.movableContentOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.compose.runtime.withFrameNanos
+import androidx.compose.ui.Alignment
+import androidx.compose.ui.Modifier
+import androidx.compose.ui.focus.FocusRequester
+import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.SolidColor
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.input.key.type
+import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.input.pointer.positionChange
+import androidx.compose.ui.platform.LocalContext
+import androidx.compose.ui.text.input.ImeAction
+import androidx.compose.ui.text.style.TextOverflow
+import androidx.compose.ui.unit.dp
+import androidx.compose.ui.viewinterop.AndroidView
+import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.media3.common.MediaItem
+import androidx.media3.common.MimeTypes
+import androidx.media3.common.PlaybackException
+import androidx.media3.common.Player
+import androidx.media3.common.util.UnstableApi
+import androidx.media3.ui.PlayerView
+import androidx.tv.material3.Border
+import androidx.tv.material3.ClickableSurfaceDefaults
+import androidx.tv.material3.Icon
+import androidx.tv.material3.Surface
+import androidx.tv.material3.Text
+import io.github.isolson.corrosion.tv.data.CorrosionApi
+import io.github.isolson.corrosion.tv.domain.DevicePosture
+import io.github.isolson.corrosion.tv.domain.GuideComposer
+import io.github.isolson.corrosion.tv.domain.GuideRow
+import io.github.isolson.corrosion.tv.domain.LIVE_MAX_OFFSET_MS
+import io.github.isolson.corrosion.tv.domain.LIVE_TARGET_OFFSET_MS
+import io.github.isolson.corrosion.tv.domain.LiveErrorAction
+import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
+import io.github.isolson.corrosion.tv.domain.liveErrorAction
+import io.github.isolson.corrosion.tv.domain.loadGuide
+import kotlinx.coroutines.delay
+import java.time.Instant
+import kotlin.math.abs
+import kotlin.math.hypot
+
+private val LiveHudScrim = Brush.verticalGradient(0f to Color.Transparent, 1f to Color.Black.copy(alpha = .85f))
+
+@OptIn(UnstableApi::class)
+@Composable
+fun LivePlayerScreen(nav: Nav, channelId: String) {
+    val graph = nav.graph
+    val vm: LivePlayerViewModel = viewModel(key = "live-$channelId") {
+        LivePlayerViewModel(graph.playback, { graph.api.channels() }, { loadGuide(graph.api) }, channelId, graph.appScope)
+    }
+    val ui by vm.ui.collectAsState()
+    val posture = LocalDevicePosture.current
+    val context = LocalContext.current
+    val player = remember { buildLivePlayer(context, graph.client.anonymousHeaders()).apply { playWhenReady = true } }
+    var isPlaying by remember { mutableStateOf(true) }
+    var isMuted by remember { mutableStateOf(false) }
+    var drawer by remember { mutableStateOf(false) }
+    var activity by remember { mutableLongStateOf(System.currentTimeMillis()) }
+    var hud by remember { mutableStateOf(true) }
+    var banner by remember { mutableStateOf(false) }
+    var channelFilter by rememberSaveable { mutableStateOf("") }
+    val focus = remember { FocusRequester() }
+    ExitOnStop { nav.back() }
+
+    DisposableEffect(Unit) {
+        val listener = object : Player.Listener {
+            override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                isPlaying = playWhenReady
+            }
+
+            override fun onVolumeChanged(volume: Float) {
+                isMuted = volume == 0f
+            }
+
+            override fun onPlayerError(error: PlaybackException) {
+                when (liveErrorAction(error.errorCode)) {
+                    LiveErrorAction.Recover -> {
+                        player.seekToDefaultPosition()
+                        player.prepare()
+                    }
+                    LiveErrorAction.Fail -> vm.playerFailed(player.currentMediaItem?.localConfiguration?.uri?.toString())
+                }
+            }
+        }
+        player.addListener(listener)
+        onDispose { player.removeListener(listener); player.release() }
+    }
+    LaunchedEffect(ui.url) {
+        val url = ui.url
+        if (url == null) player.stop() else {
+            player.setMediaItem(
+                MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8)
+                    .setLiveConfiguration(
+                        MediaItem.LiveConfiguration.Builder()
+                            .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
+                            .setMaxOffsetMs(LIVE_MAX_OFFSET_MS)
+                            .build(),
+                    )
+                    .build(),
+            )
+            player.prepare()
+        }
+    }
+    LaunchedEffect(ui.error) { ui.error?.let { nav.toast(it) } }
+    LaunchedEffect(ui.zapCount) {
+        if (ui.zapCount == 0) return@LaunchedEffect
+        banner = true
+        delay(2_400)
+        banner = false
+    }
+    // Chrome hides after 3 s unless the drawer is open (or paused in Tent mode).
+    LaunchedEffect(activity, drawer, posture, isPlaying) {
+        if (posture is DevicePosture.Normal) {
+            hud = true
+            if (!drawer) {
+                delay(3_000)
+                hud = false
+            }
+        } else if (posture is DevicePosture.Tent) {
+            if (hud && !drawer && isPlaying) {
+                delay(3_000)
+                hud = false
+            }
+        }
+    }
+    LaunchedEffect(drawer, posture) {
+        if (posture is DevicePosture.Normal && !drawer) {
+            withFrameNanos { }
+            runCatching { focus.requestFocus() }
+        }
+    }
+    BackHandler(drawer && (posture is DevicePosture.Normal || posture is DevicePosture.Tent)) { drawer = false }
+
+    // Keep the single PlayerView instance smoothly preserved across posture transitions
+    // so folding/unfolding never drops the Live TV lease or restarts playback.
+    val videoSurface = remember(player) {
+        movableContentOf<Modifier> { mod ->
+            AndroidView(
+                factory = {
+                    PlayerView(it).apply {
+                        useController = false
+                        keepScreenOn = true
+                        this.player = player
+                    }
+                },
+                update = { view ->
+                    if (view.player !== player) view.player = player
+                },
+                modifier = mod,
+            )
+        }
+    }
+
+    val allRows = remember(ui.rows, ui.channels) {
+        ui.rows.ifEmpty { ui.channels.map { GuideRow(it, null, null) } }
+    }
+    val togglePlayPause = {
+        player.playWhenReady = !player.playWhenReady
+        activity = System.currentTimeMillis()
+    }
+    val toggleMute = {
+        player.volume = if (player.volume == 0f) 1f else 0f
+        activity = System.currentTimeMillis()
+    }
+
+    when (posture) {
+        DevicePosture.Normal -> {
+            Box(
+                Modifier.fillMaxSize().background(Color.Black)
+                    .focusRequester(focus)
+                    .onPreviewKeyEvent { e ->
+                        if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
+                        activity = System.currentTimeMillis()
+                        if (drawer) return@onPreviewKeyEvent false
+                        when (e.nativeKeyEvent.keyCode) {
+                            AKeyEvent.KEYCODE_DPAD_UP, AKeyEvent.KEYCODE_CHANNEL_UP -> { vm.zap(1); true }
+                            AKeyEvent.KEYCODE_DPAD_DOWN, AKeyEvent.KEYCODE_CHANNEL_DOWN -> { vm.zap(-1); true }
+                            AKeyEvent.KEYCODE_LAST_CHANNEL -> { vm.lastChannel(); true }
+                            AKeyEvent.KEYCODE_DPAD_LEFT, AKeyEvent.KEYCODE_GUIDE, AKeyEvent.KEYCODE_MENU -> { drawer = true; true }
+                            AKeyEvent.KEYCODE_DPAD_CENTER, AKeyEvent.KEYCODE_ENTER -> true
+                            else -> false
+                        }
+                    }
+                    .focusable(),
+            ) {
+                videoSurface(Modifier.fillMaxSize())
+                val row = ui.row
+                AnimatedVisibility(hud || banner || ui.error != null, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomStart)) {
+                    LiveHud(nav, row, ui.error)
+                }
+                AnimatedVisibility(drawer, modifier = Modifier.align(Alignment.CenterStart)) {
+                    GuideDrawer(nav, allRows, ui.channelId) {
+                        vm.select(it)
+                        drawer = false
+                    }
+                }
+            }
+        }
+
+        is DevicePosture.Clamshell, is DevicePosture.Book -> HingeSplit(
+            posture,
+            video = {
+                videoSurface(Modifier.fillMaxSize())
+                UnobstructedVideoStatus(ui.tuning && ui.url == null, ui.error, Modifier.align(Alignment.Center))
+            },
+            deck = {
+                LiveCompanionDeck(
+                    api = graph.api,
+                    row = ui.row,
+                    rows = allRows,
+                    currentChannelId = ui.channelId,
+                    hasLastChannel = ui.lastChannelId != null,
+                    isPlaying = isPlaying,
+                    isMuted = isMuted,
+                    tuning = ui.tuning,
+                    error = ui.error,
+                    filter = channelFilter,
+                    onFilterChange = { channelFilter = it },
+                    onBack = { nav.back() },
+                    onPlayPause = togglePlayPause,
+                    onPrevChannel = { vm.zap(-1) },
+                    onNextChannel = { vm.zap(1) },
+                    onLastChannel = { vm.lastChannel() },
+                    onToggleMute = toggleMute,
+                    onSelectChannel = { vm.select(it) },
+                )
+            },
+        )
+
+        DevicePosture.Tent -> {
+            Box(Modifier.fillMaxSize().background(Color.Black)) {
+                videoSurface(Modifier.fillMaxSize())
+                if (!drawer) {
+                    Box(
+                        Modifier.fillMaxSize().pointerInput(Unit) {
+                            val thresholdPx = 48.dp.toPx()
+                            val slop = viewConfiguration.touchSlop
+                            awaitEachGesture {
+                                val down = awaitFirstDown(requireUnconsumed = false)
+                                var totalDx = 0f
+                                var totalDy = 0f
+                                var gestureHandled = false
+                                var movedBeyondSlop = false
+                                while (true) {
+                                    val event = awaitPointerEvent()
+                                    val change = event.changes.firstOrNull { it.id == down.id } ?: break
+                                    if (!change.pressed) {
+                                        if (!movedBeyondSlop && !gestureHandled) {
+                                            hud = !hud
+                                            if (hud) activity = System.currentTimeMillis()
+                                        }
+                                        break
+                                    }
+                                    val delta = change.positionChange()
+                                    totalDx += delta.x
+                                    totalDy += delta.y
+                                    if (hypot(totalDx, totalDy) > slop) {
+                                        movedBeyondSlop = true
+                                    }
+                                    if (!gestureHandled) {
+                                        if (abs(totalDy) >= thresholdPx && abs(totalDy) > abs(totalDx)) {
+                                            gestureHandled = true
+                                            change.consume()
+                                            if (totalDy < 0f) vm.zap(1) else vm.zap(-1)
+                                            activity = System.currentTimeMillis()
+                                        } else if (totalDx <= -thresholdPx && abs(totalDx) > abs(totalDy)) {
+                                            gestureHandled = true
+                                            change.consume()
+                                            drawer = true
+                                            activity = System.currentTimeMillis()
+                                        }
+                                    } else {
+                                        change.consume()
+                                    }
+                                }
+                            }
+                        },
+                    )
+                }
+                AnimatedVisibility(
+                    visible = !drawer && (hud || banner || !isPlaying || ui.error != null),
+                    enter = fadeIn(),
+                    exit = fadeOut(),
+                    modifier = Modifier.align(Alignment.BottomStart),
+                ) {
+                    TentLiveHud(
+                        api = graph.api,
+                        row = ui.row,
+                        error = ui.error,
+                        isPlaying = isPlaying,
+                        isMuted = isMuted,
+                        onBack = { nav.back() },
+                        onPlayPause = togglePlayPause,
+                        onPrevChannel = { vm.zap(-1); activity = System.currentTimeMillis() },
+                        onNextChannel = { vm.zap(1); activity = System.currentTimeMillis() },
+                        onOpenGuide = { drawer = true; activity = System.currentTimeMillis() },
+                        onToggleMute = toggleMute,
+                    )
+                }
+                AnimatedVisibility(drawer, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.fillMaxSize()) {
+                    Box(Modifier.fillMaxSize()) {
+                        Box(
+                            Modifier.fillMaxSize()
+                                .background(Color.Black.copy(alpha = 0.5f))
+                                .clickable(
+                                    interactionSource = remember { MutableInteractionSource() },
+                                    indication = null,
+                                ) { drawer = false },
+                        )
+                        TentGuideDrawer(
+                            api = graph.api,
+                            rows = allRows,
+                            current = ui.channelId,
+                            onClose = { drawer = false },
+                            onPick = {
+                                vm.select(it)
+                                drawer = false
+                            },
+                            modifier = Modifier.align(Alignment.CenterEnd),
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun UnobstructedVideoStatus(tuning: Boolean, error: String?, modifier: Modifier = Modifier) {
+    val message = when {
+        error != null -> error
+        tuning -> "Tuning…"
+        else -> null
+    } ?: return
+    Box(
+        modifier
+            .background(Color.Black.copy(alpha = 0.72f), RoundedCornerShape(50))
+            .padding(horizontal = 16.dp, vertical = 8.dp),
+    ) {
+        Text(message, style = Tokens.Label, color = Tokens.Text)
+    }
+}
+
+@Composable
+private fun LiveCompanionDeck(
+    api: CorrosionApi,
+    row: GuideRow?,
+    rows: List<GuideRow>,
+    currentChannelId: String,
+    hasLastChannel: Boolean,
+    isPlaying: Boolean,
+    isMuted: Boolean,
+    tuning: Boolean,
+    error: String?,
+    filter: String,
+    onFilterChange: (String) -> Unit,
+    onBack: () -> Unit,
+    onPlayPause: () -> Unit,
+    onPrevChannel: () -> Unit,
+    onNextChannel: () -> Unit,
+    onLastChannel: () -> Unit,
+    onToggleMute: () -> Unit,
+    onSelectChannel: (String) -> Unit,
+) {
+    val now by tickingNow()
+    val filteredRows = remember(rows, filter) { filterGuideRows(rows, filter) }
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = 16.dp, vertical = 12.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        // Now-playing channel summary
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(12.dp),
+        ) {
+            row?.let { ChannelLogo(it.channel, api, 40) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    val number = row?.channel?.number.orEmpty()
+                    if (number.isNotEmpty()) {
+                        Text(number, style = Tokens.MonoCaption, color = Tokens.Text2)
+                    }
+                    Text(
+                        row?.channel?.name ?: "Live TV",
+                        style = Tokens.ShelfTitle,
+                        color = Tokens.Text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    LiveBadge()
+                }
+                when {
+                    error != null -> Text(error, style = Tokens.Caption, color = Tokens.Accent, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                    tuning && row?.now == null -> Text("Tuning…", style = Tokens.Caption, color = Tokens.Text2, maxLines = 1)
+                    row?.now != null -> {
+                        Text(row.now.name, style = Tokens.Label, color = Tokens.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(timeOf(row.now.startDate), style = Tokens.Caption, color = Tokens.Text3)
+                            ProgressBar(GuideComposer.progress(row.now, now), Modifier.weight(1f), fill = Tokens.Accent)
+                            Text(timeOf(row.now.endDate), style = Tokens.Caption, color = Tokens.Text3)
+                        }
+                    }
+                    else -> Text("Live stream", style = Tokens.Caption, color = Tokens.Text3, maxLines = 1)
+                }
+            }
+        }
+
+        // Tactile touch control bar
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DeckActionButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
+            DeckActionButton(
+                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                if (isPlaying) "Pause" else "Play",
+                onPlayPause,
+                primary = true,
+            )
+            DeckActionButton(Icons.Filled.SkipPrevious, "Prev Ch", onPrevChannel)
+            DeckActionButton(Icons.Filled.SkipNext, "Next Ch", onNextChannel)
+            if (hasLastChannel) {
+                DeckActionButton(Icons.AutoMirrored.Filled.Undo, "Last Ch", onLastChannel)
+            }
+            DeckActionButton(
+                if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                if (isMuted) "Unmute" else "Mute",
+                onToggleMute,
+                active = isMuted,
+            )
+        }
+
+        // Quick search / filter input for all Live TV channels
+        ChannelFilterField(
+            value = filter,
+            onValueChange = onFilterChange,
+            modifier = Modifier.fillMaxWidth(),
+        )
+
+        // Filterable Live TV channel list (2-column grid on wide Clamshell bottom screen, 1-column on narrow panes)
+        BoxWithConstraints(Modifier.fillMaxWidth().weight(1f)) {
+            if (filteredRows.isEmpty()) {
+                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                    Text(
+                        if (rows.isEmpty()) "Loading channels…" else "No channels match \"$filter\".",
+                        style = Tokens.Body,
+                        color = Tokens.Text3,
+                    )
+                }
+            } else if (maxWidth >= 560.dp) {
+                LazyVerticalGrid(
+                    columns = GridCells.Fixed(2),
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filteredRows, key = { it.channel.id }, contentType = { "companion-channel" }) { itemRow ->
+                        CompanionChannelCard(
+                            row = itemRow,
+                            api = api,
+                            now = now,
+                            active = itemRow.channel.id == currentChannelId,
+                            onClick = { onSelectChannel(itemRow.channel.id) },
+                        )
+                    }
+                }
+            } else {
+                LazyColumn(
+                    modifier = Modifier.fillMaxSize(),
+                    contentPadding = PaddingValues(bottom = 8.dp),
+                    verticalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    items(filteredRows, key = { it.channel.id }, contentType = { "companion-channel" }) { itemRow ->
+                        CompanionChannelCard(
+                            row = itemRow,
+                            api = api,
+                            now = now,
+                            active = itemRow.channel.id == currentChannelId,
+                            onClick = { onSelectChannel(itemRow.channel.id) },
+                        )
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveBadge() {
+    Box(Modifier.background(Tokens.Accent, RoundedCornerShape(50)).padding(horizontal = 8.dp, vertical = 2.dp)) {
+        Text("LIVE", style = Tokens.Caption, color = Tokens.Ink)
+    }
+}
+
+@Composable
+private fun ChannelFilterField(
+    value: String,
+    onValueChange: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    BasicTextField(
+        value = value,
+        onValueChange = onValueChange,
+        singleLine = true,
+        textStyle = Tokens.Label.copy(color = Tokens.Text),
+        cursorBrush = SolidColor(Color.White),
+        keyboardOptions = KeyboardOptions(imeAction = ImeAction.Search, autoCorrectEnabled = false),
+        modifier = modifier,
+        decorationBox = { inner ->
+            Row(
+                Modifier
+                    .fillMaxWidth()
+                    .background(Tokens.Glass, RoundedCornerShape(10.dp))
+                    .border(1.dp, Color.White.copy(alpha = 0.14f), RoundedCornerShape(10.dp))
+                    .padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
+            ) {
+                Icon(Icons.Filled.Search, contentDescription = null, tint = Tokens.Text3, modifier = Modifier.size(16.dp))
+                Box(Modifier.weight(1f)) {
+                    if (value.isEmpty()) {
+                        Text("Filter channels or shows…", style = Tokens.Label, color = Tokens.Text3)
+                    }
+                    inner()
+                }
+                if (value.isNotEmpty()) {
+                    Icon(
+                        Icons.Filled.Close,
+                        contentDescription = "Clear filter",
+                        tint = Tokens.Text2,
+                        modifier = Modifier.size(18.dp).clickable { onValueChange("") },
+                    )
+                }
+            }
+        },
+    )
+}
+
+@Composable
+private fun CompanionChannelCard(
+    row: GuideRow,
+    api: CorrosionApi,
+    now: Instant,
+    active: Boolean,
+    onClick: () -> Unit,
+) {
+    val activeBorder = Border(BorderStroke(1.5.dp, Tokens.Accent), shape = RoundedCornerShape(12.dp))
+    Surface(
+        onClick = onClick,
+        modifier = Modifier.fillMaxWidth(),
+        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
+        colors = ClickableSurfaceDefaults.colors(
+            containerColor = if (active) Tokens.Accent.copy(alpha = 0.16f) else Tokens.Glass,
+            focusedContainerColor = if (active) Tokens.Accent.copy(alpha = 0.24f) else Tokens.GlassStrong,
+        ),
+        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.01f, pressedScale = 0.98f),
+        border = ClickableSurfaceDefaults.border(
+            border = if (active) activeBorder else Border.None,
+            focusedBorder = Tokens.FocusBorder,
+        ),
+    ) {
+        Row(
+            Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+        ) {
+            ChannelLogo(row.channel, api, 40)
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(6.dp),
+                ) {
+                    val num = row.channel.number.orEmpty()
+                    if (num.isNotEmpty()) {
+                        Text(num, style = Tokens.MonoCaption, color = Tokens.Text3)
+                    }
+                    Text(
+                        row.channel.name,
+                        style = Tokens.Label,
+                        color = Tokens.Text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    if (active) {
+                        LiveBadge()
+                    }
+                }
+                Text(
+                    row.now?.name ?: "No guide data",
+                    style = Tokens.Caption,
+                    color = Tokens.Text2,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis,
+                )
+                if (row.now != null) {
+                    ProgressBar(GuideComposer.progress(row.now, now), Modifier.fillMaxWidth(), fill = Tokens.Accent)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun TentLiveHud(
+    api: CorrosionApi,
+    row: GuideRow?,
+    error: String?,
+    isPlaying: Boolean,
+    isMuted: Boolean,
+    onBack: () -> Unit,
+    onPlayPause: () -> Unit,
+    onPrevChannel: () -> Unit,
+    onNextChannel: () -> Unit,
+    onOpenGuide: () -> Unit,
+    onToggleMute: () -> Unit,
+) {
+    val now by tickingNow()
+    Column(
+        Modifier.fillMaxWidth()
+            .background(LiveHudScrim)
+            .windowInsetsPadding(WindowInsets.safeDrawing.only(WindowInsetsSides.Horizontal + WindowInsetsSides.Bottom))
+            .padding(start = 20.dp, end = 20.dp, top = 40.dp, bottom = 16.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            row?.let { ChannelLogo(it.channel, api, 40) }
+            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    val number = row?.channel?.number.orEmpty()
+                    if (number.isNotEmpty()) Text(number, style = Tokens.MonoLabel, color = Tokens.Text2)
+                    Text(
+                        row?.channel?.name.orEmpty(),
+                        style = Tokens.ShelfTitle,
+                        color = Tokens.Text,
+                        maxLines = 1,
+                        overflow = TextOverflow.Ellipsis,
+                        modifier = Modifier.weight(1f, fill = false),
+                    )
+                    LiveBadge()
+                }
+                if (error != null) {
+                    Text(error, style = Tokens.Label, color = Tokens.Accent)
+                } else {
+                    row?.now?.let { p ->
+                        Text(p.name, style = Tokens.Label, color = Tokens.Text, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                        Row(
+                            Modifier.fillMaxWidth(),
+                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        ) {
+                            Text(timeOf(p.startDate), style = Tokens.Caption, color = Tokens.Text2)
+                            ProgressBar(GuideComposer.progress(p, now), Modifier.weight(1f), fill = Tokens.Accent)
+                            Text(timeOf(p.endDate), style = Tokens.Caption, color = Tokens.Text2)
+                        }
+                    }
+                }
+            }
+        }
+        // Bottom-reachable 48 dp touch control bar
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(10.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            DeckActionButton(Icons.AutoMirrored.Filled.ArrowBack, "Back", onBack)
+            DeckActionButton(
+                if (isPlaying) Icons.Filled.Pause else Icons.Filled.PlayArrow,
+                if (isPlaying) "Pause" else "Play",
+                onPlayPause,
+                primary = true,
+            )
+            DeckActionButton(Icons.Filled.SkipPrevious, "Prev", onPrevChannel)
+            DeckActionButton(Icons.Filled.SkipNext, "Next", onNextChannel)
+            DeckActionButton(Icons.AutoMirrored.Filled.List, "Guide", onOpenGuide)
+            DeckActionButton(
+                if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
+                if (isMuted) "Unmute" else "Mute",
+                onToggleMute,
+                active = isMuted,
+            )
+        }
+    }
+}
+
+@Composable
+private fun TentGuideDrawer(
+    api: CorrosionApi,
+    rows: List<GuideRow>,
+    current: String,
+    onClose: () -> Unit,
+    onPick: (String) -> Unit,
+    modifier: Modifier = Modifier,
+) {
+    val now by tickingNow()
+    val start = remember(rows, current) { rows.indexOfFirst { it.channel.id == current }.coerceAtLeast(0) }
+    val state = rememberLazyListState(start)
+    Column(
+        modifier
+            .widthIn(min = 300.dp, max = 420.dp)
+            .fillMaxWidth(0.72f)
+            .fillMaxHeight()
+            .background(Tokens.Canvas.copy(alpha = 0.94f))
+            .safeDrawingPadding()
+            .padding(horizontal = 14.dp, vertical = 14.dp),
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(
+            Modifier.fillMaxWidth(),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.SpaceBetween,
+        ) {
+            Text("Live TV Guide", style = Tokens.ShelfTitle, color = Tokens.Text)
+            DeckActionButton(Icons.Filled.Close, "Close", onClose, showLabel = false)
+        }
+        LazyColumn(
+            state = state,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(bottom = 12.dp),
+            verticalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            items(rows, key = { it.channel.id }, contentType = { "tent-drawer-channel" }) { row ->
+                CompanionChannelCard(
+                    row = row,
+                    api = api,
+                    now = now,
+                    active = row.channel.id == current,
+                    onClick = { onPick(row.channel.id) },
+                )
+            }
+        }
+    }
+}
+
+@Composable
+private fun LiveHud(nav: Nav, row: GuideRow?, error: String?) {
+    val now by tickingNow()
+    Column(
+        Modifier.fillMaxWidth()
+            .background(LiveHudScrim)
+            .padding(start = Tokens.SafeX, end = Tokens.SafeX, top = 60.dp, bottom = Tokens.SafeY),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            row?.let { ChannelLogo(it.channel, nav.graph.api, 44) }
+            Text(row?.channel?.number.orEmpty(), style = Tokens.MonoLabel, color = Tokens.Text2)
+            Text(row?.channel?.name.orEmpty(), style = Tokens.ShelfTitle, color = Tokens.Text)
+            LiveBadge()
+        }
+        if (error != null) {
+            Text(error, style = Tokens.Label, color = Tokens.Text)
+        } else {
+            row?.now?.let { p ->
+                Text(p.name, style = Tokens.Label, color = Tokens.Text)
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text(timeOf(p.startDate), style = Tokens.Caption, color = Tokens.Text2)
+                    ProgressBar(GuideComposer.progress(p, now), Modifier.width(320.dp), fill = Tokens.Accent)
+                    Text(timeOf(p.endDate), style = Tokens.Caption, color = Tokens.Text2)
+                }
+            }
+            row?.next?.let { Text("Next · ${timeOf(it.startDate)} · ${it.name}", style = Tokens.Caption, color = Tokens.Text3) }
+        }
+        Text("▲ ▼ Channels   ◀ Guide", style = Tokens.Caption, color = Tokens.Text3)
+    }
+}
+
+@Composable
+private fun GuideDrawer(nav: Nav, rows: List<GuideRow>, current: String, onPick: (String) -> Unit) {
+    val now by tickingNow()
+    val api = nav.graph.api
+    val start = remember(rows, current) { rows.indexOfFirst { it.channel.id == current }.coerceAtLeast(0) }
+    val state = rememberLazyListState(start)
+    val first = initialFocus()
+    LazyColumn(
+        state = state,
+        modifier = Modifier.width(520.dp).fillMaxHeight().background(Color.Black.copy(alpha = .82f)),
+        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
+        verticalArrangement = Arrangement.spacedBy(8.dp),
+    ) {
+        items(rows, key = { it.channel.id }, contentType = { "drawer-channel" }) { row ->
+            Box(if (row.channel.id == current) Modifier.focusRequester(first) else Modifier) {
+                ChannelRow(row, api, now) { onPick(row.channel.id) }
+            }
+        }
+    }
+}

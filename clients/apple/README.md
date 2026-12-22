@@ -1,0 +1,52 @@
+# Corrosion for Apple TV, iPhone, iPad and Mac
+
+One SwiftUI codebase, three app targets, direct play through the system player. Spec: [docs/native-clients.md](../../docs/native-clients.md).
+
+## Layout
+
+| Path | Content |
+|---|---|
+| `Sources/CorrosionKit` | API client, models, Keychain and iCloud stores, device profile, Home and guide composition, BlurHash, WebVTT. No UI. |
+| `Sources/CorrosionUI` | Screens and view models. `RootView` is the whole app. `#if os()` picks tabs, focus and input per platform. |
+| `Apps/{tvOS,iOS,macOS,Shared}` | `@main` entry points and process setup. |
+| `Tests/CorrosionKitTests` | Swift Testing suites against a scripted `MockTransport`. |
+| `project.yml` | XcodeGen spec: `Corrosion TV` (tvOS 26), `Corrosion` (iOS 26), `Corrosion Mac` (macOS 26). |
+
+## Build and test on a Mac
+
+```sh
+swift build                          # kit, UI and the macOS app
+./scripts/test.sh                    # swift test; adds the Command Line Tools' Swift Testing paths when Xcode is absent
+./scripts/test.sh --filter E2ETests  # real-server journeys; needs `cargo build` first (see ../e2e/README.md)
+swift run CorrosionMac               # the Mac app from the package, unsigned
+```
+
+Xcode targets:
+
+```sh
+brew install xcodegen
+xcodegen generate
+open Corrosion.xcodeproj   # set the team on each target, then run
+```
+
+Enable the iCloud capability with Key-value storage on the tvOS and iOS targets for the signing team. The Keychain items use `kSecAttrSynchronizable` and need no extra entitlement.
+
+## Sign-in
+
+1. Enter the server. The app shows a six-digit code and `https://<host>/#/connect`.
+2. On a phone, open that page, enter the code and approve. The app polls every 2 s and signs in.
+3. Fallback: "Use an app password" with a user name and a password made on the web under Connect a TV.
+
+A session saved on one device appears on the person's other Apple devices through iCloud Keychain. Recent servers and the last user name sync through iCloud key-value storage.
+
+## Platform behavior
+
+| | Apple TV | iPhone and iPad | Mac |
+|---|---|---|---|
+| Navigation | Top tab bar, focus engine, `.card` buttons | Bottom tabs on iPhone, sidebar on iPad | Sidebar window, hover physics |
+| VOD player | System `VideoPlayer` in a full-screen cover | Same | System player in a sheet with Close |
+| Live TV | Custom HUD: swipe up/down zaps, Play/Pause, Menu closes the drawer then the player | Swipe up/down zaps, swipe left opens the Guide | ↑/↓ zap, Space pauses, G guide, L last channel, Esc closes |
+
+## Not verified on this host
+
+The build host has the Command Line Tools and the macOS SDK only. The tvOS and iOS targets share every source file but were not compiled here. Build them in Xcode before the first device run.

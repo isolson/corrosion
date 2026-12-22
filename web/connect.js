@@ -369,8 +369,13 @@ async function approve() {
   }
 }
 cells.forEach((cell, i) => {
-  cell.addEventListener("focus", () => cell.select());
-  cell.addEventListener("click", () => cell.select());
+  // A tap on any empty cell starts at the first empty one, so the row is one touch target.
+  cell.addEventListener("focus", () => {
+    const first = cells.find((c) => !c.value);
+    if (!cell.value && first !== cell) return first.focus();
+    cell.select();
+  });
+  cell.addEventListener("click", () => document.activeElement === cell && cell.select());
   cell.addEventListener("input", () => {
     const digits = cell.value.replace(/\D/g, "");
     if (digits.length > 1) return fill(digits, i);

@@ -82,13 +82,20 @@ pub struct Probe {
     mtime: (i64, i64),
     streams: Vec<V>,
     ticks: u64,
+    // PROBE_VERSION at probe time. An older entry is probed again, while the
+    // saved items keep serving until the scan replaces them.
+    #[serde(default)]
+    version: u32,
 }
+// Bump when probe output changes. 1: subtitle language, flags and text kind.
+const PROBE_VERSION: u32 = 1;
 pub type Probes = Map<PathBuf, Probe>;
 // Return the probe and whether the file was opened to get it.
 fn probe(root: &Path, p: &Path, meta: &fs::Metadata, cache: &Probes) -> (Probe, bool) {
     use std::os::unix::fs::MetadataExt;
     let (size, mtime) = (meta.len(), (meta.mtime(), meta.mtime_nsec()));
-    if let Some(hit) = cache.get(p).filter(|c| c.size == size && c.mtime == mtime) {
+    let fresh = |c: &&Probe| c.size == size && c.mtime == mtime && c.version == PROBE_VERSION;
+    if let Some(hit) = cache.get(p).filter(fresh) {
         return (hit.clone(), false);
     }
     // Open only containers the header reader understands.
@@ -107,6 +114,7 @@ fn probe(root: &Path, p: &Path, meta: &fs::Metadata, cache: &Probes) -> (Probe, 
         mtime,
         streams,
         ticks,
+        version: PROBE_VERSION,
     };
     (probe, true)
 }
@@ -1183,7 +1191,7 @@ fn cover(items: &mut [Item], root: &Path, art: &Path) {
     }
 }
 // Bump when probe output changes so old entries are discarded.
-const CACHE_VERSION: u32 = 2;
+const CACHE_VERSION: u32 = 1;
 #[derive(Serialize, Deserialize)]
 struct Cache<I, P, N> {
     version: u32,

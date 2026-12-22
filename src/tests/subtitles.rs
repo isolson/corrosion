@@ -516,3 +516,55 @@ async fn extraction_passes_are_bounded() {
     assert_eq!(s.app.subs.passes.load(SeqCst), names.len());
     assert_eq!(s.app.subs.free(), total);
 }
+
+// An index saved before probes were versioned keeps serving at start, and the
+// next scan probes again so embedded tracks gain their delivery fields.
+#[tokio::test]
+async fn an_older_index_serves_at_once_and_the_scan_adds_delivery_urls() {
+    let s = setup().await;
+    let path = library::cache_path(&s.app.cfg.state);
+    let mut saved: V = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
+    // Older probes and items lack every field this change adds.
+    let strip = |streams: &mut V| {
+        for s in streams.as_array_mut().into_iter().flatten() {
+            let s = s.as_object_mut().unwrap();
+            if s.get("IsExternal") == Some(&json!(false)) {
+                for k in [
+                    "DeliveryUrl",
+                    "DeliveryMethod",
+                    "IsExternal",
+                    "IsTextSubtitleStream",
+                ] {
+                    s.remove(k);
+                }
+            }
+        }
+    };
+    for probe in saved["probes"].as_object_mut().unwrap().values_mut() {
+        probe.as_object_mut().unwrap().remove("version");
+        strip(&mut probe["streams"]);
+    }
+    for item in saved["items"].as_array_mut().unwrap() {
+        strip(&mut item["data"]["MediaStreams"]);
+        if let Some(source) = item["data"]["MediaSources"].get_mut(0) {
+            strip(&mut source["MediaStreams"]);
+        }
+    }
+    fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
+    let cfg = json!({
+        "movies": s.app.cfg.movies, "shows": s.app.cfg.shows,
+        "state": s.app.cfg.state, "api_key": s.app.cfg.api_key,
+    });
+    let again = Server::new(serde_json::from_value(cfg).unwrap());
+    let base = serve(again.clone().router()).await;
+    let film = || async {
+        let url = format!("{base}/Items?searchTerm=embedded");
+        let res = s.http.get(url).header("x-emby-token", &s.app.cfg.api_key);
+        res.send().await.unwrap().json::<V>().await.unwrap()["Items"][0]["MediaStreams"][1].clone()
+    };
+    let before = film().await;
+    assert_eq!(before["Codec"], "subrip");
+    assert!(before.get("DeliveryUrl").is_none());
+    again.scan_now();
+    assert!(film().await["DeliveryUrl"].is_string());
+}

@@ -231,13 +231,14 @@ async function listing(type, v, start) {
   const all = (await fullLists.get(type)).filter((i) => matches(i.Name, v.letter));
   return { items: all.slice(start, start + PAGE), total: all.length };
 }
-// A random sample of the tab's library feeds the genre shelves. It is fetched once per local day, so the
-// shelves hold still across visits and change tomorrow. A failed fetch keeps the last sample.
+// A random sample of the tab's library feeds the genre shelves. It is fetched once per local day and seeded
+// with the day, so every client gets the same 300 titles all day; servers without `Seed` ignore it. A failed
+// fetch keeps the last sample.
 const samples = new Map();
 async function sample(type, day) {
   const kept = samples.get(type);
   if (kept?.day === day) return kept.items;
-  const r = await api(libraryUrl() + "&IncludeItemTypes=" + type + "&SortBy=Random&Limit=300").catch(() => null);
+  const r = await api(libraryUrl() + "&IncludeItemTypes=" + type + "&SortBy=Random&Seed=" + day + "&Limit=300").catch(() => null);
   if (!r) return kept?.items || [];
   const items = titles(paged(r));
   samples.set(type, { day, items });

@@ -6,19 +6,32 @@
 export const dayKey = (d = new Date()) =>
   d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
 
-// Fisher-Yates driven by SplitMix64, seeded with the FNV-1a hash of the seed's UTF-8 bytes. BigInt keeps the
-// 64-bit arithmetic exact, so the order matches HomeComposer.seededShuffle item for item.
+// FNV-1a 64 over the key's UTF-8 bytes, and SplitMix64 steps from there. BigInt keeps the 64-bit arithmetic
+// exact, so the numbers match HomeComposer (Swift), Android TV and the server's `SortBy=Random&Seed=`.
 const M64 = (1n << 64n) - 1n;
-export function shuffle(list, seed) {
+function fnv(key) {
   let s = 0xcbf29ce484222325n;
-  for (const b of new TextEncoder().encode(seed)) s = ((s ^ BigInt(b)) * 0x100000001b3n) & M64;
+  for (const b of new TextEncoder().encode(key)) s = ((s ^ BigInt(b)) * 0x100000001b3n) & M64;
+  return s;
+}
+// One SplitMix64 step: the next state and its output.
+function step(s) {
+  s = (s + 0x9e3779b97f4a7c15n) & M64;
+  let z = ((s ^ (s >> 30n)) * 0xbf58476d1ce4e5b9n) & M64;
+  z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & M64;
+  return [s, z ^ (z >> 31n)];
+}
+// A stable 64-bit rank for `key`: one SplitMix64 step from its FNV-1a hash.
+export const rank = (key) => step(fnv(key))[1];
+
+// Fisher-Yates seeded the same way, item for item HomeComposer.seededShuffle. The hero uses it.
+export function shuffle(list, seed) {
+  let s = fnv(seed),
+    z;
   const out = [...list];
   for (let i = out.length - 1; i > 0; i--) {
-    s = (s + 0x9e3779b97f4a7c15n) & M64;
-    let z = s;
-    z = ((z ^ (z >> 30n)) * 0xbf58476d1ce4e5b9n) & M64;
-    z = ((z ^ (z >> 27n)) * 0x94d049bb133111ebn) & M64;
-    const j = Number((z ^ (z >> 31n)) % BigInt(i + 1));
+    [s, z] = step(s);
+    const j = Number(z % BigInt(i + 1));
     [out[i], out[j]] = [out[j], out[i]];
   }
   return out;
@@ -38,15 +51,15 @@ export function pickFeatured(pool, recent, seed, size = 6) {
 // Folders are never titles, except a series.
 export const titles = (items) => items.filter((i) => !i.IsFolder || i.Type === "Series");
 
-// One shelf per genre with at least `minimum` titles, sorted by name. The source is sorted by Id first
-// (plain code-unit order), because a random sample arrives in a new order on every fetch. Each shelf is
-// then shuffled with the seed "<day>|<genre>". A title already in `featured` or in the first `lead` cards
-// of an earlier shelf moves behind the titles not yet shown, so stacked shelves never open on the same
-// cards. Every title stays in each of its genres.
+const cmp = (a, b) => (a < b ? -1 : a > b ? 1 : 0);
+// One shelf per genre with at least `minimum` titles, sorted by name. A shelf orders its titles by
+// rank("<day>|<genre>|<Id>"), ties by Id: the order holds all day whatever order the titles arrive in, and
+// a new title takes its own spot without moving the others. A title already in `featured` or in the first
+// `lead` cards of an earlier shelf moves behind the titles not yet shown, so stacked shelves never open on
+// the same cards. Every title stays in each of its genres.
 export function genreShelves(items, day, featured = [], lead = 6, minimum = 3) {
   const buckets = new Map();
-  const byId = [...items].sort((a, b) => (a.Id < b.Id ? -1 : a.Id > b.Id ? 1 : 0));
-  for (const item of byId)
+  for (const item of items)
     for (const genre of item.Genres || []) {
       if (!genre) continue;
       if (!buckets.has(genre)) buckets.set(genre, []);
@@ -57,7 +70,10 @@ export function genreShelves(items, day, featured = [], lead = 6, minimum = 3) {
     .filter(([, list]) => list.length >= minimum)
     .sort(([a], [b]) => a.localeCompare(b, undefined, { sensitivity: "accent" }))
     .map(([title, list]) => {
-      const mixed = shuffle(list, day + "|" + title);
+      const mixed = list
+        .map((i) => [rank(day + "|" + title + "|" + i.Id), i])
+        .sort(([a, x], [b, y]) => cmp(a, b) || cmp(x.Id, y.Id))
+        .map(([, i]) => i);
       const ordered = [...mixed.filter((i) => !shown.has(i.Id)), ...mixed.filter((i) => shown.has(i.Id))];
       for (const i of ordered.slice(0, lead)) shown.add(i.Id);
       return { title, items: ordered };

@@ -4,7 +4,7 @@ import CorrosionKit
 import SwiftUI
 
 /// The lower half of a clamshell fold while a movie or episode plays: what is on, a scrubber in thumb reach,
-/// transport, captions, audio, speed, AirPlay, and the series' episodes.
+/// transport, captions, audio, speed, AirPlay, chapters, and the series' episodes.
 struct VideoDeck: View {
     var model: PlayerModel
     var subtitleLanguage: String?
@@ -20,6 +20,7 @@ struct VideoDeck: View {
                 DeckScrubber(model: model)
                 transport
                 options
+                if item.chapters.count > 1 { ChapterRail(model: model, chapters: item.chapters) }
                 if model.episodes.count > 1 { episodeRail }
             }
             .padding(.horizontal, Theme.safeInset)
@@ -171,6 +172,58 @@ struct VideoDeck: View {
         .id(episode.id)
         .accessibilityLabel([episode.episodeCode, episode.name].compactMap { $0 }.joined(separator: ", "))
         .accessibilityAddTraits(current ? .isSelected : [])
+    }
+}
+
+/// The file's chapters. The playing one is marked and stays in view; a tap seeks to its start.
+/// Reads the clock on its own, so the rest of the deck does not redraw twice a second.
+struct ChapterRail: View {
+    var model: PlayerModel
+    var chapters: [Chapter]
+
+    var body: some View {
+        let current = Chapter.current(at: model.position, in: chapters)
+        VStack(alignment: .leading, spacing: 8) {
+            Text("Chapters").font(.system(size: Theme.caption, weight: .semibold)).foregroundStyle(Theme.text2)
+            ScrollViewReader { proxy in
+                ScrollView(.horizontal) {
+                    LazyHStack(spacing: Theme.railGap) {
+                        ForEach(Array(chapters.enumerated()), id: \.offset) { index, chapter in
+                            card(chapter, index: index, playing: index == current)
+                        }
+                    }
+                    .padding(.vertical, 4)
+                }
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled()
+                .onAppear { if let current { proxy.scrollTo(current, anchor: .center) } }
+                .onChange(of: current) { _, now in
+                    guard let now else { return }
+                    withAnimation(.easeInOut(duration: 0.3)) { proxy.scrollTo(now, anchor: .center) }
+                }
+            }
+        }
+    }
+
+    private func card(_ chapter: Chapter, index: Int, playing: Bool) -> some View {
+        let title = chapter.title(index: index)
+        let start = Format.clock(chapter.startTicks.seconds)
+        return Button { model.seek(to: chapter.startTicks.seconds) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(start).font(.system(size: Theme.caption, weight: .semibold).monospacedDigit())
+                    .foregroundStyle(playing ? Theme.accent : Theme.text3)
+                Text(title).font(.system(size: Theme.caption + 1, weight: .medium)).foregroundStyle(Theme.text).lineLimit(2)
+                Spacer(minLength: 0)
+            }
+            .padding(10)
+            .frame(width: 148, height: 72, alignment: .topLeading)
+            .background(playing ? Theme.glassStrong : Theme.glass, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(playing ? Theme.rim : .clear, lineWidth: 1))
+        }
+        .buttonStyle(.plain)
+        .id(index)
+        .accessibilityLabel("\(title), \(start)")
+        .accessibilityAddTraits(playing ? .isSelected : [])
     }
 }
 

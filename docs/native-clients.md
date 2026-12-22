@@ -30,7 +30,7 @@ On iOS 27.1 and later the player reads the fold from UIKit. `UIView.reservedRegi
 
 | Player | Lower half |
 |---|---|
-| Movies and episodes | Title and episode, AirPlay, a scrubber with elapsed and remaining time, back 10 s, play or pause, forward 10 s, next episode, a one-tap captions toggle, caption language, audio track (when the file has more than one), speed from 0.5× to 2×, and the series' episodes. |
+| Movies and episodes | Title and episode, AirPlay, a scrubber with elapsed and remaining time, back 10 s, play or pause, forward 10 s, next episode, a one-tap captions toggle, caption language, audio track (when the file has more than one), speed from 0.5× to 2×, the file's chapters (the playing one marked; a tap seeks to it), and the series' episodes. |
 | Live TV | Close, the playing channel with its programme progress, previous and next channel, last channel, pause, Go live, AirPlay, the category and search filter, and the channel list. Swipes on the deck scroll it; swipes on the picture still zap. |
 
 ## 2. Sign-in

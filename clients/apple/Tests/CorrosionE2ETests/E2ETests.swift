@@ -125,6 +125,19 @@ struct E2ETests {
         #expect(similar.allSatisfy { $0.id != tides.id })
     }
 
+    @Test func chaptersReachTheItemAndChapterTracksAreNotSubtitles() async throws {
+        let client = try await server.admin()
+        let movies = try await client.items(type: .movie).items
+        let alpha = try #require(movies.first { $0.name == "Alpha Rising" })
+        let titles = alpha.chapters.enumerated().map { $1.title(index: $0) }
+        #expect(titles == ["Cold Open", "The Climb", "Summit"])
+        #expect(alpha.chapters.map(\.startTicks) == [0, 4_000_000, 7_000_000])
+        let embedded = alpha.mediaStreams.filter { $0.type == "Subtitle" && !$0.isExternal }
+        #expect(embedded.isEmpty, "the chapter track is not a subtitle")
+        let others = movies.filter { $0.name != "Alpha Rising" }
+        #expect(others.flatMap(\.chapters).isEmpty)
+    }
+
     @Test func alphabetJumpAndSearch() async throws {
         let client = try await server.admin()
         #expect(try await client.items(type: .movie, nameStartsWith: "A").items.map(\.name) == ["Alpha Rising"])

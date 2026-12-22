@@ -105,6 +105,30 @@ public struct MediaStream: Codable, Hashable, Sendable {
     }
 }
 
+/// A chapter mark from the file: where it starts and its title, when the file names it.
+public struct Chapter: Decodable, Hashable, Sendable {
+    public var startTicks: Ticks
+    public var name: String?
+
+    enum CodingKeys: String, CodingKey { case startTicks = "StartPositionTicks", name = "Name" }
+
+    public init(startTicks: Ticks, name: String? = nil) {
+        self.startTicks = startTicks
+        self.name = name
+    }
+
+    /// "Chapter 3" when the file gives no title.
+    public func title(index: Int) -> String {
+        if let name, !name.isEmpty { return name }
+        return "Chapter \(index + 1)"
+    }
+
+    /// The chapter playing at `seconds`: the last one that starts at or before it.
+    public static func current(at seconds: Double, in chapters: [Chapter]) -> Int? {
+        chapters.lastIndex { $0.startTicks.seconds <= seconds }
+    }
+}
+
 /// A movie, series, season, episode or Live TV channel as the server sends it.
 public struct Item: Decodable, Hashable, Identifiable, Sendable {
     public var id: String
@@ -128,6 +152,7 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
     public var imageBlurHashes: [String: [String: String]]
     public var userData: UserData?
     public var mediaStreams: [MediaStream]
+    public var chapters: [Chapter]
     public var isFolder: Bool
     public var dateCreated: String?
     /// Live TV only.
@@ -146,7 +171,7 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         case imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
         case parentBackdropItemId = "ParentBackdropItemId", parentBackdropImageTags = "ParentBackdropImageTags"
         case imageBlurHashes = "ImageBlurHashes", userData = "UserData", mediaStreams = "MediaStreams"
-        case isFolder = "IsFolder", dateCreated = "DateCreated"
+        case chapters = "Chapters", isFolder = "IsFolder", dateCreated = "DateCreated"
         case number = "Number", channelId = "ChannelId", startDate = "StartDate", endDate = "EndDate"
         case tags = "Tags", itemId = "ItemId"
     }
@@ -175,6 +200,7 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         imageBlurHashes = try c.decodeIfPresent([String: [String: String]].self, forKey: .imageBlurHashes) ?? [:]
         userData = try c.decodeIfPresent(UserData.self, forKey: .userData)
         mediaStreams = try c.decodeIfPresent([MediaStream].self, forKey: .mediaStreams) ?? []
+        chapters = try c.decodeIfPresent([Chapter].self, forKey: .chapters) ?? []
         isFolder = try c.decodeIfPresent(Bool.self, forKey: .isFolder) ?? false
         dateCreated = try c.decodeIfPresent(String.self, forKey: .dateCreated)
         number = try c.decodeIfPresent(String.self, forKey: .number)
@@ -191,7 +217,7 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
                 imageTags: [String: String] = [:], backdropImageTags: [String] = [],
                 parentBackdropItemId: String? = nil, parentBackdropImageTags: [String] = [],
                 imageBlurHashes: [String: [String: String]] = [:], userData: UserData? = nil,
-                mediaStreams: [MediaStream] = [], isFolder: Bool = false, dateCreated: String? = nil,
+                mediaStreams: [MediaStream] = [], chapters: [Chapter] = [], isFolder: Bool = false, dateCreated: String? = nil,
                 number: String? = nil, channelId: String? = nil, startDate: String? = nil, endDate: String? = nil,
                 tags: [String]? = nil) {
         self.id = id
@@ -215,6 +241,7 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         self.imageBlurHashes = imageBlurHashes
         self.userData = userData
         self.mediaStreams = mediaStreams
+        self.chapters = chapters
         self.isFolder = isFolder
         self.dateCreated = dateCreated
         self.number = number

@@ -1,5 +1,5 @@
 // Minimal container header readers. Read only the boxes or elements that hold
-// track codecs, dimensions, channels and duration. Seek past sample tables,
+// track codecs, dimensions, channels, duration and chapters. Seek past sample tables,
 // media data, cues, tags and clusters. Return None on any malformed input.
 use serde_json::{Value as V, json};
 use std::{fs::File, os::unix::fs::FileExt};
@@ -29,6 +29,20 @@ pub(crate) fn at(b: &[u8], i: usize, n: usize) -> Option<u64> {
 pub struct Tracks {
     pub streams: Vec<V>,
     pub ticks: u64,
+    // Jellyfin ChapterInfo: StartPositionTicks and Name, in start order.
+    pub chapters: Vec<V>,
+}
+// Most chapters kept per file.
+const CHAPTERS: usize = 512;
+fn chapters(mut list: Vec<(u64, String)>) -> Vec<V> {
+    list.sort_by_key(|c| c.0);
+    list.truncate(CHAPTERS);
+    list.into_iter()
+        .map(|(t, name)| {
+            let name = name.trim_end_matches('\0').trim();
+            json!({"StartPositionTicks": t.min(MAX_TICKS), "Name": (!name.is_empty()).then_some(name)})
+        })
+        .collect()
 }
 fn stream(kind: &str, codec: &str, size: Option<(u64, u64)>, channels: Option<u64>) -> V {
     json!({"Type":kind,"Codec":codec,"Width":size.map(|s|s.0),"Height":size.map(|s|s.1),"Channels":channels})
@@ -42,6 +56,7 @@ pub fn mp4(f: &File, len: u64) -> Option<Tracks> {
     let mut out = Tracks {
         streams: vec![],
         ticks: 0,
+        chapters: vec![],
     };
     for (kind, from, to) in boxes(f, start, end) {
         match &kind {
@@ -57,9 +72,63 @@ pub fn mp4(f: &File, len: u64) -> Option<Tracks> {
                     out.ticks = ticks.min(MAX_TICKS.into()) as u64;
                 }
             }
-            b"trak" => out.streams.extend(track(f, from, to)),
+            b"udta" => {
+                if let Some((a, b)) = find(f, from, to, &[b"chpl"]) {
+                    out.chapters = chapters(chpl(f, a, b).unwrap_or_default());
+                }
+            }
             _ => {}
         }
+    }
+    out.streams = tracks(f, start, end).into_iter().map(|t| t.0).collect();
+    Some(out)
+}
+// Recognized media tracks in file order with their box bounds. A QuickTime
+// chapter track, which another track names in tref/chap, holds chapter titles,
+// not subtitles, so it is left out.
+pub(crate) fn tracks(f: &File, start: u64, end: u64) -> Vec<(V, u64, u64)> {
+    let traks: Vec<(u64, u64)> = boxes(f, start, end)
+        .filter(|b| &b.0 == b"trak")
+        .map(|b| (b.1, b.2))
+        .collect();
+    let chapter_ids: Vec<u64> = traks
+        .iter()
+        .filter_map(|&(a, b)| find(f, a, b, &[b"tref", b"chap"]))
+        .filter_map(|(a, b)| read(f, a, b - a))
+        .flat_map(|ids| {
+            ids.as_chunks::<4>()
+                .0
+                .iter()
+                .map(|id| be(id))
+                .collect::<Vec<_>>()
+        })
+        .collect();
+    traks
+        .into_iter()
+        .filter(|&(a, b)| track_id(f, a, b).is_none_or(|id| !chapter_ids.contains(&id)))
+        .filter_map(|(a, b)| Some((track(f, a, b)?, a, b)))
+        .collect()
+}
+// tkhd track_ID: after version, flags and two timestamps of 4 or 8 bytes.
+fn track_id(f: &File, from: u64, to: u64) -> Option<u64> {
+    let (a, _) = find(f, from, to, &[b"tkhd"])?;
+    let head = read(f, a, 24)?;
+    at(&head, if head.first() == Some(&1) { 20 } else { 12 }, 4)
+}
+// Nero chapter list, written by ffmpeg and mp4v2: version and flags, a reserved
+// word in version 1, a count, then a 100 ns start and a length-prefixed title each.
+fn chpl(f: &File, from: u64, to: u64) -> Option<Vec<(u64, String)>> {
+    let b = read(f, from, to - from)?;
+    let mut i = if *b.first()? >= 1 { 8 } else { 4 };
+    let count = *b.get(i)?;
+    i += 1;
+    let mut out = vec![];
+    for _ in 0..count {
+        let start = at(&b, i, 8)?;
+        let len = usize::from(*b.get(i + 8)?);
+        let title = b.get(i + 9..i + 9 + len)?;
+        out.push((start, String::from_utf8_lossy(title).into_owned()));
+        i += 9 + len;
     }
     Some(out)
 }
@@ -260,10 +329,16 @@ fn ac3(b: &[u8], offset: usize) -> Option<u64> {
 // Matroska and WebM. Read EBML Info and Tracks; stop at the first cluster
 // and use SeekHead positions for anything not seen yet.
 pub fn mkv(f: &File, len: u64) -> Option<Tracks> {
-    let MkvHead { info, tracks, .. } = mkv_head(f, len)?;
+    let MkvHead {
+        info,
+        tracks,
+        chapters: list,
+        ..
+    } = mkv_head(f, len)?;
     let mut out = Tracks {
         streams: vec![],
         ticks: 0,
+        chapters: list.map(|l| chapters(mkv_chapters(&l))).unwrap_or_default(),
     };
     if let Some(info) = info {
         let scale = ebml(&info)
@@ -333,12 +408,44 @@ pub fn mkv(f: &File, len: u64) -> Option<Tracks> {
     }
     Some(out)
 }
-// Segment body bounds and the Info and Tracks element bodies.
+// Matroska chapters of the default edition, else the first visible one.
+// Ordered editions play segments out of file order, so their times are skipped.
+fn mkv_chapters(list: &[u8]) -> Vec<(u64, String)> {
+    let uint = |b: &[u8], id, or| ebml(b).find(|e| e.0 == id).map_or(or, |e| be(e.1));
+    let editions: Vec<&[u8]> = ebml(list)
+        .filter(|e| e.0 == 0x45B9)
+        .map(|e| e.1)
+        .filter(|e| uint(e, 0x45DD, 0) == 0)
+        .collect();
+    let Some(edition) = editions
+        .iter()
+        .find(|e| uint(e, 0x45DB, 0) == 1)
+        .or_else(|| editions.iter().find(|e| uint(e, 0x45BD, 0) == 0))
+    else {
+        return vec![];
+    };
+    ebml(edition)
+        .filter(|e| e.0 == 0xB6)
+        .map(|e| e.1)
+        .filter(|atom| uint(atom, 0x98, 0) == 0 && uint(atom, 0x4598, 1) == 1)
+        .filter_map(|atom| {
+            let start = ebml(atom).find(|e| e.0 == 0x91).map(|e| be(e.1))?;
+            let name = ebml(atom)
+                .find(|e| e.0 == 0x80)
+                .and_then(|d| ebml(d.1).find(|e| e.0 == 0x85))
+                .map(|e| String::from_utf8_lossy(e.1).into_owned())
+                .unwrap_or_default();
+            Some((start / 100, name))
+        })
+        .collect()
+}
+// Segment body bounds and the Info, Tracks and Chapters element bodies.
 pub(crate) struct MkvHead {
     pub seg: u64,
     pub end: u64,
     pub info: Option<Vec<u8>>,
     pub tracks: Vec<u8>,
+    pub chapters: Option<Vec<u8>>,
 }
 pub(crate) fn mkv_head(f: &File, len: u64) -> Option<MkvHead> {
     let (id, start, size) = vint_head(f, 0)?;
@@ -353,10 +460,10 @@ pub(crate) fn mkv_head(f: &File, len: u64) -> Option<MkvHead> {
         .and_then(|s| seg.checked_add(s))
         .unwrap_or(len)
         .min(len);
-    let (mut info, mut tracks, mut seeks) = (None, None, vec![]);
+    let (mut info, mut tracks, mut chapters, mut seeks) = (None, None, None, vec![]);
     let mut pos = seg;
     for _ in 0..STEPS {
-        if info.is_some() && tracks.is_some() {
+        if info.is_some() && tracks.is_some() && chapters.is_some() {
             break;
         }
         let Some((id, body, size)) = vint_head(f, pos).filter(|h| h.1 < end) else {
@@ -366,6 +473,7 @@ pub(crate) fn mkv_head(f: &File, len: u64) -> Option<MkvHead> {
         match id {
             0x1549A966 => info = read(f, body, size),
             0x1654AE6B => tracks = read(f, body, size),
+            0x1043A770 => chapters = read(f, body, size),
             0x114D9B74 => {
                 let head = read(f, body, size).unwrap_or_default();
                 for (_, seek) in ebml(&head).filter(|e| e.0 == 0x4DBB) {
@@ -388,11 +496,13 @@ pub(crate) fn mkv_head(f: &File, len: u64) -> Option<MkvHead> {
     };
     let info = info.or_else(|| load(0x1549A966));
     let tracks = tracks.or_else(|| load(0x1654AE6B))?;
+    let chapters = chapters.or_else(|| load(0x1043A770));
     Some(MkvHead {
         seg,
         end,
         info,
         tracks,
+        chapters,
     })
 }
 // Track content encodings the subtitle reader can undo. None for anything

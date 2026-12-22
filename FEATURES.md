@@ -10,6 +10,7 @@ Compare it with [30 days of real playback](docs/HOW-TO-USE.md) before you move a
 |---|---|
 | Library and metadata | Corrosion scans local `.nfo` files (`<premiered>`, `<aired>`, `<mpaa>` including `Rated ` / `US:` prefixes) and sidecar images (including series-root `seasonNN-poster.*` and `season-specials-poster.*`); it doesn't scrape TMDB or TVDB. Without a Jellyfin import, generate artwork and `.nfo` files with `<mpaa>` using tinyMediaManager, Radarr or Sonarr. Accounts with a rating cap see only titles whose recognized rating falls within the cap. |
 | Movies and series | Scans local folders for media and external subtitles, serves byte ranges for seeking, and tracks favorites, resume positions and played items per user. |
+| Chapters | Reads chapter marks from Matroska and WebM (the default edition) and from the MP4 `chpl` list that ffmpeg and mp4v2 write. Items with chapters carry Jellyfin `Chapters` (`StartPositionTicks`, `Name`); items without them omit the field. A QuickTime chapter text track is not listed as a subtitle. |
 | Subtitles | Serves sidecar `.srt` and `.vtt` files and embedded SubRip, ASS/SSA, WebVTT and `mov_text` tracks from MKV, WebM, MP4, M4V and MOV as WebVTT. Every deliverable track has a `DeliveryUrl`; embedded tracks keep `IsExternal: false`. Converted text lives in a 64 MiB disk cache at `<state_dir>/subtitle-cache`. Image subtitles (PGS, VobSub, DVB) have no `DeliveryUrl`: use OCR or a text replacement. |
 | Jellyfin API subset | Supports the v10 and v12 route shapes for views, search, details, episodes, Next Up, playback reports and sessions. Automation and Radarr/Sonarr Connect hooks can check health and request a library refresh (`POST /Library/Refresh` or `POST /Library/Media/Updated`). |
 | Direct play | Checks the device profile against the source during playback negotiation. An incompatible profile gets `NoCompatibleStream` with an empty `MediaSources` array. VOD HLS requests are rejected. |
@@ -79,7 +80,7 @@ For v0.1.0, use the embedded Web UI or a Jellyfin-compatible TV app. See the [na
 
 | Client | Behavior | Verified |
 |---|---|---|
-| [Apple](clients/apple/) | SwiftUI and AVFoundation on tvOS 26, iOS 26 and macOS 26. Quick Connect, direct play and Live TV with a guide. On a foldable iPhone in Clamshell, video sits on the upper half and the lower half holds playback controls, captions, audio, speed and episodes, or the Live TV channel list. | The macOS build and 75 tests pass. The tvOS and iOS targets require Xcode. |
+| [Apple](clients/apple/) | SwiftUI and AVFoundation on tvOS 26, iOS 26 and macOS 26. Quick Connect, direct play and Live TV with a guide. On a foldable iPhone in Clamshell, video sits on the upper half and the lower half holds playback controls, captions, audio, speed, chapters and episodes, or the Live TV channel list. | The macOS build and 75 tests pass. The tvOS and iOS targets require Xcode. |
 | [Android](clients/android-tv/) | One Compose and Media3 APK supports Android TV D-pad navigation and foldable layouts. | All 63 tests pass. The headless Android TV API 34 emulator also passes the end-to-end test. |
 
 ## Client verification

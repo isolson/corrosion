@@ -48,6 +48,18 @@ public enum HomeComposer {
         return Array(out.prefix(limit))
     }
 
+    /// A stable 64-bit rank for `key`: FNV-1a 64 over the UTF-8 bytes, then one SplitMix64 step.
+    /// Shared with the server's `SortBy=Random&Seed=` and every client.
+    public static func rank(_ key: String) -> UInt64 {
+        var state: UInt64 = 0xcbf2_9ce4_8422_2325
+        for byte in key.utf8 {
+            state ^= UInt64(byte)
+            state = state &* 0x0000_0100_0000_01b3
+        }
+        var rng = SplitMix64(state: state)
+        return rng.next()
+    }
+
     /// Fisher-Yates with a deterministic generator seeded from a string.
     public static func seededShuffle(_ items: [Item], seed: String) -> [Item] {
         var state: UInt64 = 0xcbf2_9ce4_8422_2325
@@ -90,14 +102,13 @@ public enum HomeComposer {
     }
 
     /// One shelf per genre with at least `minimum` titles, sorted by name.
-    /// Each shelf has its own order for the day. A title already in the first
+    /// Titles in a shelf are ordered by `rank("<day>|<genre>|<Id>")`, so the order holds all day
+    /// and a new title takes its own spot without moving the others. A title already in the first
     /// `lead` places of `featured` or of an earlier shelf moves behind the titles
     /// not yet shown, so the first cards of stacked shelves do not repeat.
     public static func genreShelves(_ items: [Item], day: String, featured: [Item] = [], lead: Int = 6, minimum: Int = 3) -> [Shelf] {
         var buckets: [String: [Item]] = [:]
-        // Sorted by Id first: a SortBy=Random sample arrives in a new order on every fetch,
-        // and every client must give the same shelves for the same titles and day.
-        for item in items.sorted(by: { $0.id < $1.id }) {
+        for item in items {
             for genre in item.genres where !genre.isEmpty {
                 buckets[genre, default: []].append(item)
             }
@@ -106,7 +117,10 @@ public enum HomeComposer {
         var shelves: [Shelf] = []
         for (genre, titles) in buckets.filter({ $0.value.count >= minimum })
             .sorted(by: { $0.key.localizedCaseInsensitiveCompare($1.key) == .orderedAscending }) {
-            let shuffled = seededShuffle(titles, seed: "\(day)|\(genre)")
+            // Each title keeps its own spot for the day: a new title slots in, the rest keep their order.
+            let shuffled = titles.map { (rank("\(day)|\(genre)|\($0.id)"), $0) }
+                .sorted { ($0.0, $0.1.id) < ($1.0, $1.1.id) }
+                .map(\.1)
             let ordered = shuffled.filter { !shown.contains($0.id) } + shuffled.filter { shown.contains($0.id) }
             shown.formUnion(ordered.prefix(lead).map(\.id))
             shelves.append(Shelf(title: genre, items: ordered))

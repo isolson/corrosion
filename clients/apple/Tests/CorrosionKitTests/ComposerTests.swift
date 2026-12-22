@@ -86,6 +86,32 @@ import Testing
         #expect(Format.clock(59) == "0:59")
     }
 
+    @Test func rankMatchesTheSharedVectors() {
+        // FNV-1a 64 over UTF-8, then one SplitMix64 step. Every client and the server use these values.
+        #expect(HomeComposer.rank("2026-12-21|Drama|m1") == 13_204_314_138_053_317_407)
+        #expect(HomeComposer.rank("2026-12-21|Drama|m2") == 14_845_257_111_727_424_823)
+        #expect(HomeComposer.rank("2026-12-21|m1") == 9_941_058_526_492_039_250)
+        #expect(HomeComposer.rank("") == 14_087_677_454_934_409_008)
+    }
+
+    @Test func aNewTitleTakesItsOwnSpotWithoutMovingTheOthers() {
+        let drama = (1...8).map { item("m\($0)", "Movie", genres: ["Drama"]) }
+        let before = HomeComposer.genreShelves(drama, day: "2026-12-21")
+        #expect(before.first?.items.map(\.id) == ["m6", "m8", "m5", "m4", "m7", "m3", "m1", "m2"])
+        let after = HomeComposer.genreShelves(drama + [item("m9", "Movie", genres: ["Drama"])], day: "2026-12-21")
+        #expect(after.first?.items.map(\.id) == ["m6", "m8", "m5", "m9", "m4", "m7", "m3", "m1", "m2"])
+    }
+
+    @Test func randomSampleCarriesTheSeed() async throws {
+        let t = MockTransport()
+        t.respond("GET", "/Items", body: "{\"Items\":[],\"TotalRecordCount\":0}")
+        _ = try await CorrosionClient.mock(t).items(type: .movie, sortBy: "Random", limit: 300, seed: "2026-12-21")
+        let query = try #require(t.requests("GET", "/Items").first).query
+        #expect(query["SortBy"] == "Random")
+        #expect(query["Seed"] == "2026-12-21")
+        #expect(query["Limit"] == "300")
+    }
+
     @Test func playerInfoFillsTheTitleLineAndInfoTab() {
         let movie = Fixtures.decode("""
         {"Id":"m","Name":"Harbor Lights","Type":"Movie","ProductionYear":2023,"OfficialRating":"PG-13","Overview":"A keeper's last summer.","Genres":["Drama","Romance","Noir","Extra"]}

@@ -61,7 +61,7 @@ public final class CorrosionClient: Sendable {
 
     public func items(type: ItemType? = nil, sortBy: String = "SortName", descending: Bool = false,
                       startIndex: Int = 0, limit: Int = 60, nameStartsWith: String? = nil, nameLessThan: String? = nil,
-                      genreIds: [String] = [], favoritesOnly: Bool = false) async throws -> ItemPage {
+                      genreIds: [String] = [], favoritesOnly: Bool = false, seed: String? = nil) async throws -> ItemPage {
         var q: [String: String] = [
             "Recursive": "true", "SortBy": sortBy, "SortOrder": descending ? "Descending" : "Ascending",
             "StartIndex": String(startIndex), "Limit": String(limit),
@@ -71,6 +71,8 @@ public final class CorrosionClient: Sendable {
         if let nameLessThan { q["NameLessThan"] = nameLessThan }
         if !genreIds.isEmpty { q["GenreIds"] = genreIds.joined(separator: ",") }
         if favoritesOnly { q["IsFavorite"] = "true" }
+        // With SortBy=Random, the same seed returns the same order; older servers ignore it.
+        if let seed { q["Seed"] = seed }
         return try await get("Items", query: q)
     }
 

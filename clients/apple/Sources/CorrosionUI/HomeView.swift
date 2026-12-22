@@ -19,7 +19,7 @@ final class HomeModel {
     var recentPreview: [Item] = []
     var genres: [Shelf] = []
     var total = 0
-    /// A random library sample for the genre shelves, fetched once a day so shelves stay put between loads.
+    /// The day's seeded library sample for the genre shelves: the same 300 titles all day on every client.
     private var genrePool: (day: String, items: [Item])?
 
     init(tab: LibraryTab, account: SessionModel.Account) {
@@ -38,7 +38,7 @@ final class HomeModel {
             async let resume = try? client.resume()
             let day = HomeComposer.daySeed()
             let needsSample = genrePool?.day != day
-            async let sample: ItemPage? = needsSample ? (try? await client.items(type: tab.itemType, sortBy: "Random", limit: 300)) : nil
+            async let sample: ItemPage? = needsSample ? (try? await client.items(type: tab.itemType, sortBy: "Random", limit: 300, seed: day)) : nil
             async let nextUp: [Item]? = tab == .shows ? (try? await client.nextUp()) : nil
             let page = try await primary
             let titles = HomeComposer.titles(page.items)

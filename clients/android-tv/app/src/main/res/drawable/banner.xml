@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- 320x180 px at xhdpi: obsidian tile with the brand mark. -->
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="160dp" android:height="90dp">
+    <item>
+        <shape android:shape="rectangle">
+            <gradient android:angle="0" android:startColor="#050506" android:endColor="#14161b" />
+        </shape>
+    </item>
+    <item android:gravity="center" android:width="64dp" android:height="64dp"
+        android:drawable="@drawable/corrosion_mark" />
+</layer-list>

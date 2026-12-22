@@ -1,0 +1,636 @@
+import AVFoundation
+import Combine
+import CorrosionKit
+import SwiftUI
+
+/// Live playback with zapping. Every tune closes the previous lease first.
+@MainActor @Observable
+final class LivePlayerModel {
+    let account: SessionModel.Account
+    var channels: [Item]
+    private(set) var tune: LiveTune
+    let player = AVPlayer()
+    var rows: [GuideRow] = [] {
+        didSet { rowsByChannelId = Dictionary(uniqueKeysWithValues: rows.map { ($0.channel.id, $0) }) }
+    }
+    private var rowsByChannelId: [String: GuideRow] = [:]
+    var banner: Item?
+    var hudVisible = true
+    var guideOpen = false {
+        didSet { if !guideOpen { showHUD() } }
+    }
+    var error: String?
+    var tuning = false
+    var paused = false
+    /// The channel the person asked for when the last tune failed. Retry targets it.
+    private(set) var pendingTarget: Item?
+    private var lastChannelId: String?
+    /// True once the current lease was released; stop() must not close it twice.
+    private var leaseClosed = false
+    /// Monotonic generation claimed synchronously on `@MainActor` so rapid zaps supersede stale tunes.
+    private var tuneGeneration = 0
+    private var activeTuneTask: Task<Void, Never>?
+    private var guideTask: Task<Void, Never>?
+    private var hideTask: Task<Void, Never>?
+    private var bannerTask: Task<Void, Never>?
+    private var watchers: [Task<Void, Never>] = []
+    /// The start report in flight, so Stopped never overtakes it.
+    private var startReport: Task<Void, Never>?
+    /// Serializes lease teardown so rapid zaps never close a lease twice or tune before release finishes.
+    private var releaseTask: Task<Void, Never>?
+
+    init(tune: LiveTune, channels: [Item], account: SessionModel.Account) {
+        self.tune = tune
+        self.channels = channels
+        self.account = account
+    }
+
+    var channel: Item { tune.channel }
+    var row: GuideRow? { rowsByChannelId[channel.id] }
+    func row(for channelId: String) -> GuideRow? { rowsByChannelId[channelId] }
+
+    func start() {
+        play(tune)
+        guideTask?.cancel()
+        guideTask = Task { await loadGuide() }
+        showHUD()
+    }
+
+    private func play(_ tune: LiveTune) {
+        cancelWatchers()
+        leaseClosed = false
+        let item = AVPlayerItem(url: tune.url)
+        // Cap forward buffer for snappy Live TV HLS startup and zapping.
+        item.preferredForwardBufferDuration = 2.0
+        player.replaceCurrentItem(with: item)
+        player.play()
+        paused = false
+        startReport = Task {
+            try? await account.client.reportStart(PlaybackReport(itemId: tune.channel.id, positionTicks: 0, playSessionId: tune.playSessionId, liveStreamId: tune.leaseId))
+        }
+        watchers.append(Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.failedToPlayToEndTimeNotification, object: item) {
+                await self?.playbackFailed()
+            }
+        })
+        watchers.append(Task { [weak self] in
+            for await status in item.publisher(for: \.status).values where status == .failed {
+                await self?.playbackFailed()
+            }
+        })
+    }
+
+    private func cancelWatchers() {
+        watchers.forEach { $0.cancel() }
+        watchers = []
+    }
+
+    /// The playlist or a segment failed: tell the person and release the slot.
+    private func playbackFailed() async {
+        guard !tuning else { return }
+        error = CorrosionError.channelUnavailable.message
+        player.pause()
+        await releaseLease()
+    }
+
+    private func releaseLease() async {
+        if let pending = releaseTask {
+            await pending.value
+            return
+        }
+        guard !leaseClosed else { return }
+        leaseClosed = true
+        let activeTune = tune
+        let client = account.client
+        let pendingStart = startReport
+        let task = Task {
+            await pendingStart?.value
+            try? await client.reportStopped(PlaybackReport(itemId: activeTune.channel.id, positionTicks: 0, playSessionId: activeTune.playSessionId, liveStreamId: activeTune.leaseId))
+            try? await client.closeLiveStream(activeTune.leaseId)
+        }
+        releaseTask = task
+        await task.value
+        if releaseTask == task { releaseTask = nil }
+    }
+
+    func loadGuide() async {
+        let client = account.client
+        async let airing = try? client.airingPrograms()
+        async let upcoming = try? client.upcomingPrograms(from: Date(), limit: GuideComposer.upcomingLimit(channelCount: channels.count))
+        guard let airingList = await airing else { return }
+        rows = GuideComposer.rows(channels: channels, airing: airingList, upcoming: await upcoming ?? [])
+    }
+
+    func zap(step: Int) async {
+        let anchorId = pendingTarget?.id ?? channel.id
+        guard let next = GuideComposer.neighbor(of: anchorId, in: channels, step: step) else { return }
+        await tune(to: next)
+    }
+
+    func lastChannel() async {
+        guard let id = lastChannelId, let target = channels.first(where: { $0.id == id }) else { return }
+        await tune(to: target)
+    }
+
+    func retry() async {
+        await tune(to: pendingTarget ?? channel)
+    }
+
+    func tune(to target: Item) async {
+        let currentTargetId = pendingTarget?.id ?? channel.id
+        guard target.id != currentTargetId || error != nil else { return }
+
+        // Claim the next generation synchronously on @MainActor.
+        // Never cancel an in-flight `client.tune` HTTP call: once `PlaybackInfo` reaches the server,
+        // the server allocates a lease that we must receive and close if superseded or stopped.
+        tuneGeneration += 1
+        let myGeneration = tuneGeneration
+        let priorTune = activeTuneTask
+
+        tuning = true
+        error = nil
+        pendingTarget = target
+        let previousChannelId = channel.id
+        let client = account.client
+
+        let task = Task { @MainActor [weak self] in
+            // Serialize behind any prior tune (and its stale-lease close) so we stay within the server lease cap.
+            await priorTune?.value
+            guard let self, self.tuneGeneration == myGeneration else { return }
+            defer {
+                if self.tuneGeneration == myGeneration {
+                    self.tuning = false
+                }
+            }
+            cancelWatchers()
+            player.pause()
+            player.replaceCurrentItem(with: nil)
+            // Release the active slot before taking a new one; the server caps leases per device.
+            await releaseLease()
+            guard self.tuneGeneration == myGeneration else { return }
+            do {
+                // Run PlaybackInfo in an unstructured Task so caller cancellation cannot abort it
+                // after the server has already allocated a LiveStreamId lease.
+                let fresh = try await Task { try await client.tune(target) }.value
+                // If superseded or stopped while PlaybackInfo was in flight, immediately close the stale lease.
+                guard self.tuneGeneration == myGeneration else {
+                    await Task { try? await client.closeLiveStream(fresh.leaseId) }.value
+                    return
+                }
+                if previousChannelId != target.id { lastChannelId = previousChannelId }
+                tune = fresh
+                pendingTarget = nil
+                play(fresh)
+                if hudVisible { showHUD() } else { flashBanner(target) }
+            } catch {
+                guard self.tuneGeneration == myGeneration else { return }
+                self.error = (error as? CorrosionError)?.message ?? CorrosionError.channelUnavailable.message
+            }
+        }
+        activeTuneTask = task
+        await task.value
+    }
+
+    func togglePause() {
+        if player.timeControlStatus == .paused {
+            player.play()
+            paused = false
+        } else {
+            player.pause()
+            paused = true
+        }
+        showHUD()
+    }
+
+    func jumpToLive() {
+        if let range = player.currentItem?.seekableTimeRanges.last?.timeRangeValue {
+            player.seek(to: CMTimeRangeGetEnd(range))
+        }
+        player.play()
+        paused = false
+    }
+
+    /// True when paused or more than 8 s behind the live edge.
+    var isBehind: Bool {
+        if paused { return true }
+        guard let range = player.currentItem?.seekableTimeRanges.last?.timeRangeValue else { return false }
+        let end = CMTimeRangeGetEnd(range).seconds
+        let now = player.currentTime().seconds
+        return end.isFinite && now.isFinite && end - now > 8
+    }
+
+    func showHUD() {
+        hudVisible = true
+        hideTask?.cancel()
+        hideTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(3))
+            guard let self, !Task.isCancelled, !paused, !guideOpen, error == nil else { return }
+            hudVisible = false
+        }
+    }
+
+    private func flashBanner(_ channel: Item) {
+        banner = channel
+        bannerTask?.cancel()
+        bannerTask = Task { [weak self] in
+            try? await Task.sleep(for: .milliseconds(2400))
+            if !Task.isCancelled { self?.banner = nil }
+        }
+    }
+
+    func stop() async {
+        tuneGeneration += 1
+        let inFlightTune = activeTuneTask
+        activeTuneTask = nil
+        guideTask?.cancel()
+        guideTask = nil
+        cancelWatchers()
+        hideTask?.cancel()
+        bannerTask?.cancel()
+        player.pause()
+        player.replaceCurrentItem(with: nil)
+        // Wait for any in-flight PlaybackInfo to finish and close its now-stale lease.
+        await inFlightTune?.value
+        await releaseLease()
+    }
+}
+
+struct LivePlayerView: View {
+    var initial: LiveTune
+    var channels: [Item]
+    var account: SessionModel.Account
+    @State private var model: LivePlayerModel
+    @Environment(PlaybackCoordinator.self) private var playback
+    @Environment(\.dismiss) private var dismiss
+
+    enum Focus: Hashable { case stage, drawer }
+    @FocusState private var focus: Focus?
+    @State private var drawerQuery = ""
+    @State private var drawerGroup: String?
+
+    init(initial: LiveTune, channels: [Item], account: SessionModel.Account) {
+        self.initial = initial
+        self.channels = channels
+        self.account = account
+        _model = State(initialValue: LivePlayerModel(tune: initial, channels: channels, account: account))
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.ignoresSafeArea()
+            PlayerLayerView(player: model.player).ignoresSafeArea()
+            if model.hudVisible || model.error != nil {
+                hud.transition(.opacity)
+            }
+            if let banner = model.banner, !model.hudVisible {
+                bannerView(banner).transition(.move(edge: .top).combined(with: .opacity))
+            }
+            if model.guideOpen {
+                guideDrawer.transition(.move(edge: .trailing))
+            }
+            if let error = model.error {
+                errorCard(error)
+            }
+        }
+        .animation(.easeInOut(duration: 0.25), value: model.hudVisible)
+        .animation(.easeInOut(duration: 0.25), value: model.guideOpen)
+        .animation(.easeInOut(duration: 0.2), value: model.banner)
+        .task { model.start() }
+        .onChange(of: model.guideOpen) { _, open in
+            focus = open ? .drawer : .stage
+            if !open {
+                drawerQuery = ""
+                drawerGroup = nil
+            }
+        }
+        .onDisappear {
+            let model = model
+            let playback = playback
+            Task {
+                await model.stop()
+                playback.generation += 1
+            }
+        }
+        .contentShape(Rectangle())
+        .modifier(StageInput(model: model, focus: $focus, close: close))
+    }
+
+    private func close() {
+        playback.screen = nil
+        dismiss()
+    }
+
+    private var hud: some View {
+        VStack {
+            HStack(alignment: .top) {
+                #if !os(tvOS)
+                Button { close() } label: { Image(systemName: "chevron.left") }
+                    .glassPillStyle()
+                    .accessibilityLabel("Close")
+                #endif
+                channelPill(model.channel, program: model.row?.now)
+                Spacer()
+                livePill
+            }
+            Spacer()
+            #if os(tvOS)
+            Text("Swipe up or down to change channel · Select for the Guide · Left for the last channel")
+                .font(.system(size: Theme.caption, weight: .medium)).foregroundStyle(Theme.text2)
+                .padding(.horizontal, 20).padding(.vertical, 12).glass()
+            #else
+            HStack(spacing: 12) {
+                Button { Task { await model.zap(step: -1) } } label: { Image(systemName: "chevron.up") }.glassPillStyle().accessibilityLabel("Previous channel")
+                Button { Task { await model.zap(step: 1) } } label: { Image(systemName: "chevron.down") }.glassPillStyle().accessibilityLabel("Next channel")
+                Button { Task { await model.lastChannel() } } label: { Label("Last", systemImage: "arrow.uturn.backward") }.glassPillStyle()
+                Button { model.togglePause() } label: { Image(systemName: model.paused ? "play.fill" : "pause.fill") }.glassPillStyle()
+                    .accessibilityLabel(model.paused ? "Play" : "Pause")
+                Spacer()
+                Button { model.guideOpen.toggle() } label: { Label("Guide", systemImage: "list.bullet.rectangle") }.glassPillStyle()
+            }
+            #endif
+        }
+        .padding(Theme.safeInset / 2)
+        .background(
+            VStack {
+                LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom).frame(height: 180)
+                Spacer()
+                LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).frame(height: 180)
+            }
+            .ignoresSafeArea()
+            .allowsHitTesting(false)
+        )
+    }
+
+    /// Re-evaluated every second so the behind-live state tracks the player.
+    private var livePill: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { _ in
+            let behind = model.isBehind
+            Group {
+                #if os(tvOS)
+                liveLabel(behind: behind).padding(.horizontal, 20).padding(.vertical, 12).glass()
+                #else
+                Button { model.jumpToLive() } label: { liveLabel(behind: behind) }
+                    .glassPillStyle()
+                    .disabled(!behind)
+                #endif
+            }
+        }
+    }
+
+    private func liveLabel(behind: Bool) -> some View {
+        HStack(spacing: 6) {
+            Circle().fill(behind ? Theme.text3 : Color.red).frame(width: 8, height: 8)
+            Text(behind ? "Go live" : "LIVE").font(.system(size: Theme.caption, weight: .bold))
+        }
+        .foregroundStyle(Theme.text)
+    }
+
+    private func channelPill(_ channel: Item, program: Item?) -> some View {
+        HStack(spacing: 12) {
+            ChannelLogo(channel: channel, client: account.client, size: 44)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(channel.name).font(.system(size: Theme.body, weight: .semibold)).foregroundStyle(Theme.text)
+                Text([channel.number.map { "Ch \($0)" }, program?.name].compactMap { $0 }.joined(separator: " · "))
+                    .font(.system(size: Theme.caption)).foregroundStyle(Theme.text2).lineLimit(1)
+                if let row = model.row(for: channel.id), row.now != nil {
+                    TimelineView(.periodic(from: .now, by: 30)) { context in
+                        ProgressBar(fraction: row.progress(at: context.date), tint: Theme.accent).frame(width: 200)
+                    }
+                }
+            }
+        }
+        .padding(10)
+        .glass(RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func bannerView(_ channel: Item) -> some View {
+        VStack {
+            channelPill(channel, program: model.row(for: channel.id)?.now)
+                .padding(.top, Theme.safeInset / 2)
+            Spacer()
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .padding(.horizontal, Theme.safeInset / 2)
+    }
+
+    private var guideDrawer: some View {
+        let now = Date()
+        let groups = GuideComposer.groups(in: model.rows)
+        let activeGroup = GuideComposer.selectedGroup(drawerGroup, in: groups)
+        let visible = GuideComposer.filter(model.rows, group: activeGroup, query: drawerQuery)
+        return HStack {
+            Spacer()
+            VStack(spacing: 0) {
+                if GuideFilterBar.hasContent(groups: groups) {
+                    GuideFilterBar(query: $drawerQuery, group: $drawerGroup, groups: groups)
+                        .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
+                }
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        LazyVStack(spacing: 6) {
+                            ForEach(visible) { row in
+                                drawerRow(row, now: now)
+                            }
+                            if visible.isEmpty {
+                                Text("No channels match.").font(.system(size: Theme.body)).foregroundStyle(Theme.text2)
+                                    .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                            }
+                        }
+                        .padding(.horizontal, 16).padding(.vertical, 8)
+                    }
+                    .onAppear { proxy.scrollTo(model.channel.id, anchor: .center) }
+                }
+            }
+            .frame(width: drawerWidth)
+            .glass(RoundedRectangle(cornerRadius: 24))
+            .padding(16)
+            .focused($focus, equals: .drawer)
+            .focusSectionIfAvailable()
+        }
+        .onChange(of: groups) { drawerGroup = activeGroup }
+        #if os(tvOS) || os(macOS)
+        .onExitCommand { model.guideOpen = false }
+        #endif
+    }
+
+    /// One channel in the drawer. The playing channel sits raised with a LIVE chip.
+    private func drawerRow(_ row: GuideRow, now: Date) -> some View {
+        let current = row.channel.id == model.channel.id
+        return Button {
+            model.guideOpen = false
+            Task { await model.tune(to: row.channel) }
+        } label: {
+            HStack(spacing: 12) {
+                ChannelLogo(channel: row.channel, client: account.client, size: 44)
+                VStack(alignment: .leading, spacing: 3) {
+                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+                        if let number = row.channel.number {
+                            Text(number).font(.system(size: Theme.caption, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.text3)
+                        }
+                        Text(row.channel.name).font(.system(size: Theme.body, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                    }
+                    Text(row.now?.name ?? "No guide data").font(.system(size: Theme.caption)).foregroundStyle(Theme.text2).lineLimit(1)
+                    if row.now != nil { ProgressBar(fraction: row.progress(at: now), tint: Theme.accent) }
+                }
+                Spacer(minLength: 0)
+                if current { LiveBadge() }
+            }
+            .padding(10)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .background(current ? Theme.glassStrong : .clear, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(current ? Theme.rim : .clear, lineWidth: 1))
+        }
+        .cardStyle()
+        .id(row.channel.id)
+    }
+
+    private var drawerWidth: CGFloat {
+        #if os(tvOS)
+        560
+        #else
+        360
+        #endif
+    }
+
+    private func errorCard(_ text: String) -> some View {
+        VStack(spacing: 16) {
+            Text(text).font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text).multilineTextAlignment(.center)
+            HStack {
+                Button { Task { await model.retry() } } label: { Label("Retry", systemImage: "arrow.clockwise") }.glassPillStyle()
+                Button { close() } label: { Label("Close", systemImage: "xmark") }.playPillStyle()
+            }
+        }
+        .padding(28)
+        .glass(RoundedRectangle(cornerRadius: 24))
+        .frame(maxWidth: 520)
+    }
+}
+
+/// Remote, keyboard and touch input for the live stage, one block per platform.
+struct StageInput: ViewModifier {
+    var model: LivePlayerModel
+    var focus: FocusState<LivePlayerView.Focus?>.Binding
+    var close: () -> Void
+
+    #if os(macOS)
+    private func playerShortcut(_ action: () -> Void) -> KeyPress.Result {
+        guard !model.guideOpen else { return .ignored }
+        action()
+        return .handled
+    }
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(tvOS)
+        content
+            .focusable()
+            .focused(focus, equals: .stage)
+            .onAppear { focus.wrappedValue = .stage }
+            .onMoveCommand { direction in
+                guard !model.guideOpen else { return }
+                switch direction {
+                case .up: Task { await model.zap(step: -1) }
+                case .down: Task { await model.zap(step: 1) }
+                case .left: Task { await model.lastChannel() }
+                case .right: model.showHUD()
+                @unknown default: model.showHUD()
+                }
+            }
+            .onTapGesture {
+                if model.error == nil { model.guideOpen.toggle() }
+            }
+            .onPlayPauseCommand { model.togglePause() }
+            .onExitCommand {
+                if model.guideOpen { model.guideOpen = false } else { close() }
+            }
+        #elseif os(macOS)
+        content
+            .focusable()
+            .focused(focus, equals: .stage)
+            .onAppear { focus.wrappedValue = .stage }
+            .onKeyPress(.upArrow) { playerShortcut { Task { await model.zap(step: -1) } } }
+            .onKeyPress(.downArrow) { playerShortcut { Task { await model.zap(step: 1) } } }
+            .onKeyPress(.space) { playerShortcut { model.togglePause() } }
+            .onKeyPress(.escape) {
+                if model.guideOpen { model.guideOpen = false } else { close() }
+                return .handled
+            }
+            .onKeyPress(characters: .init(charactersIn: "gG")) { _ in
+                playerShortcut { model.guideOpen = true }
+            }
+            .onKeyPress(characters: .init(charactersIn: "lL")) { _ in
+                playerShortcut { Task { await model.lastChannel() } }
+            }
+            .onContinuousHover { _ in model.showHUD() }
+        #else
+        content
+            .onTapGesture { model.showHUD() }
+            .gesture(
+                DragGesture(minimumDistance: 56).onEnded { value in
+                    let dx = value.translation.width, dy = value.translation.height
+                    if abs(dy) > abs(dx) {
+                        Task { await model.zap(step: dy < 0 ? 1 : -1) }
+                    } else if dx < 0 {
+                        model.guideOpen = true
+                    } else if model.guideOpen {
+                        model.guideOpen = false
+                    }
+                }
+            )
+        #endif
+    }
+}
+
+/// AVPlayerLayer host without system controls, for the custom Live TV HUD.
+#if os(macOS)
+struct PlayerLayerView: NSViewRepresentable {
+    var player: AVPlayer
+
+    func makeNSView(context: Context) -> PlayerHostView {
+        let view = PlayerHostView()
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateNSView(_ nsView: PlayerHostView, context: Context) {
+        nsView.playerLayer.player = player
+    }
+}
+
+final class PlayerHostView: NSView {
+    let playerLayer = AVPlayerLayer()
+
+    override init(frame: NSRect) {
+        super.init(frame: frame)
+        wantsLayer = true
+        playerLayer.videoGravity = .resizeAspect
+        layer?.addSublayer(playerLayer)
+    }
+
+    required init?(coder: NSCoder) { fatalError("unused") }
+
+    override func layout() {
+        super.layout()
+        playerLayer.frame = bounds
+    }
+}
+#else
+struct PlayerLayerView: UIViewRepresentable {
+    var player: AVPlayer
+
+    func makeUIView(context: Context) -> PlayerHostView {
+        let view = PlayerHostView()
+        view.playerLayer.player = player
+        return view
+    }
+
+    func updateUIView(_ uiView: PlayerHostView, context: Context) {
+        uiView.playerLayer.player = player
+    }
+}
+
+final class PlayerHostView: UIView {
+    override class var layerClass: AnyClass { AVPlayerLayer.self }
+    var playerLayer: AVPlayerLayer { layer as! AVPlayerLayer }
+}
+#endif

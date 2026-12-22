@@ -71,6 +71,16 @@ Some clients poll unused endpoints such as SyncPlay and media segments. The empt
 These boundaries are what keep the server small: **9,315 lines of Rust against 208,464 lines of C#** in [Jellyfin 10.11.0](https://github.com/jellyfin/jellyfin/releases/tag/v10.11.0).
 Scope and language both differ, so the count can't isolate the effect of either.
 
+## Native clients
+
+**Preview (pre-hardware E2E).** The [first-party clients](clients/) still need end-to-end tests on physical devices.
+For v0.1.0, use the embedded Web UI or a Jellyfin-compatible TV app. See the [native build notes](docs/native-clients.md).
+
+| Client | Behavior | Verified |
+|---|---|---|
+| [Apple](clients/apple/) | SwiftUI and AVFoundation on tvOS 26, iOS 26 and macOS 26. Quick Connect, direct play and Live TV with a guide. | The macOS build and 75 tests pass. The tvOS and iOS targets require Xcode. |
+| [Android](clients/android-tv/) | One Compose and Media3 APK supports Android TV D-pad navigation and foldable layouts. | All 63 tests pass. The headless Android TV API 34 emulator also passes the end-to-end test. |
+
 ## Client verification
 
 | Evidence | What it covers |

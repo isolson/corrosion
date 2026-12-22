@@ -1,0 +1,190 @@
+import Foundation
+import Testing
+@testable import CorrosionKit
+
+@Suite struct ClientTests {
+    @Test func authorizationHeaderCarriesIdentityAndToken() {
+        let identity = ClientIdentity(clientName: "Corrosion iOS", deviceName: "Isaac's \"Phone\"", deviceId: "abc", version: "1.2.3")
+        #expect(identity.authorizationHeader(token: "t0k")
+            == "MediaBrowser Client=\"Corrosion iOS\", Device=\"Isaac's \\\"Phone\\\"\", DeviceId=\"abc\", Version=\"1.2.3\", Token=\"t0k\"")
+        #expect(!identity.authorizationHeader(token: nil).contains("Token"))
+    }
+
+    @Test func quickConnectFlowStoresTokenAndUser() async throws {
+        let t = MockTransport()
+        t.respond("POST", "/QuickConnect/Initiate", body: "{\"Code\":\"123456\",\"Secret\":\"s3cret\"}")
+        t.respond("GET", "/QuickConnect/Connect", body: "{\"Secret\":\"s3cret\",\"Code\":\"123456\",\"Authenticated\":false}")
+        t.respond("GET", "/QuickConnect/Connect", body: "{\"Secret\":\"s3cret\",\"Code\":\"123456\",\"Authenticated\":true}")
+        t.respond("POST", "/Users/AuthenticateWithQuickConnect", body: "{\"AccessToken\":\"tv-token\",\"User\":{\"Id\":\"u1\",\"Name\":\"house\",\"Policy\":{\"IsAdministrator\":true,\"EnableLiveTvAccess\":true}}}")
+        let client = CorrosionClient.mock(t, token: nil)
+
+        let start = try await client.quickConnectInitiate()
+        #expect(start.code == "123456")
+        // Initiate carries the client identity without a token, so the server records the device.
+        #expect(t.requests("POST", "/QuickConnect/Initiate").first?.authorization
+            == "MediaBrowser Client=\"Corrosion tvOS\", Device=\"Living Room\", DeviceId=\"dev-1\", Version=\"1.0\"")
+
+        #expect(try await client.quickConnectStatus(secret: start.secret).authenticated == false)
+        #expect(try await client.quickConnectStatus(secret: start.secret).authenticated == true)
+        #expect(t.requests("GET", "/QuickConnect/Connect").first?.query["secret"] == "s3cret")
+
+        let auth = try await client.authenticateWithQuickConnect(secret: start.secret)
+        #expect(auth.accessToken == "tv-token")
+        #expect(auth.user.name == "house")
+        #expect(auth.user.policy.isAdministrator)
+        #expect(t.requests("POST", "/Users/AuthenticateWithQuickConnect").first?.json["Secret"] as? String == "s3cret")
+
+        let signed = client.with(token: auth.accessToken)
+        #expect(signed.identity.authorizationHeader(token: signed.token).hasSuffix("Token=\"tv-token\""))
+    }
+
+    @Test func initiateRateLimitSurfacesAsRateLimited() async {
+        let t = MockTransport()
+        t.respond("POST", "/QuickConnect/Initiate", status: 429, body: "")
+        await #expect(throws: CorrosionError.rateLimited) {
+            _ = try await CorrosionClient.mock(t, token: nil).quickConnectInitiate()
+        }
+        #expect(CorrosionError.rateLimited.message == "Too many attempts. Try again in a minute.")
+    }
+
+    @Test func appPasswordSignInPostsUsernameAndPw() async throws {
+        let t = MockTransport()
+        t.respond("POST", "/Users/AuthenticateByName", body: "{\"AccessToken\":\"app-token\",\"User\":{\"Id\":\"u2\",\"Name\":\"Junior\"}}")
+        let auth = try await CorrosionClient.mock(t, token: nil).authenticateByName(username: "Junior", password: "ABCD-EFGH-JKLM-NPQR")
+        #expect(auth.user.id == "u2")
+        #expect(!auth.user.policy.isAdministrator)
+        let body = try #require(t.requests("POST", "/Users/AuthenticateByName").first).json
+        #expect(body["Username"] as? String == "Junior")
+        #expect(body["Pw"] as? String == "ABCD-EFGH-JKLM-NPQR")
+    }
+
+    @Test func unauthorizedMeIsTypedSoTheSessionCanClear() async {
+        let t = MockTransport()
+        t.respond("GET", "/Users/Me", status: 401, body: "")
+        await #expect(throws: CorrosionError.unauthorized) { _ = try await CorrosionClient.mock(t).me() }
+    }
+
+    @Test func playbackInfoBuildsStreamURLWithApiKeyAndSubtitles() async throws {
+        let t = MockTransport()
+        t.respond("POST", "/Items/m1/PlaybackInfo", body: """
+        {"PlaySessionId":"ps1","MediaSources":[{"Id":"m1","Container":"mp4","SupportsDirectPlay":true,
+          "DirectStreamUrl":"/Videos/m1/stream?Static=true",
+          "MediaStreams":[{"Index":0,"Type":"Video","Codec":"h264"},{"Index":2,"Type":"Subtitle","IsExternal":true,"Language":"eng","DeliveryUrl":"/Videos/m1/m1/Subtitles/2/Stream.vtt"}]}]}
+        """)
+        let item = Fixtures.decode(Fixtures.item("m1", name: "Harbor Lights", type: "Movie", position: 1_200_000_000))
+        let p = try await CorrosionClient.mock(t).presentation(for: item)
+        #expect(p.url.absoluteString == "https://tv.example.com/Videos/m1/stream?Static=true&api_key=tok-123")
+        #expect(p.startTicks == 1_200_000_000)
+        #expect(p.playSessionId == "ps1")
+        #expect(p.subtitles.count == 1)
+        #expect(p.subtitles.first?.url.absoluteString == "https://tv.example.com/Videos/m1/m1/Subtitles/2/Stream.vtt?api_key=tok-123")
+        let body = try #require(t.requests("POST", "/Items/m1/PlaybackInfo").first).json
+        let profile = try #require(body["DeviceProfile"] as? [String: Any])
+        let direct = try #require((profile["DirectPlayProfiles"] as? [[String: Any]])?.first)
+        #expect(direct["Container"] as? String == "mp4,m4v,mov")
+        #expect(direct["VideoCodec"] as? String == "h264,hevc")
+        #expect(body["StartTimeTicks"] as? Int64 == 1_200_000_000)
+        #expect(body["TranscodingProfiles"] == nil)
+    }
+
+    @Test func incompatibleStreamIsAClearError() async {
+        let t = MockTransport()
+        t.respond("POST", "/Items/x/PlaybackInfo", body: "{\"ErrorCode\":\"NoCompatibleStream\",\"MediaSources\":[]}")
+        let item = Fixtures.decode(Fixtures.item("x", name: "DTS Movie", type: "Movie"))
+        await #expect(throws: CorrosionError.incompatible) { _ = try await CorrosionClient.mock(t).presentation(for: item) }
+        #expect(CorrosionError.incompatible.message == "Can't play this title on this device.")
+    }
+
+    @Test func liveTuneUsesLeaseAndPathAndClosesLease() async throws {
+        let t = MockTransport()
+        t.respond("POST", "/Items/c1/PlaybackInfo", body: """
+        {"PlaySessionId":"lease-1","MediaSources":[{"Id":"c1","Container":"ts","LiveStreamId":"lease-1",
+          "DirectStreamUrl":"/Videos/c1/stream?LiveStreamId=lease-1","Path":"/Videos/c1/live.m3u8?LiveStreamId=lease-1"}]}
+        """)
+        t.respond("POST", "/LiveStreams/Close", status: 204, body: "")
+        let channel = Fixtures.decode("{\"Id\":\"c1\",\"Name\":\"News\",\"Type\":\"TvChannel\",\"Number\":\"7\"}")
+        let client = CorrosionClient.mock(t)
+        let tune = try await client.tune(channel)
+        #expect(tune.leaseId == "lease-1")
+        #expect(tune.url.absoluteString == "https://tv.example.com/Videos/c1/live.m3u8?LiveStreamId=lease-1")
+        try await client.closeLiveStream(tune.leaseId)
+        #expect(t.requests("POST", "/LiveStreams/Close").first?.query["LiveStreamId"] == "lease-1")
+    }
+
+    @Test func tuneGatewayErrorsBecomeChannelUnavailable() async {
+        let t = MockTransport()
+        t.respond("POST", "/Items/c9/PlaybackInfo", status: 502, body: "")
+        let channel = Fixtures.decode("{\"Id\":\"c9\",\"Name\":\"Dead\",\"Type\":\"TvChannel\"}")
+        await #expect(throws: CorrosionError.channelUnavailable) { _ = try await CorrosionClient.mock(t).tune(channel) }
+        #expect(CorrosionError.channelUnavailable.message == "Channel unavailable right now.")
+    }
+
+    @Test func progressReportsCarrySessionFields() async throws {
+        let t = MockTransport()
+        for path in ["/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"] {
+            t.respond("POST", path, status: 204, body: "")
+        }
+        let client = CorrosionClient.mock(t)
+        let report = PlaybackReport(itemId: "m1", positionTicks: 50_000_000, playSessionId: "ps1", mediaSourceId: "m1", isPaused: true)
+        try await client.reportStart(report)
+        try await client.reportProgress(report)
+        try await client.reportStopped(report)
+        let body = try #require(t.requests("POST", "/Sessions/Playing/Progress").first).json
+        #expect(body["ItemId"] as? String == "m1")
+        #expect(body["PositionTicks"] as? Int64 == 50_000_000)
+        #expect(body["PlaySessionId"] as? String == "ps1")
+        #expect(body["MediaSourceId"] as? String == "m1")
+        #expect(body["IsPaused"] as? Bool == true)
+        #expect(t.requests("POST", "/Sessions/Playing/Stopped").count == 1)
+    }
+
+    @Test func playedAndFavoriteUseUserScopedRoutes() async throws {
+        let t = MockTransport()
+        t.respond("POST", "/Users/u1/PlayedItems/e1", body: "{}")
+        t.respond("DELETE", "/Users/u1/FavoriteItems/e1", body: "{}")
+        let client = CorrosionClient.mock(t)
+        try await client.setPlayed(true, itemId: "e1", userId: "u1")
+        try await client.setFavorite(false, itemId: "e1", userId: "u1")
+        #expect(t.requests("POST", "/Users/u1/PlayedItems/e1").count == 1)
+        #expect(t.requests("DELETE", "/Users/u1/FavoriteItems/e1").count == 1)
+    }
+
+    @Test func listQueriesOmitUserIdAndUseServerFilters() async throws {
+        let t = MockTransport()
+        t.respond("GET", "/Items", body: Fixtures.page([Fixtures.item("m1", name: "Alpha", type: "Movie")]))
+        t.respond("GET", "/Search/Hints", body: "{\"SearchHints\":[{\"Id\":\"c1\",\"ItemId\":\"c1\",\"Name\":\"News\",\"Type\":\"TvChannel\"}],\"TotalRecordCount\":1}")
+        let client = CorrosionClient.mock(t)
+        let page = try await client.items(type: .movie, sortBy: "DateCreated", descending: true, nameStartsWith: "A")
+        #expect(page.items.first?.name == "Alpha")
+        let q = try #require(t.requests("GET", "/Items").first).query
+        #expect(q["IncludeItemTypes"] == "Movie")
+        #expect(q["SortBy"] == "DateCreated")
+        #expect(q["SortOrder"] == "Descending")
+        #expect(q["NameStartsWith"] == "A")
+        #expect(q["Recursive"] == "true")
+        #expect(q["UserId"] == nil)
+        let hints = try await client.searchHints("news")
+        #expect(hints.first?.type == .tvChannel)
+        #expect(hints.first?.id == "c1")
+    }
+
+    @Test func artworkURLsFollowTagsAndFallBackToSeriesBackdrop() {
+        let client = CorrosionClient.mock(MockTransport())
+        let episode = Fixtures.decode("""
+        {"Id":"e1","Name":"Pilot","Type":"Episode","SeriesId":"s1","ParentBackdropItemId":"s1","ParentBackdropImageTags":["bb"],"ImageTags":{"Primary":"pp"}}
+        """)
+        #expect(client.backdropURL(episode, width: 640)?.absoluteString
+            == "https://tv.example.com/Items/s1/Images/Backdrop?format=jpg&maxWidth=640&tag=bb")
+        #expect(client.posterURL(episode, width: 480)?.absoluteString
+            == "https://tv.example.com/Items/e1/Images/Primary?format=jpg&maxWidth=480&tag=pp")
+        #expect(client.logoURL(episode) == nil)
+    }
+
+    @Test func serverAddressNormalization() {
+        #expect((try? ServerAddress.parse(" tv.example.com ").get())?.absoluteString == "https://tv.example.com")
+        #expect((try? ServerAddress.parse("http://10.0.0.5:8097/").get())?.absoluteString == "http://10.0.0.5:8097")
+        #expect(ServerAddress.parse("") == .failure(.empty))
+        #expect(ServerAddress.parse("ftp://x") == .failure(.invalid))
+        #expect(StoredSession.key(for: URL(string: "https://TV.example.com/#/live")!) == "https://tv.example.com")
+    }
+}

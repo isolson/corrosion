@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Back up server history only. The token lives in noBackupFilesDir. -->
+<full-backup-content>
+    <include domain="sharedpref" path="server_history.xml" />
+</full-backup-content>

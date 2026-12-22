@@ -1,0 +1,423 @@
+import CorrosionKit
+import SwiftUI
+
+/// 2:3 poster with a stationary caption under it. Pushes Detail unless an action is given.
+struct PosterCard: View {
+    var item: Item
+    var client: CorrosionClient
+    var action: (() -> Void)? = nil
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Group {
+                if let action {
+                    Button(action: action) { art }
+                } else {
+                    NavigationLink(value: Route.item(item)) { art }
+                }
+            }
+            .cardStyle()
+            .accessibilityLabel(item.name)
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.name).font(.system(size: Theme.caption, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                if let year = item.productionYear {
+                    Text(String(year)).font(.system(size: Theme.caption - 1)).foregroundStyle(Theme.text3)
+                }
+            }
+            .frame(width: Theme.posterWidth, alignment: .leading)
+        }
+    }
+
+    private var art: some View {
+        ArtworkImage(url: client.posterURL(item), blurHash: item.blurHash(kind: .primary), fallbackTitle: item.name, aspect: 2 / 3)
+            .frame(width: Theme.posterWidth)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+    }
+}
+
+/// 16:9 card with a progress bar flush to the bottom edge of the art.
+struct WideCard: View {
+    var item: Item
+    var client: CorrosionClient
+    var action: () -> Void
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Button(action: action) {
+                ZStack(alignment: .bottom) {
+                    ArtworkImage(url: client.backdropURL(item, width: 640), blurHash: item.blurHash(kind: .backdrop), fallbackTitle: item.displayTitle, aspect: 16 / 9)
+                    if item.isInProgress {
+                        ProgressBar(fraction: item.progress).padding(.horizontal, 8).padding(.bottom, 6)
+                    }
+                }
+                .frame(width: Theme.wideWidth)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+            }
+            .cardStyle()
+            .accessibilityLabel("\(item.displayTitle), \(item.upNextCaption)")
+            VStack(alignment: .leading, spacing: 2) {
+                Text(item.displayTitle).font(.system(size: Theme.caption, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(item.type == .episode ? "\(item.upNextCaption) · \(item.name)" : item.upNextCaption)
+                    .font(.system(size: Theme.caption - 1)).foregroundStyle(Theme.text3).lineLimit(1)
+            }
+            .frame(width: Theme.wideWidth, alignment: .leading)
+        }
+    }
+}
+
+/// A titled horizontal rail. Edge cards align with the hero lockup.
+struct ShelfView<Card: View>: View {
+    var title: String
+    var items: [Item]
+    var trailing: AnyView? = nil
+    @ViewBuilder var card: (Item) -> Card
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(alignment: .firstTextBaseline) {
+                Text(title).font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
+                Spacer()
+                trailing
+            }
+            .padding(.horizontal, Theme.safeInset)
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: Theme.railGap) {
+                    ForEach(items) { item in
+                        card(item)
+                    }
+                }
+                .padding(.horizontal, Theme.safeInset)
+                .padding(.vertical, 12)
+                .scrollTargetLayout()
+            }
+            .scrollIndicators(.hidden)
+            .scrollTargetBehavior(.viewAligned)
+            .scrollClipDisabled()
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityLabel(title)
+    }
+}
+
+/// Full-bleed artwork with a two-layer scrim and the title lockup bottom-left.
+struct HeroView: View {
+    var slides: [Item]
+    var client: CorrosionClient
+    var onPlay: (Item) -> Void
+    var onInfo: (Item) -> Void
+
+    @State private var index = 0
+    @State private var hovered = false
+    @FocusState private var focused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(PlaybackCoordinator.self) private var playback
+
+    private var paused: Bool { hovered || focused || playback.screen != nil }
+
+    private var current: Item? { slides.indices.contains(index) ? slides[index] : nil }
+
+    var body: some View {
+        ZStack(alignment: .bottomLeading) {
+            ZStack {
+                ForEach(Array(slides.enumerated()), id: \.element.id) { i, item in
+                    if i == index {
+                        ArtworkImage(url: client.backdropURL(item), blurHash: item.blurHash(kind: .backdrop), fallbackTitle: item.name, aspect: 16 / 9)
+                            .transition(.opacity)
+                            .id(item.id)
+                    }
+                }
+            }
+            .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: index)
+            .frame(maxWidth: .infinity)
+            .clipped()
+            scrim
+            if let current {
+                lockup(current)
+                    .id(current.id)
+                    .transition(.asymmetric(insertion: .offset(y: 12).combined(with: .opacity), removal: .opacity))
+            }
+            if slides.count > 1 {
+                HStack(spacing: 8) {
+                    ForEach(slides.indices, id: \.self) { i in
+                        Capsule().fill(i == index ? Color.white : Color.white.opacity(0.35))
+                            .frame(width: i == index ? 22 : 8, height: 8)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .padding(.horizontal, Theme.safeInset)
+                .padding(.bottom, 24)
+                .animation(.spring(response: 0.3), value: index)
+                .accessibilityHidden(true)
+            }
+        }
+        .aspectRatio(Theme.heroAspect, contentMode: .fit)
+        .frame(maxWidth: .infinity)
+        .clipped()
+        .focused($focused)
+        .task(id: slides.map(\.id)) {
+            index = 0
+            guard slides.count > 1, !reduceMotion else { return }
+            while !Task.isCancelled {
+                try? await Task.sleep(for: .seconds(8))
+                if !paused { index = (index + 1) % slides.count }
+            }
+        }
+        .trackHover($hovered)
+    }
+
+    private var scrim: some View {
+        ZStack {
+            LinearGradient(stops: [
+                .init(color: Theme.canvas, location: 0), .init(color: Theme.canvas.opacity(0.92), location: 0.18),
+                .init(color: Theme.canvas.opacity(0.55), location: 0.42), .init(color: Theme.canvas.opacity(0.12), location: 0.68),
+                .init(color: .clear, location: 1),
+            ], startPoint: .bottom, endPoint: .top)
+            LinearGradient(stops: [
+                .init(color: Theme.canvas.opacity(0.72), location: 0), .init(color: Theme.canvas.opacity(0.35), location: 0.38),
+                .init(color: .clear, location: 0.7),
+            ], startPoint: .leading, endPoint: .trailing)
+        }
+        .allowsHitTesting(false)
+    }
+
+    private func lockup(_ item: Item) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if let logo = client.logoURL(item) {
+                RemoteLogoImage(url: logo) {
+                    title(item)
+                }
+                .frame(maxWidth: 420, maxHeight: 120, alignment: .leading)
+            } else {
+                title(item)
+            }
+            if !item.metadataLine.isEmpty {
+                Text(item.metadataLine.uppercased())
+                    .font(.system(size: Theme.caption, weight: .semibold)).tracking(0.8)
+                    .foregroundStyle(Theme.text2)
+            }
+            if let overview = item.overview, !overview.isEmpty {
+                Text(overview).font(.system(size: Theme.body)).foregroundStyle(Theme.text2).lineLimit(3)
+            }
+            HStack(spacing: 12) {
+                Button { onPlay(item) } label: {
+                    Label(item.isInProgress ? "Resume" : "Play", systemImage: "play.fill")
+                }
+                .playPillStyle()
+                Button { onInfo(item) } label: { Label("More Info", systemImage: "info.circle") }.glassPillStyle()
+            }
+            .padding(.top, 4)
+        }
+        .frame(maxWidth: lockupWidth, alignment: .leading)
+        .padding(.horizontal, Theme.safeInset)
+        .padding(.bottom, Theme.sectionGap)
+    }
+
+    private var lockupWidth: CGFloat {
+        #if os(iOS)
+        .infinity
+        #else
+        720
+        #endif
+    }
+
+    private func title(_ item: Item) -> some View {
+        Text(item.name).font(Theme.display(Theme.heroTitle)).tracking(-Theme.heroTitle * 0.03)
+            .foregroundStyle(Theme.text).lineLimit(2).minimumScaleFactor(0.6)
+    }
+}
+
+/// 16:9 episode row with code, runtime, overview, progress and a played check.
+struct EpisodeRow: View {
+    var episode: Item
+    var client: CorrosionClient
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 16) {
+                ZStack(alignment: .bottom) {
+                    ArtworkImage(url: client.posterURL(episode, width: 640) ?? client.backdropURL(episode, width: 640),
+                                 blurHash: episode.blurHash(kind: .primary), fallbackTitle: episode.name, aspect: 16 / 9)
+                    if episode.isInProgress {
+                        ProgressBar(fraction: episode.progress).padding(.horizontal, 8).padding(.bottom, 6)
+                    }
+                }
+                .frame(width: Theme.wideWidth * 0.7)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 8) {
+                        Text([episode.indexNumber.map { "E\($0)" }, episode.name].compactMap { $0 }.joined(separator: " · "))
+                            .font(.system(size: Theme.body + 1, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                        if episode.played {
+                            Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.text2).accessibilityLabel("Watched")
+                        }
+                    }
+                    if let ticks = episode.runTimeTicks {
+                        Text(Format.runtime(ticks)).font(.system(size: Theme.caption)).foregroundStyle(Theme.text3)
+                    }
+                    if let overview = episode.overview {
+                        Text(overview).font(.system(size: Theme.caption + 1)).foregroundStyle(Theme.text2).lineLimit(2)
+                    }
+                }
+                Spacer(minLength: 0)
+            }
+            .padding(12)
+            .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius + 4))
+        }
+        .cardStyle()
+    }
+}
+
+/// Live TV channel card: padded logo tile, number and name, what airs now with its
+/// time bar, and what comes next. One button tunes the channel; the grid sets the columns.
+struct ChannelCard: View {
+    var row: GuideRow
+    var client: CorrosionClient
+    var now: Date
+    var action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(alignment: .top, spacing: 12) {
+                ChannelLogo(channel: row.channel, client: client, size: Theme.channelTile)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if let number = row.channel.number {
+                            Text(number).font(.system(size: Theme.caption, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.text3)
+                        }
+                        Text(row.channel.name).font(.system(size: Theme.body, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if let span = row.nowSpan {
+                            Text(span).font(.system(size: Theme.caption - 1)).foregroundStyle(Theme.text3).lineLimit(1).fixedSize()
+                        }
+                    }
+                    Text(row.now?.name ?? "No guide data").font(.system(size: Theme.body - 1)).foregroundStyle(row.now == nil ? Theme.text3 : Theme.text2).lineLimit(1)
+                    if row.now != nil {
+                        ProgressBar(fraction: row.progress(at: now), tint: Theme.accent)
+                    }
+                    if let next = row.nextLine {
+                        Text(next).font(.system(size: Theme.caption)).foregroundStyle(Theme.text3).lineLimit(1)
+                    }
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            .glass(RoundedRectangle(cornerRadius: 16))
+            .contentShape(RoundedRectangle(cornerRadius: 16))
+        }
+        .cardStyle()
+        .accessibilityLabel("\(row.channel.name), \(row.now?.name ?? "no guide data")")
+    }
+}
+
+/// Channel logo on a dark glass tile. The even inset keeps wide network marks off the
+/// rounded corners and the dark base keeps dark logos legible. Falls back to the number.
+struct ChannelLogo: View {
+    var channel: Item
+    var client: CorrosionClient
+    var size: CGFloat = 56
+
+    private var shape: RoundedRectangle { RoundedRectangle(cornerRadius: size * 0.2) }
+
+    var body: some View {
+        Group {
+            if let url = client.channelLogoURL(channel) {
+                RemoteLogoImage(url: url) {
+                    numberBadge
+                }
+                .aspectRatio(contentMode: .fit)
+                .padding((size * 0.11).rounded())
+            } else {
+                numberBadge
+            }
+        }
+        .frame(width: size, height: size)
+        .background(Color.black.opacity(0.45), in: shape)
+        .glass(shape)
+    }
+
+    private var numberBadge: some View {
+        Text(channel.number ?? "•").font(.system(size: size * 0.33, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.text)
+    }
+}
+
+/// Red-dot "LIVE" chip for the channel that is playing.
+struct LiveBadge: View {
+    var body: some View {
+        HStack(spacing: 5) {
+            Circle().fill(Color.red).frame(width: 6, height: 6)
+            Text("LIVE").font(.system(size: Theme.caption - 2, weight: .bold)).tracking(0.6)
+        }
+        .foregroundStyle(Theme.text)
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(Color.red.opacity(0.18), in: Capsule())
+        .overlay(Capsule().stroke(Color.red.opacity(0.5), lineWidth: 1))
+        .accessibilityLabel("Now playing")
+    }
+}
+
+/// Quick filter for a channel lineup: a text field where a keyboard or touch exists, and
+/// category pills when the playlist carries two or more M3U groups. tvOS shows pills
+/// only, so the D-pad never lands in a keyboard.
+struct GuideFilterBar: View {
+    @Binding var query: String
+    @Binding var group: String?
+    var groups: [String]
+
+    /// False when the bar would render nothing, so callers skip its padding.
+    static func hasContent(groups: [String]) -> Bool {
+        #if os(tvOS)
+        groups.count >= 2
+        #else
+        true
+        #endif
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            #if !os(tvOS)
+            HStack(spacing: 8) {
+                Image(systemName: "magnifyingglass").foregroundStyle(Theme.text3)
+                TextField("Filter channels or shows…", text: $query)
+                    .textFieldStyle(.plain)
+                    .autocorrectionDisabled()
+                    #if os(iOS)
+                    .textInputAutocapitalization(.never)
+                    #endif
+                    .foregroundStyle(Theme.text)
+                if !query.isEmpty {
+                    Button { query = "" } label: {
+                        Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.text3)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("Clear filter")
+                }
+            }
+            .font(.system(size: Theme.body))
+            .padding(.horizontal, 14)
+            .frame(height: 40)
+            .glass(Capsule())
+            #endif
+            if groups.count >= 2 {
+                ScrollView(.horizontal) {
+                    HStack(spacing: 8) {
+                        pill("All", selected: group == nil) { group = nil }
+                        ForEach(groups, id: \.self) { name in
+                            pill(name, selected: group == name) { group = name }
+                        }
+                    }
+                    .padding(.vertical, 4)
+                    .focusSectionIfAvailable()
+                }
+                .scrollIndicators(.hidden)
+                .scrollClipDisabled()
+                .accessibilityLabel("Categories")
+            }
+        }
+    }
+
+    private func pill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
+        Button(action: action) { Text(title).padding(.horizontal, 6) }
+            .buttonStyle(LetterStyle(selected: selected, monospaced: false))
+    }
+}

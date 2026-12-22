@@ -1,0 +1,365 @@
+import AVKit
+import Combine
+import CorrosionKit
+import SwiftUI
+
+/// Drives one AVPlayer: resume, progress reports, subtitles, next episode.
+@MainActor @Observable
+final class PlayerModel {
+    let account: SessionModel.Account
+    private(set) var presentation: Presentation
+    let player = AVPlayer()
+    var subtitleText: String?
+    var selectedSubtitle: SubtitleTrack?
+    var ended = false
+    var nextEpisode: Item?
+    var error: String?
+
+    private var cues: [SubtitleCue] = []
+    private var schedule = ReportSchedule()
+    private var observer: Any?
+    private var watchers: [Task<Void, Never>] = []
+    private var stopped = false
+    private var resumeApplied = false
+    private var startReport: Task<Void, Never>?
+    private var subtitleTask: Task<Void, Never>?
+    private var nextEpisodeTask: Task<Void, Never>?
+
+    init(presentation: Presentation, account: SessionModel.Account) {
+        self.presentation = presentation
+        self.account = account
+    }
+
+    func start(settings: PlaybackSettings) {
+        stopped = false
+        ended = false
+        resumeApplied = presentation.startTicks == 0
+        let item = AVPlayerItem(url: presentation.url)
+        player.replaceCurrentItem(with: item)
+        player.play()
+        // The first periodic report comes 15 s after the start report.
+        schedule = ReportSchedule(startedAt: Date())
+        startReport = Task { await report(.start) }
+        if let language = settings.preferredSubtitleLanguage, let track = presentation.preferredSubtitle(language: language) {
+            select(track)
+        }
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
+            Task { @MainActor in self?.tick(time) }
+        }
+        watchers.append(Task { [weak self] in
+            for await status in item.publisher(for: \.status).values {
+                guard let self else { return }
+                switch status {
+                case .readyToPlay: self.applyResumeIfNeeded()
+                case .failed: self.error = CorrosionError.incompatible.message
+                default: break
+                }
+            }
+        })
+        watchers.append(Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.didPlayToEndTimeNotification, object: item) {
+                await self?.finish()
+            }
+        })
+        watchers.append(Task { [weak self] in
+            for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.failedToPlayToEndTimeNotification, object: item) {
+                await MainActor.run { self?.error = CorrosionError.incompatible.message }
+            }
+        })
+        watchers.append(Task { [weak self] in
+            // A seek by the person: report at once so resume follows them.
+            for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.timeJumpedNotification, object: item) {
+                guard let self, self.resumeApplied else { continue }
+                await self.report(.progress, force: true)
+            }
+        })
+        watchers.append(Task { [weak self] in
+            guard let player = self?.player else { return }
+            for await status in player.publisher(for: \.timeControlStatus).values where status == .paused {
+                guard let self, !self.stopped, self.resumeApplied else { continue }
+                await self.report(.progress, force: true)
+            }
+        })
+        if presentation.item.type == .episode, let seriesId = presentation.item.seriesId {
+            nextEpisodeTask?.cancel()
+            nextEpisodeTask = Task { [weak self] in
+                guard let self else { return }
+                let episodes = (try? await account.client.episodes(seriesId: seriesId)) ?? []
+                guard !Task.isCancelled else { return }
+                nextEpisode = EpisodeOrder.next(after: presentation.item, in: episodes)
+            }
+        }
+    }
+
+    /// Seeks once the item can seek; an early seek is dropped by some streams.
+    private func applyResumeIfNeeded() {
+        guard !resumeApplied else { return }
+        resumeApplied = true
+        player.seek(to: CMTime(seconds: presentation.startTicks.seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .positiveInfinity)
+    }
+
+    var positionTicks: Ticks {
+        let seconds = player.currentTime().seconds
+        return seconds.isFinite && resumeApplied ? Ticks(seconds: seconds) : presentation.startTicks
+    }
+
+    private func tick(_ time: CMTime) {
+        if !cues.isEmpty {
+            let nextText = WebVTT.text(at: time.seconds, in: cues)
+            if nextText != subtitleText {
+                subtitleText = nextText
+            }
+        }
+        if schedule.shouldReport(at: Date()) {
+            Task { await report(.progress) }
+        }
+    }
+
+    enum ReportKind { case start, progress, stopped }
+
+    private func report(_ kind: ReportKind, force: Bool = false, position: Ticks? = nil) async {
+        if force { _ = schedule.shouldReport(at: Date(), force: true) }
+        let report = PlaybackReport(itemId: presentation.item.id, positionTicks: position ?? positionTicks,
+                                    playSessionId: presentation.playSessionId, mediaSourceId: presentation.mediaSourceId,
+                                    isPaused: player.timeControlStatus == .paused)
+        do {
+            switch kind {
+            case .start: try await account.client.reportStart(report)
+            case .progress: try await account.client.reportProgress(report)
+            case .stopped: try await account.client.reportStopped(report)
+            }
+        } catch {
+            // Progress is best effort; the next tick retries.
+        }
+    }
+
+    func select(_ track: SubtitleTrack?) {
+        subtitleTask?.cancel()
+        subtitleTask = nil
+        selectedSubtitle = track
+        cues = []
+        if subtitleText != nil { subtitleText = nil }
+        guard let track else { return }
+        subtitleTask = Task { [weak self] in
+            guard let (data, _) = try? await URLSessionTransport.defaultSession.data(from: track.url),
+                  !Task.isCancelled,
+                  let text = String(data: data, encoding: .utf8) else { return }
+            let parsed = await Task.detached(priority: .userInitiated) { WebVTT.parse(text) }.value
+            guard !Task.isCancelled else { return }
+            self?.cues = parsed
+        }
+    }
+
+    private func finish() async {
+        guard !ended else { return }
+        ended = true
+        let total = presentation.item.runTimeTicks ?? positionTicks
+        await stop(position: total)
+    }
+
+    /// Reports the stop once and releases the player.
+    func stop(position: Ticks? = nil) async {
+        guard !stopped else { return }
+        stopped = true
+        let final = position ?? positionTicks
+        player.pause()
+        if let observer { player.removeTimeObserver(observer) }
+        observer = nil
+        subtitleTask?.cancel()
+        subtitleTask = nil
+        nextEpisodeTask?.cancel()
+        nextEpisodeTask = nil
+        watchers.forEach { $0.cancel() }
+        watchers = []
+        await startReport?.value
+        await report(.stopped, position: final)
+        player.replaceCurrentItem(with: nil)
+    }
+
+    /// Switches to the next episode in the same player.
+    func advance(to item: Item, settings: PlaybackSettings) async throws {
+        await stop(position: presentation.item.runTimeTicks)
+        presentation = try await account.client.presentation(for: item, fromStart: true)
+        nextEpisode = nil
+        start(settings: settings)
+    }
+}
+
+struct VideoPlayerView: View {
+    var presentation: Presentation
+    var account: SessionModel.Account
+    @State private var model: PlayerModel
+    @Environment(SessionModel.self) private var session
+    @Environment(PlaybackCoordinator.self) private var playback
+    @Environment(\.dismiss) private var dismiss
+    @State private var countdown: Int?
+
+    init(presentation: Presentation, account: SessionModel.Account) {
+        self.presentation = presentation
+        self.account = account
+        _model = State(initialValue: PlayerModel(presentation: presentation, account: account))
+    }
+
+    var body: some View {
+        ZStack(alignment: .bottom) {
+            Color.black.ignoresSafeArea()
+            // The overlay closure is display-only; interactive controls sit in the ZStack above.
+            VideoPlayer(player: model.player) {
+                subtitleOverlay
+            }
+            .ignoresSafeArea()
+            #if !os(tvOS)
+            controls
+            #endif
+            if let countdown, let next = model.nextEpisode {
+                upNextCard(countdown: countdown, next: next)
+            }
+            if let error = model.error {
+                errorCard(error)
+            }
+        }
+        .task { model.start(settings: session.settings) }
+        .onChange(of: model.ended) { _, ended in
+            guard ended else { return }
+            if session.settings.autoplayNextEpisode, model.nextEpisode != nil {
+                countdown = 5
+            } else {
+                close()
+            }
+        }
+        .task(id: countdown) {
+            guard let value = countdown else { return }
+            if value == 0 {
+                if let next = model.nextEpisode {
+                    countdown = nil
+                    do { try await model.advance(to: next, settings: session.settings) } catch { session.report(error); close() }
+                }
+                return
+            }
+            try? await Task.sleep(for: .seconds(1))
+            if countdown == value { countdown = value - 1 }
+        }
+        .onDisappear {
+            let model = model
+            let playback = playback
+            Task {
+                await model.stop()
+                playback.generation += 1
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 960, minHeight: 540)
+        #endif
+    }
+
+    private func close() {
+        playback.screen = nil
+        dismiss()
+    }
+
+    @ViewBuilder
+    private var subtitleOverlay: some View {
+        VStack {
+            Spacer()
+            if let text = model.subtitleText {
+                Text(text)
+                    .font(.system(size: Theme.body * 1.5, weight: .medium))
+                    .multilineTextAlignment(.center)
+                    .foregroundStyle(.white)
+                    .padding(.horizontal, 16).padding(.vertical, 8)
+                    .background(Color.black.opacity(0.6), in: RoundedRectangle(cornerRadius: 8))
+                    .padding(.bottom, 96)
+                    .accessibilityLabel("Subtitle: \(text)")
+            }
+        }
+    }
+
+    /// Close and subtitle controls above the system player, pointer and touch platforms only.
+    private var controls: some View {
+        VStack {
+            HStack {
+                Button { close() } label: { Image(systemName: "xmark") }.glassPillStyle().accessibilityLabel("Close")
+                Spacer()
+                if !model.presentation.subtitles.isEmpty {
+                    Menu {
+                        Button("Off") { model.select(nil) }
+                        ForEach(model.presentation.subtitles) { track in
+                            Button(track.label) { model.select(track) }
+                        }
+                    } label: {
+                        Label(model.selectedSubtitle?.label ?? "Subtitles", systemImage: "captions.bubble")
+                    }
+                    .glassPillStyle()
+                }
+            }
+            .padding(Theme.safeInset / 2)
+            Spacer()
+        }
+    }
+
+    private func upNextCard(countdown: Int, next: Item) -> some View {
+        HStack(spacing: 16) {
+            VStack(alignment: .leading) {
+                Text("Up next in \(countdown)").font(.system(size: Theme.caption, weight: .semibold)).foregroundStyle(Theme.text2)
+                Text([next.episodeCode, next.name].compactMap { $0 }.joined(separator: " · ")).font(.system(size: Theme.body, weight: .semibold)).foregroundStyle(Theme.text)
+            }
+            #if !os(tvOS)
+            Button { self.countdown = 0 } label: { Label("Play now", systemImage: "play.fill") }.playPillStyle()
+            Button { self.countdown = nil; close() } label: { Label("Cancel", systemImage: "xmark") }.glassPillStyle()
+            #else
+            Text("Press Menu to stop").font(.system(size: Theme.caption)).foregroundStyle(Theme.text3)
+            #endif
+        }
+        .padding(20)
+        .glass(RoundedRectangle(cornerRadius: 20))
+        .padding(Theme.safeInset)
+    }
+
+    private func errorCard(_ text: String) -> some View {
+        VStack(spacing: 16) {
+            Text("Can't play this title").font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
+            Text(text).font(.system(size: Theme.body)).foregroundStyle(Theme.text2).multilineTextAlignment(.center)
+            Button { close() } label: { Label("Close", systemImage: "xmark") }.playPillStyle()
+        }
+        .padding(28)
+        .glass(RoundedRectangle(cornerRadius: 24))
+        .frame(maxWidth: 520)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(Color.black.opacity(0.6))
+    }
+}
+
+/// Shown instead of a player when the server answers `NoCompatibleStream`.
+struct UnplayableView: View {
+    var item: Item
+    @Environment(PlaybackCoordinator.self) private var playback
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        ZStack {
+            Theme.canvas.ignoresSafeArea()
+            VStack(spacing: 16) {
+                Image(systemName: "play.slash").font(.system(size: 44)).foregroundStyle(Theme.accent).accessibilityHidden(true)
+                Text("Can't play this title on this device.").font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
+                Text("\(item.displayTitle) uses a format this device can't decode. Try another device, or convert the file on the server.")
+                    .font(.system(size: Theme.body)).foregroundStyle(Theme.text2).multilineTextAlignment(.center)
+                Button {
+                    playback.screen = nil
+                    dismiss()
+                } label: {
+                    Label("Close", systemImage: "xmark")
+                }
+                .playPillStyle()
+            }
+            .padding(28)
+            .frame(maxWidth: 560)
+            .glass(RoundedRectangle(cornerRadius: 24))
+        }
+        #if os(tvOS)
+        .onExitCommand {
+            playback.screen = nil
+            dismiss()
+        }
+        #endif
+    }
+}

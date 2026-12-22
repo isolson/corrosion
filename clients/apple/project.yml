@@ -1,0 +1,116 @@
+# XcodeGen spec. `xcodegen generate`, then open Corrosion.xcodeproj and set your team.
+# One bundle ID on all three targets: one App Store record (Universal Purchase) and one iCloud KVS store.
+# Each target's source folders carry its Assets.xcassets; Apps/Shared carries PrivacyInfo.xcprivacy.
+name: Corrosion
+options:
+  bundleIdPrefix: io.github.isolson.corrosion
+  deploymentTarget:
+    tvOS: "26.0"
+    iOS: "26.0"
+    macOS: "26.0"
+  createIntermediateGroups: true
+settings:
+  base:
+    SWIFT_VERSION: "6.0"
+    SWIFT_STRICT_CONCURRENCY: complete
+    MARKETING_VERSION: 0.1.0
+    CURRENT_PROJECT_VERSION: 1
+    CODE_SIGN_STYLE: Automatic
+    GENERATE_INFOPLIST_FILE: NO
+packages:
+  Corrosion:
+    path: .
+targets:
+  Corrosion TV:
+    type: application
+    scheme: {}
+    platform: tvOS
+    sources: [Apps/tvOS, Apps/Shared]
+    dependencies:
+      - package: Corrosion
+        product: CorrosionUI
+    info:
+      path: Generated/tvOS/Info.plist
+      properties:
+        CFBundleDisplayName: Corrosion
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIUserInterfaceStyle: Dark
+        ITSAppUsesNonExemptEncryption: false
+        NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted Corrosion media server on your local network.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: Generated/tvOS/Corrosion.entitlements
+      properties:
+        com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)$(CFBundleIdentifier)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.isolson.corrosion
+        PRODUCT_NAME: Corrosion
+        TARGETED_DEVICE_FAMILY: 3
+        ASSETCATALOG_COMPILER_APPICON_NAME: App Icon & Top Shelf Image
+  Corrosion:
+    type: application
+    scheme: {}
+    platform: iOS
+    sources: [Apps/iOS, Apps/Shared]
+    dependencies:
+      - package: Corrosion
+        product: CorrosionUI
+    info:
+      path: Generated/iOS/Info.plist
+      properties:
+        CFBundleDisplayName: Corrosion
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        UIUserInterfaceStyle: Dark
+        UILaunchScreen: {}
+        UISupportedInterfaceOrientations: [UIInterfaceOrientationPortrait, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
+        UIBackgroundModes: [audio]
+        ITSAppUsesNonExemptEncryption: false
+        NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted Corrosion media server on your local network.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: Generated/iOS/Corrosion.entitlements
+      properties:
+        com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)$(CFBundleIdentifier)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.isolson.corrosion
+        PRODUCT_NAME: Corrosion
+        TARGETED_DEVICE_FAMILY: "1,2"
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  Corrosion Mac:
+    type: application
+    scheme: {}
+    platform: macOS
+    sources: [Apps/macOS, Apps/Shared]
+    dependencies:
+      - package: Corrosion
+        product: CorrosionUI
+    info:
+      path: Generated/macOS/Info.plist
+      properties:
+        CFBundleDisplayName: Corrosion
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        LSMinimumSystemVersion: "26.0"
+        LSApplicationCategoryType: public.app-category.entertainment
+        ITSAppUsesNonExemptEncryption: false
+        NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted Corrosion media server on your local network.
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+    entitlements:
+      path: Generated/macOS/Corrosion.entitlements
+      properties:
+        com.apple.security.app-sandbox: true
+        com.apple.security.network.client: true
+        com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)$(CFBundleIdentifier)
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.isolson.corrosion
+        PRODUCT_NAME: Corrosion
+        ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon

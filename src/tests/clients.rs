@@ -857,3 +857,88 @@ async fn items_random_limit_300_is_not_capped_at_100() {
     assert_eq!(page["TotalRecordCount"], 322);
     assert_eq!(page["StartIndex"], 0);
 }
+
+#[test]
+fn seeded_random_rank_matches_cross_client_vectors() {
+    assert_eq!(library::rank("2026-12-21|m1"), 9_941_058_526_492_039_250);
+    assert_eq!(
+        library::rank("2026-12-21|Drama|m1"),
+        13_204_314_138_053_317_407
+    );
+    assert_eq!(library::rank(""), 14_087_677_454_934_409_008);
+}
+
+#[tokio::test]
+async fn items_random_with_seed_orders_by_rank_and_pages_consistently() {
+    let s = Site::new(json!({})).await;
+    let k = s.movie().await["Id"].as_str().unwrap().to_owned();
+    let mut items = s.app.items.read().unwrap().to_vec();
+    let film = items.iter().find(|i| i.key == k).unwrap().clone();
+    for n in 0..25 {
+        let mut it = film.clone();
+        it.key = format!("m{n:02}");
+        it.data_mut()["Id"] = json!(it.key);
+        it.data_mut()["Name"] = json!(format!("Title {n:02}"));
+        items.push(it);
+    }
+    *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(items));
+
+    let ids = |v: &V| {
+        v["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["Id"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+
+    let seed = "2026-12-21";
+    let full = s
+        .get(&format!(
+            "/Items?Recursive=true&IncludeItemTypes=Movie&SortBy=Random&Seed={seed}"
+        ))
+        .await;
+    let got_full = ids(&full);
+    assert_eq!(got_full.len(), 27);
+
+    // Exact ascending order by rank("<Seed>|<Id>"), ties by Id.
+    let mut expected = got_full.clone();
+    expected.sort_by(|a, b| {
+        library::rank(&format!("{seed}|{a}"))
+            .cmp(&library::rank(&format!("{seed}|{b}")))
+            .then_with(|| a.cmp(b))
+    });
+    assert_eq!(got_full, expected);
+
+    // Repeating the same seed yields the exact same order, including across StartIndex/Limit pages
+    // and when Limit < len/2 (partition fast path).
+    let repeat = s
+        .get(&format!(
+            "/Items?Recursive=true&IncludeItemTypes=Movie&SortBy=Random&Seed={seed}&SortOrder=Descending"
+        ))
+        .await;
+    assert_eq!(ids(&repeat), expected);
+
+    let mut paged = Vec::new();
+    let mut start = 0usize;
+    while start < expected.len() {
+        let page = s
+            .get(&format!(
+                "/Items?Recursive=true&IncludeItemTypes=Movie&SortBy=Random&Seed={seed}&StartIndex={start}&Limit=5"
+            ))
+            .await;
+        assert_eq!(page["TotalRecordCount"], expected.len());
+        assert_eq!(page["StartIndex"], start);
+        let chunk = ids(&page);
+        assert!(!chunk.is_empty());
+        paged.extend(chunk);
+        start = paged.len();
+    }
+    assert_eq!(paged, expected);
+
+    // A different seed changes the order.
+    let tomorrow = s
+        .get("/Items?Recursive=true&IncludeItemTypes=Movie&SortBy=Random&Seed=2026-12-22")
+        .await;
+    assert_ne!(ids(&tomorrow), expected);
+}

@@ -3057,8 +3057,33 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
         let last_pass = fields.len().saturating_sub(1);
         for (pass, field) in fields.iter().enumerate() {
             if field == "random" {
-                use rand::seq::SliceRandom;
-                list.shuffle(&mut rand::thread_rng());
+                let seed = r.get("seed");
+                if !seed.is_empty() {
+                    let base = fnv1a_bytes(fnv1a_bytes(FNV_OFFSET, seed.as_bytes()), b"|");
+                    let mut keyed: Vec<(u64, &str, &Item)> = list
+                        .iter()
+                        .map(|&item| {
+                            let id = item.data["Id"].as_str().unwrap_or(&item.key);
+                            (splitmix64_step(fnv1a_bytes(base, id.as_bytes())), id, item)
+                        })
+                        .collect();
+                    let cmp = |a: &(u64, &str, &Item), b: &(u64, &str, &Item)| {
+                        a.0.cmp(&b.0).then_with(|| a.1.cmp(b.1))
+                    };
+                    if pass == last_pass && end < keyed.len() / 2 {
+                        keyed.select_nth_unstable_by(end, cmp);
+                        keyed.truncate(end);
+                        keyed.sort_unstable_by(cmp);
+                        let page_refs: Vec<&Item> = keyed[start..end].iter().map(|e| e.2).collect();
+                        return page_out(&page_refs, total, start);
+                    }
+                    keyed.sort_unstable_by(cmp);
+                    list.clear();
+                    list.extend(keyed.into_iter().map(|e| e.2));
+                } else {
+                    use rand::seq::SliceRandom;
+                    list.shuffle(&mut rand::thread_rng());
+                }
                 continue;
             }
             // Newest first unless asked otherwise, for Recently Added.
@@ -3102,6 +3127,26 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
         }
     }
     page_out(&list[start..end], total, start)
+}
+
+// Stable 64-bit rank: FNV-1a 64 over UTF-8 bytes, then one SplitMix64 step.
+// Matches client HomeComposer/compose.js rank bit-for-bit for seeded Random lists.
+const FNV_OFFSET: u64 = 0xcbf2_9ce4_8422_2325;
+fn fnv1a_bytes(mut state: u64, bytes: &[u8]) -> u64 {
+    for &b in bytes {
+        state = (state ^ u64::from(b)).wrapping_mul(0x0000_0100_0000_01b3);
+    }
+    state
+}
+fn splitmix64_step(state: u64) -> u64 {
+    let mut z = state.wrapping_add(0x9e37_79b9_7f4a_7c15);
+    z = (z ^ (z >> 30)).wrapping_mul(0xbf58_476d_1ce4_e5b9);
+    z = (z ^ (z >> 27)).wrapping_mul(0x94d0_49bb_1331_11eb);
+    z ^ (z >> 31)
+}
+#[cfg(test)]
+pub(crate) fn rank(key: &str) -> u64 {
+    splitmix64_step(fnv1a_bytes(FNV_OFFSET, key.as_bytes()))
 }
 
 // Live TV channels that match a search, only for users allowed Live TV.

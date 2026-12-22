@@ -182,7 +182,8 @@ public final class CorrosionClient: Sendable {
         guard info.errorCode == nil, let source = info.mediaSources.first else { throw CorrosionError.incompatible }
         let path = source.directStreamUrl ?? "/Videos/\(item.id)/stream?Static=true"
         guard let url = absolute(path, extra: token.map { ["api_key": $0] } ?? [:]) else { throw CorrosionError.invalidURL }
-        let subtitles = source.mediaStreams.filter { $0.type == "Subtitle" && $0.isExternal }
+        // A subtitle with a DeliveryUrl is deliverable as WebVTT, sidecar or embedded text.
+        let subtitles = source.mediaStreams.filter { $0.type == "Subtitle" && $0.deliveryUrl != nil }
             .compactMap { stream -> SubtitleTrack? in
                 guard let delivery = stream.deliveryUrl, let url = absolute(delivery, extra: token.map { ["api_key": $0] } ?? [:]) else { return nil }
                 return SubtitleTrack(id: stream.index, label: stream.label, url: url)

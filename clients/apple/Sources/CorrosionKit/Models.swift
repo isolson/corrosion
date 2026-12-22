@@ -237,10 +237,6 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         return min(1, max(0, Double(positionTicks) / Double(runTimeTicks)))
     }
 
-    public var externalSubtitles: [MediaStream] {
-        mediaStreams.filter { $0.type == "Subtitle" && $0.isExternal && $0.deliveryUrl != nil }
-    }
-
     /// "S2 E3" for an episode.
     public var episodeCode: String? {
         guard type == .episode else { return nil }

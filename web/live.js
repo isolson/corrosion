@@ -1,20 +1,25 @@
 import { $, api, message, on, session } from "./api.js";
 import { channelLogo, channelText, elapsed, errorState, h, icon, timeLeft } from "./ui.js";
 import { play, setLineup } from "./player.js";
+import { SLOT, cellAt, displayName, gridRows, isAiring, slotStart } from "./compose.js";
 
-// The Guide timeline shows a 3 h window; Later/Earlier peek up to 2 h ahead, so fetch 5 h of guide.
+// The Guide grid shows four or six half-hour slots and pages up to 6 h ahead of now. The guide behind it
+// is fetched in pages and refreshed every 5 minutes; the airing programmes every minute.
 const HOUR = 3600e3,
-  SPAN = 3 * HOUR,
-  AHEAD = 5 * HOUR,
-  MAX_SHIFT = 2,
+  AHEAD = 6 * HOUR,
+  PAGE_SIZE = 2000,
+  GUIDE_EVERY = 5 * 60e3,
   VIEW_KEY = "corrosion.live.view";
-const wide = matchMedia("(min-width: 900px)");
+const wide = matchMedia("(min-width: 891px)");
+const roomy = matchMedia("(min-width: 1280px)");
 let programs = [],
   sched = new Map(),
   channels = [],
   items = [],
   timer,
-  shift = 0,
+  guideAt = 0,
+  offset = 0,
+  info = null,
   term = "",
   group = "",
   view = readView();
@@ -26,7 +31,7 @@ function readView() {
     return "timeline";
   }
 }
-// Phones and narrow windows always get the compact list; the switcher only exists from 900 px.
+// Phones and narrow windows always get the compact list; the switcher only exists from 891 px.
 const mode = () => (wide.matches ? view : "list");
 const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const range = (p) => {
@@ -37,7 +42,12 @@ const range = (p) => {
   return ap === b.slice(b.lastIndexOf(" ") + 1) && a.includes(" ") ? ah + " – " + b : a + " – " + b;
 };
 const ms = (iso) => Date.parse(iso);
-const winStart = () => Math.floor(Date.now() / (HOUR / 2)) * (HOUR / 2) + shift * HOUR;
+// The window opens at the current half hour plus `offset` slots: never before now's half hour, never past
+// the end of the fetched 6 h.
+const slots = () => (roomy.matches ? 6 : 4);
+const maxOffset = () => AHEAD / SLOT - slots();
+const winStart = () => slotStart(Date.now()) + offset * SLOT;
+const winEnd = () => winStart() + slots() * SLOT;
 
 // ---- schedule ----
 function index(airing, guide) {
@@ -65,29 +75,33 @@ const nextOn = (id) => {
   const after = nowOn(id)?.EndDate ? ms(nowOn(id).EndDate) : Date.now();
   return sched.get(id)?.find((p) => ms(p.StartDate) >= after);
 };
-const guideUrl = (n) => {
-  const t = Date.now();
-  return (
-    "/LiveTv/Programs?MinEndDate=" +
-    encodeURIComponent(new Date(t).toISOString()) +
-    "&MaxStartDate=" +
-    encodeURIComponent(new Date(t + AHEAD).toISOString()) +
-    "&Limit=" +
-    Math.min(20000, Math.max(200, n * 12))
-  );
-};
+const iso = (t) => encodeURIComponent(new Date(t).toISOString());
+// Every programme on any channel that overlaps the next 6 h, fetched page by page.
+async function guideWindow() {
+  const from = slotStart(Date.now());
+  const url = "/LiveTv/Programs?MinEndDate=" + iso(from) + "&MaxStartDate=" + iso(from + AHEAD) + "&Limit=" + PAGE_SIZE + "&StartIndex=";
+  const out = [];
+  for (;;) {
+    const r = await api(url + out.length);
+    const page = r.Items || [];
+    out.push(...page);
+    if (!page.length || out.length >= (r.TotalRecordCount ?? 0)) break;
+  }
+  guideAt = Date.now();
+  return out;
+}
 export async function liveData() {
   const [chan, airing] = await Promise.all([api("/LiveTv/Channels"), api("/LiveTv/Programs?IsAiring=true")]);
-  const next = await api(guideUrl(chan.Items.length)).catch(() => ({ Items: [] }));
-  return { channels: chan.Items, programs: airing.Items, guide: next.Items };
+  const guide = await guideWindow().catch(() => []);
+  return { channels: chan.Items, programs: airing.Items, guide };
 }
 // The player zaps through, and its Guide drawer lists, the same channels and programmes.
 const share = () => setLineup(channels, nowOn, nextOn);
 
 // ---- rows ----
 const tag = (c) => c.Tags?.[0] || "";
-function nameLine(c) {
-  return h("strong", {}, h("span", { class: "name", text: c.Name }), h("span", { class: "num", text: c.Number }));
+function nameLine(c, name = c.Name) {
+  return h("strong", {}, h("span", { class: "name", text: name }), h("span", { class: "num", text: c.Number }));
 }
 // Absolute placement and fill widths go through the style object, never a style attribute.
 const place = (el, left, width) => Object.assign(el.style, { left: left.toFixed(3) + "%", width: width.toFixed(3) + "%" });
@@ -97,15 +111,18 @@ function open(c) {
 }
 // A faint play glyph that shows on hover or focus only: it takes no room and the row stays one target.
 const tune = () => h("span", { class: "tune", "aria-hidden": "true" }, icon("play"));
-function timelineRow(c) {
-  const row = h(
+// A Guide grid row: the channel cell tunes, and each programme block is its own focus stop. Arrow keys
+// move between blocks, so the blocks stay out of the Tab order.
+function gridRow(c) {
+  const cell = h(
     "button",
-    { class: "channel fx", type: "button", data: { ui: "channel", id: c.Id } },
-    h("span", { class: "cell" }, channelLogo(c, "logo", { lazy: true }), h("span", { class: "who" }, nameLine(c))),
-    h("span", { class: "track" }),
+    { class: "channel fx", type: "button", title: c.Name, data: { ui: "channel", id: c.Id } },
+    channelLogo(c, "logo", { lazy: true }),
+    h("span", { class: "who" }, nameLine(c, displayName(c.Name))),
     tune(),
   );
-  return row;
+  on(cell, open(c));
+  return h("div", { class: "grow", data: { ui: "guide-row", id: c.Id } }, cell, h("div", { class: "track" }));
 }
 function cardRow(c) {
   return h(
@@ -119,44 +136,47 @@ function cardRow(c) {
     tune(),
   );
 }
-function blocks(c) {
+// What each block shows: its row item and its clipped cell.
+const cellOf = new WeakMap();
+// A future programme says when it starts; anything on now, past or without guide data tunes the channel.
+function choose(c, cell) {
+  const p = cell.program;
+  if (p && ms(p.StartDate) > Date.now()) message(p.Name + " starts at " + clock(p.StartDate) + ".");
+  else open(c)();
+}
+function blocks(it) {
   const t0 = winStart(),
-    t1 = t0 + SPAN,
-    now = nowOn(c.Id),
-    nx = nextOn(c.Id);
-  const list = (sched.get(c.Id) || []).filter((p) => ms(p.EndDate) > t0 && ms(p.StartDate) < t1);
-  if (!list.length) {
-    const empty = h(
-      "span",
-      { class: "blk empty" },
-      h("span", { class: "t", data: { ui: "channel-program" }, text: "No guide data" }),
-      h("span", { class: "s", text: "Live broadcast" }),
-    );
-    place(empty, 0, 100);
-    return [empty];
-  }
-  return list.map((p) => {
-    const s = Math.max(ms(p.StartDate), t0),
-      e = Math.min(ms(p.EndDate), t1),
-      airing = p === now || (now && p.Id === now.Id);
-    const kids = airing
-      ? [
-          h("span", { class: "t", data: { ui: "channel-program" }, text: p.Name }),
-          h("span", { class: "s", text: [timeLeft(p), range(p)].filter(Boolean).join(" · ") }),
-          h("span", { class: "bar", data: { ui: "program-progress" } }, h("i", {})),
-        ]
-      : [h("span", { class: "t", text: p.Name }), h("span", { class: "s", text: clock(p.StartDate) })];
+    t1 = winEnd(),
+    span = t1 - t0,
+    t = Date.now();
+  it.cells = gridRows([it.c], sched.get(it.c.Id) || [], t0, t1)[0].cells;
+  return it.cells.map((cell) => {
+    const p = cell.program,
+      airing = isAiring(cell, t);
+    const kids = !p
+      ? [h("span", { class: "t", text: "No information" })]
+      : airing
+        ? [
+            h("span", { class: "t", data: { ui: "channel-program" }, text: p.Name }),
+            h("span", { class: "s", text: [timeLeft(p), range(p)].filter(Boolean).join(" · ") }),
+            h("span", { class: "bar", data: { ui: "program-progress" } }, h("i", {})),
+          ]
+        : [h("span", { class: "t", text: p.Name }), h("span", { class: "s", text: clock(p.StartDate) })];
     const blk = h(
-      "span",
+      "button",
       {
-        class: "blk" + (airing ? " on" : "") + (ms(p.StartDate) < t0 ? " cut" : ""),
-        title: p.Name + " · " + range(p),
-        data: p === nx ? { ui: "channel-next" } : {},
+        type: "button",
+        tabindex: "-1",
+        class: "blk" + (p ? "" : " empty") + (airing ? " on" : "") + (cell.continued ? " cut" : ""),
+        title: p ? p.Name + " · " + range(p) : null,
+        data: { ui: "guide-block" },
       },
       ...kids,
     );
-    place(blk, ((s - t0) / SPAN) * 100, ((e - s) / SPAN) * 100);
+    place(blk, ((cell.start - t0) / span) * 100, ((cell.end - cell.start) / span) * 100);
     if (airing) blk.querySelector("i").style.width = elapsed(p).toFixed(1) + "%";
+    cellOf.set(blk, { it, cell });
+    on(blk, () => choose(it.c, cell));
     return blk;
   });
 }
@@ -165,7 +185,7 @@ function fill(it) {
     p = nowOn(c.Id),
     n = nextOn(c.Id);
   it.text = channelText(c, p, n);
-  if (row.querySelector(".track")) row.querySelector(".track").replaceChildren(...blocks(c));
+  if (row.querySelector(".track")) row.querySelector(".track").replaceChildren(...blocks(it));
   else {
     row.querySelector("[data-ui=channel-program]").textContent = p ? p.Name : "No guide data";
     row.querySelector("[data-ui=program-progress] i").style.width = (p ? elapsed(p) : 0).toFixed(1) + "%";
@@ -173,6 +193,91 @@ function fill(it) {
     row.querySelector(".when").textContent = p ? range(p) : "";
     row.querySelector(".left").textContent = p ? timeLeft(p) : "";
   }
+}
+
+// ---- programme details above the grid ----
+// The block that has focus or the pointer; the channel cell stands for what is on in the window.
+const nowIn = () => Math.max(Date.now(), winStart());
+function showInfo(el) {
+  const hit = cellOf.get(el);
+  const id = hit ? hit.it.c.Id : el.dataset.id,
+    t = hit ? hit.cell.start : nowIn();
+  if (info?.id === id && info.t === t) return;
+  info = { id, t };
+  paintInfo();
+}
+function paintInfo() {
+  const box = els.body?.querySelector("[data-ui=guide-info]");
+  if (!box) return;
+  const it = (info && items.find((x) => x.c.Id === info.id && !x.row.hidden)) || items.find((x) => !x.row.hidden);
+  const cell = it?.cells && cellAt({ cells: it.cells }, it.c.Id === info?.id ? info.t : nowIn());
+  if (!cell) return box.replaceChildren();
+  const p = cell.program,
+    airing = isAiring(cell, Date.now());
+  box.replaceChildren(
+    h(
+      "div",
+      { class: "gi-line" },
+      h("span", { class: "num", text: it.c.Number }),
+      h("span", { class: "gi-channel", text: displayName(it.c.Name) }),
+      airing ? h("span", { class: "dr-live", data: { ui: "live-badge" } }, icon("live"), "LIVE") : null,
+    ),
+    h("strong", { class: "gi-title", data: { ui: "guide-info-title" }, text: p ? p.Name : "No information" }),
+    h("span", { class: "gi-when", text: p ? [range(p), airing ? timeLeft(p) : ""].filter(Boolean).join(" · ") : "" }),
+    h("p", { class: "gi-desc", text: p?.Overview || "" }),
+  );
+}
+
+// ---- grid keys ----
+// The block in a row that covers `t`, else the row's last block.
+function blockAt(row, t) {
+  const list = [...row.querySelectorAll("[data-ui=guide-block]")];
+  return list.find((b) => cellOf.get(b).cell.start <= t && t < cellOf.get(b).cell.end) || list.at(-1);
+}
+// Vertical moves aim at the part of the block that is on now, else its start.
+const anchor = (b) => {
+  const { cell } = cellOf.get(b);
+  return Math.max(cell.start, Math.min(Date.now(), cell.end - 1));
+};
+const rowOf = (id) => els.body.querySelector('[data-ui="guide-row"][data-id="' + CSS.escape(id) + '"]');
+// Moving past the right edge pages 30 min forward and lands on the block at the old edge; past the left
+// edge it pages back, never before now's half hour.
+function pageTo(dir, id, t) {
+  offset = Math.min(maxOffset(), Math.max(0, offset + dir));
+  paintTimeNow();
+  return blockAt(rowOf(id), t);
+}
+function gridKeys(e) {
+  const el = e.target,
+    row = el.closest?.("[data-ui=guide-row]");
+  if (!row || e.altKey || e.ctrlKey || e.metaKey) return;
+  const block = el.dataset.ui === "guide-block",
+    k = e.key;
+  let to = null;
+  if (k === "ArrowRight" || k === "ArrowLeft") {
+    const right = k === "ArrowRight";
+    if (!block) to = right ? blockAt(row, nowIn()) : null;
+    else if (right ? el.nextElementSibling : el.previousElementSibling)
+      to = right ? el.nextElementSibling : el.previousElementSibling;
+    else if (right && offset < maxOffset()) to = pageTo(1, row.dataset.id, winEnd());
+    else if (!right && offset > 0) to = pageTo(-1, row.dataset.id, winStart() - 1);
+    else if (!right) to = row.querySelector("[data-ui=channel]");
+  } else if (["ArrowUp", "ArrowDown", "PageUp", "PageDown"].includes(k)) {
+    const rows = visible(),
+      i = rows.indexOf(row),
+      up = k === "ArrowUp" || k === "PageUp",
+      j = i + (up ? -1 : 1) * (k.startsWith("Page") ? 8 : 1);
+    if (up && i === 0) to = els.input;
+    else {
+      const next = rows[Math.min(rows.length - 1, Math.max(0, j))];
+      if (next !== row) to = block ? blockAt(next, anchor(el)) : next.querySelector("[data-ui=channel]");
+    }
+  } else return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!to) return;
+  to.focus({ preventScroll: true });
+  to.scrollIntoView({ block: "nearest" });
 }
 
 // ---- filter ----
@@ -188,8 +293,11 @@ function applyFilter() {
   els.count.textContent = shown === items.length ? items.length + " channels" : shown + " of " + items.length + " channels";
   els.none.hidden = shown > 0 || !items.length;
   for (const b of els.groups.children) b.setAttribute("aria-pressed", String((b.dataset.group || "") === group));
+  paintInfo();
 }
 const visible = () => items.filter((it) => !it.row.hidden).map((it) => it.row);
+// The row's channel button: the row itself in the card views, its first cell in the Guide grid.
+const channelButton = (row) => (row.dataset.ui === "channel" ? row : row.querySelector("[data-ui=channel]"));
 function setTerm(v) {
   term = v;
   els.input.value = v;
@@ -201,6 +309,7 @@ function focusKey() {
   const a = document.activeElement;
   if (!a || a === document.body || !$("live").contains(a)) return null;
   const q = (v) => CSS.escape(v);
+  if (a.dataset.ui === "guide-block") return { block: { id: a.closest("[data-ui=guide-row]").dataset.id, t: cellOf.get(a).cell.start } };
   let sel = null;
   if (a.dataset.ui === "channel") sel = '[data-ui="channel"][data-id="' + q(a.dataset.id) + '"]';
   else if (a.dataset.ui === "live-filter") sel = '[data-ui="live-filter"]';
@@ -212,8 +321,14 @@ function focusKey() {
 function keepFocus(rebuild) {
   const key = focusKey();
   rebuild();
+  if (key?.block) {
+    // The same channel at the same time; a channel that left the grid hands focus to the filter.
+    const row = rowOf(key.block.id);
+    (row && !row.hidden ? blockAt(row, key.block.t) : els.input)?.focus({ preventScroll: true });
+    return;
+  }
   let el = key && $("live").querySelector(key.sel);
-  // An axis button that just disabled or vanished (Later at +2h, Now at 0) hands focus to a live neighbour.
+  // An axis button that just disabled or vanished (Later at the end, Now at 0) hands focus to a live neighbour.
   if (key?.axis && (!el || el.disabled || el.hidden))
     el = $("live").querySelector(".axis button:not([disabled]):not([hidden])");
   if (!el) return;
@@ -222,10 +337,12 @@ function keepFocus(rebuild) {
 }
 
 // ---- time axis ----
+// "+1h 30m" ahead of now.
+const ahead = (min) => "+" + [min >= 60 ? Math.floor(min / 60) + "h" : "", min % 60 ? (min % 60) + "m" : ""].filter(Boolean).join(" ");
 function axis() {
   const t0 = winStart();
   const step = (dir) => {
-    shift = Math.min(MAX_SHIFT, Math.max(0, shift + dir));
+    offset = Math.min(maxOffset(), Math.max(0, offset + dir));
     paintTime();
   };
   const btn = (label, glyph, dir, disabled) => {
@@ -233,34 +350,38 @@ function axis() {
     b.addEventListener("click", () => step(dir));
     return b;
   };
-  const back = btn("Earlier", "minus", -1, shift === 0);
-  const fwd = btn("Later", "plus", 1, shift === MAX_SHIFT);
-  const nowBtn = h("button", { type: "button", class: "ax-now glass fx", hidden: shift === 0, data: { ui: "live-now" } }, icon("live"), "Now");
-  nowBtn.addEventListener("click", () => ((shift = 0), paintTime()));
+  // The buttons move an hour; the arrow keys page half an hour at the grid's edges.
+  const back = btn("Earlier", "minus", -2, offset === 0);
+  const fwd = btn("Later", "plus", 2, offset >= maxOffset());
+  const nowBtn = h("button", { type: "button", class: "ax-now glass fx", hidden: offset === 0, title: "Now", "aria-label": "Now", data: { ui: "live-now" } }, icon("live"), h("span", { class: "ax-label", text: "Now" }));
+  nowBtn.addEventListener("click", () => ((offset = 0), paintTime()));
   return h(
     "div",
     { class: "axis", data: { ui: "live-axis" } },
     h(
       "div",
       { class: "corner" },
-      h("span", { class: "now-tag" + (shift ? " off" : "") }, h("i", {}), shift ? "+" + shift + "h" : "NOW"),
+      h("span", { class: "now-tag" + (offset ? " off" : "") }, h("i", {}), offset ? ahead(offset * 30) : "NOW"),
       h("span", { class: "shift" }, back, fwd, nowBtn),
     ),
-    h("div", { class: "ticks" }, ...Array.from({ length: 6 }, (_, i) => h("span", { text: clock(t0 + (i * HOUR) / 2) }))),
+    h("div", { class: "ticks" }, ...Array.from({ length: slots() }, (_, i) => h("span", { text: clock(t0 + i * SLOT) }))),
   );
 }
 function paintTime() {
   keepFocus(paintTimeNow);
 }
 function paintTimeNow() {
-  const t0 = winStart(),
-    pct = ((Date.now() - t0) / SPAN) * 100;
   const tl = els.body.querySelector(".tl");
   if (!tl) return;
+  offset = Math.min(offset, Math.max(0, maxOffset()));
+  const t0 = winStart(),
+    pct = ((Date.now() - t0) / (winEnd() - t0)) * 100;
   tl.style.setProperty("--now", pct.toFixed(2));
+  tl.style.setProperty("--slots", slots());
   tl.toggleAttribute("data-past", pct < 0 || pct > 100);
   tl.querySelector(".axis").replaceWith(axis());
   for (const it of items) fill(it);
+  paintInfo();
 }
 
 // ---- body ----
@@ -270,16 +391,16 @@ function renderBody() {
 function renderRows() {
   const m = mode();
   items = channels.map((c) => {
-    const row = m === "timeline" ? timelineRow(c) : cardRow(c);
-    on(row, open(c));
+    const row = m === "timeline" ? gridRow(c) : cardRow(c);
+    if (m !== "timeline") on(row, open(c));
     const it = { c, row, text: "" };
     fill(it);
     return it;
   });
-  const list = h("div", { class: "guide-list", data: { group: "v" } }, items.map((it) => it.row));
-  els.body.replaceChildren(
-    m === "timeline" ? h("div", { class: "tl", data: { view: m } }, axis(), list) : h("div", { class: "tl", data: { view: m } }, list),
-  );
+  // The Guide grid moves focus itself (gridKeys); the card views use the shared D-pad list.
+  const list = h("div", { class: "guide-list", data: m === "timeline" ? {} : { group: "v" } }, items.map((it) => it.row));
+  const head = h("div", { class: "guide-head" }, h("div", { class: "guide-info", data: { ui: "guide-info" } }), axis());
+  els.body.replaceChildren(h("div", { class: "tl", data: { view: m } }, m === "timeline" ? head : null, list));
   els.body.dataset.view = m;
   if (m === "timeline") paintTime();
   applyFilter();
@@ -292,11 +413,13 @@ function paint() {
 async function refresh() {
   const list = $("live");
   try {
+    // The minute tick repaints and refetches what is airing; the 6 h guide reloads every 5 minutes.
+    const due = Date.now() - guideAt >= GUIDE_EVERY;
     const [airing, next] = await Promise.all([
       api("/LiveTv/Programs?IsAiring=true"),
-      api(guideUrl(channels.length)).catch(() => null),
+      due ? guideWindow().catch(() => null) : null,
     ]);
-    index(airing.Items, next ? next.Items : [...sched.values()].flat());
+    index(airing.Items, next || [...sched.values()].flat());
     share();
     list.querySelector("[data-ui=error-state]")?.remove();
     paint();
@@ -391,14 +514,16 @@ function filterBar() {
       if (!first) return;
       e.preventDefault();
       e.stopPropagation();
-      if (e.key === "Enter") first.click();
-      else first.focus();
+      // Enter tunes the first match; Down enters the list, on the Guide grid at the block on now.
+      if (e.key === "Enter") channelButton(first).click();
+      else (first.dataset.ui === "guide-row" ? blockAt(first, nowIn()) : first).focus();
     }
   });
   return h("div", { class: "live-filter" }, icon("search"), input, clear);
 }
 // Up from the first row returns to the filter; Page keys jump a screenful. Up and Down are `arrows` in ui.js.
 function listKeys(e) {
+  if (e.target.closest?.("[data-ui=guide-row]")) return gridKeys(e);
   const row = e.target.closest?.("[data-ui=channel]");
   if (!row || e.altKey || e.ctrlKey || e.metaKey) return;
   const rows = visible(),
@@ -432,6 +557,8 @@ document.addEventListener(
   true,
 );
 wide.addEventListener("change", () => els.body?.isConnected && renderBody());
+// Four or six slots: the window changes length, so the grid repaints.
+roomy.addEventListener("change", () => els.body?.isConnected && mode() === "timeline" && paintTime());
 
 // `keep`: the admin reloaded the channels in place, so the filter they typed stays.
 export function renderLive(d, keep = false) {
@@ -445,7 +572,8 @@ function paintLive(d, keep) {
     term = "";
     group = "";
   }
-  shift = 0;
+  offset = 0;
+  info = null;
   els.groups = h("div", { class: "pills", role: "group", "aria-label": "Channel groups" }, pills());
   els.count = h("span", { class: "count", data: { ui: "live-count" } });
   els.none = h("p", { class: "empty", data: { ui: "live-no-match" }, text: "No matching channels.", hidden: true });
@@ -470,6 +598,12 @@ function paintLive(d, keep) {
   );
   if (channels.length) {
     els.body.addEventListener("keydown", listKeys);
+    // Focus and hover both show their programme above the grid.
+    for (const type of ["focusin", "pointerover"])
+      els.body.addEventListener(type, (e) => {
+        const el = e.target.closest?.("[data-ui=guide-block], [data-ui=guide-row] [data-ui=channel]");
+        if (el) showInfo(el);
+      });
     renderBody();
   }
   clearInterval(timer);

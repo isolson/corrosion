@@ -43,10 +43,14 @@ const WIDE = (() => {
 const HASHES = ["LEHV6n", "!!!!!!!!!!!!!!!!!!!!!!!!!!!!", 12345, null, "LEHV6nWB2yk8pyo0adR*.7kCMdnj"];
 const art = (i) => ({ Backdrop: ["b" + i], Primary: "p" + i });
 const L = "ABCDEFGHIJKLMNOPQRSTUVWXYZ";
+// Genres: the first twelve titles are blockbusters in all four main genres (they lead the first page);
+// the rest have one or two. "Western" has two titles, under the three a shelf needs.
+const MAIN = ["Action", "Comedy", "Drama", "Science Fiction"];
 const library = Array.from({ length: 130 }, (_, i) => ({
   Id: "mock" + String(i).padStart(3, "0"),
   Name: i < 10 ? i + " Things" : L[(i - 10) % 26] + " Film " + i,
   Type: "Movie",
+  Genres: i < 12 ? MAIN : i < 14 ? ["Western"] : [...new Set([MAIN[i % 4], MAIN[i % 3]])],
   ImageTags: { Primary: "p" + i },
   ImageBlurHashes: { Primary: { ["p" + i]: HASHES[i % HASHES.length] } },
 })).sort((a, b) => a.Name.localeCompare(b.Name));
@@ -64,7 +68,7 @@ const pool = [
 // The first three channels reuse real tuner ids (they tune the fixture stream); the rest never tune.
 const GROUPS = {
   Sports: [["ESPN", "wide", "#e11d2e"], ["FS1", "wide", "#1f6feb"], ["NFL Network", "wide", "#0b3d91"], ["Golf Channel", "square", "#16a34a"]],
-  News: [["CNN", "wide", "#cc0000"], ["BBC News", "square", "#bb1919"], ["Fox News", "wide", "#003366"], ["Bloomberg", "wide", "#111111"]],
+  News: [["CNN", "wide", "#cc0000"], ["BBC News", "square", "#bb1919"], ["Fox News", "wide", "#003366"], ["UK: Bloomberg", "wide", "#111111"]],
   Entertainment: [["HBO", "wide", "#111111"], ["AMC", "square", "#ffffff"], ["Comedy Central", "wide", "#f5c518"], ["National Geographic Wild Extra Long Channel Name HD", "wide", "#ffcc00"]],
   Kids: [["Cartoon Network", "wide", "#ffffff"], ["Nick Jr.", "square", "#ff7a00"], ["Disney Channel", "wide", "#1c3fff"], ["PBS Kids", "square", "#2ec4b6"]],
 };
@@ -132,8 +136,12 @@ function guideMock(real, { hostile = false } = {}) {
 async function routeGuide(page, m) {
   await page.route("**/LiveTv/Channels*", (route) => route.fulfill({ json: { Items: m.lineup, TotalRecordCount: m.lineup.length } }));
   await page.route("**/LiveTv/Programs?*", (route) => {
-    const items = route.request().url().includes("IsAiring=true") ? m.airing : m.guide;
-    return route.fulfill({ json: { Items: items, TotalRecordCount: items.length } });
+    const q = new URL(route.request().url()).searchParams;
+    if (q.get("IsAiring") === "true") return route.fulfill({ json: { Items: m.airing, TotalRecordCount: m.airing.length } });
+    // Pages of at most 50, like a server that caps Limit: the guide is complete only if the client follows StartIndex.
+    const start = +(q.get("StartIndex") || 0),
+      limit = Math.min(50, +(q.get("Limit") || 50));
+    return route.fulfill({ json: { Items: m.guide.slice(start, start + limit), TotalRecordCount: m.guide.length, StartIndex: start } });
   });
   await page.route("**/Items/*/Images/Primary*", (route) => {
     const svg = m.logos[new URL(route.request().url()).searchParams.get("tag")];
@@ -149,7 +157,7 @@ async function regressions({ browser, origin, state, vodOnly }) {
     });
     const page = await context.newPage();
     page.setDefaultTimeout(6000);
-    const seen = { errors: [], channels: 0, images: [], hints: [] };
+    const seen = { errors: [], channels: 0, images: [], hints: [], random: [] };
     page.on("pageerror", (e) => seen.errors.push(e.message));
     page.on("console", (m) => m.type() === "error" && seen.errors.push(m.text()));
     page.on("request", (r) => {
@@ -255,6 +263,10 @@ async function regressions({ browser, origin, state, vodOnly }) {
           if (types === "Movie,Series")
             return route.fulfill({ json: { Items: pool, TotalRecordCount: pool.length } });
           if (types !== "Movie") return route.fallback();
+          if (q.get("SortBy") === "Random") {
+            seen.random.push(q.get("Limit") + "|" + q.get("Seed"));
+            return route.fulfill({ json: { Items: [...library].reverse().slice(0, +q.get("Limit")), TotalRecordCount: library.length } });
+          }
           const start = +(q.get("StartIndex") || 0);
           const limit = q.get("Limit") ? +q.get("Limit") : library.length;
           // Ignores NameStartsWith / NameLessThan, like a server that predates them.
@@ -277,6 +289,41 @@ async function regressions({ browser, origin, state, vodOnly }) {
     const painted = await page.locator("#grid .art").evaluateAll((a) => a.filter((x) => x.querySelector(":scope > canvas.blur")).length);
     assert.ok(painted > 0 && painted < 60, "blurhash painted " + painted);
     if (width === 1920) {
+      // Genre shelves: A to Z, three titles at least, every title in each of its genres, and no shelf opens
+      // on a card already shown in the first six of Recently Added, Up Next or an earlier shelf.
+      const shelves = () =>
+        page.evaluate(() =>
+          [...document.querySelectorAll("#shelves .shelf-section")].slice(1).map((s) => ({
+            title: s.querySelector("h2").textContent,
+            ids: [...s.querySelectorAll("[data-ui=card]")].map((c) => c.dataset.id),
+          })),
+        );
+      const rows = await shelves();
+      assert.deepEqual(rows.map((r) => r.title), MAIN, "Western has two titles and no shelf");
+      const today = await page.evaluate(() => import("/compose.js").then((m) => m.dayKey()));
+      assert.deepEqual(seen.random, ["300|" + today], "one random sample of 300, seeded with the day");
+      const above = new Set(
+        await page.evaluate(() => [
+          ...[...document.querySelectorAll("#grid [data-ui=card]")].slice(0, 6).map((c) => c.dataset.id),
+          ...[...document.querySelectorAll("#continue [data-ui=card]")].map((c) => c.dataset.id),
+        ]),
+      );
+      assert.equal(above.size >= 6, true);
+      for (const r of rows) {
+        const lead = r.ids.slice(0, 6);
+        assert.deepEqual(lead.filter((id) => above.has(id)), [], r.title + " opens on a card shown above it");
+        lead.forEach((id) => above.add(id));
+        assert.deepEqual([...r.ids].sort(), library.filter((m) => m.Genres.includes(r.title)).map((m) => m.Id).sort(), r.title + " lost or repeated a title");
+      }
+      // The order holds for the day: back to Movies, same shelves, no second sample.
+      const genreTitles = (t) =>
+        page.waitForFunction((t) => [...document.querySelectorAll("#shelves .shelf-title")].slice(1).map((x) => x.textContent).join("|") === t, t);
+      await page.click('[data-tab="Series"]');
+      await genreTitles("");
+      await page.click('[data-tab="Movie"]');
+      await genreTitles(MAIN.join("|"));
+      assert.deepEqual(await shelves(), rows, "genre shelves reshuffled within the day");
+      assert.deepEqual(seen.random, ["300|" + today], "the daily sample was fetched again");
       assert.equal(await page.locator("#grid [data-ui=card]").count(), 60);
       await Promise.all([
         page.waitForRequest((r) => /StartIndex=60/.test(r.url()) && /Limit=60/.test(r.url())),
@@ -306,6 +353,117 @@ async function regressions({ browser, origin, state, vodOnly }) {
     assert.deepEqual(seen.errors, []);
     await mock.close();
   }
+}
+
+// ---- Shared composition rules (web/compose.js) against vectors from the Apple HomeComposer and GuideGrid ----
+async function composeRules({ browser, origin, state }) {
+  const context = await browser.newContext({ storageState: state });
+  const page = await context.newPage();
+  await page.route("**/*", (route) => (route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort()));
+  await page.goto(origin);
+  const r = await page.evaluate(async () => {
+    const m = await import("/compose.js");
+    const ids = Array.from({ length: 12 }, (_, i) => "t" + i);
+    const item = (id, genres) => ({ Id: id, Genres: genres });
+    const shared = Array.from({ length: 10 }, (_, i) => item("b" + (i + 1), ["Action", "Adventure", "Science Fiction"]));
+    const solo = ["Action", "Adventure", "Science Fiction"].flatMap((g) => Array.from({ length: 10 }, (_, i) => item(g.slice(0, 3) + (i + 1), [g])));
+    const shelves = (day, list = [...shared, ...solo]) => m.genreShelves(list, day, shared.slice(0, 3)).map((s) => [s.title, s.items.map((i) => i.Id).join(",")]);
+    // GuideGridTests fixture: a 2 h window from 21:00Z.
+    const at = (hm) => "2026-12-21T" + hm + ":00Z";
+    const p = (id, ch, a, b) => ({ Id: id, Name: "Show " + id, ChannelId: ch, StartDate: at(a), EndDate: at(b) });
+    const start = Date.parse(at("21:00")), end = start + 2 * 3600e3;
+    const rows = m.gridRows(
+      [{ Id: "c1" }, { Id: "c2" }, { Id: "c3" }],
+      [p("a", "c1", "19:15", "22:15"), p("b", "c1", "22:15", "22:30"), p("c", "c1", "22:45", "23:45"), p("old", "c1", "18:00", "19:00"), p("x", "c2", "21:00", "21:30"), p("y", "c2", "21:20", "22:00")],
+      start,
+      end,
+    );
+    const cells = (row) => row.cells.map((c) => [c.program?.Id ?? "gap", (c.end - c.start) / 60e3, c.continued]);
+    const a = rows[0].cells[0];
+    return {
+      shuffles: ["2026-12-20|Action", "2026-12-21|Action", "2026-12-20|Science Fiction", "2026-12-20|Comédie"].map((seed) => m.shuffle(ids, seed).join(",")),
+      shelves: shelves("2026-12-20"),
+      again: JSON.stringify(shelves("2026-12-20")) === JSON.stringify(shelves("2026-12-20")),
+      // The shelves must not follow the order the titles arrive in.
+      reversed: JSON.stringify(shelves("2026-12-20", [...solo, ...shared].reverse())) === JSON.stringify(shelves("2026-12-20")),
+      tomorrow: JSON.stringify(shelves("2026-12-21")) !== JSON.stringify(shelves("2026-12-20")),
+      ranks: ["2026-12-21|Drama|m1", "2026-12-21|Drama|m2", "2026-12-21|m1", ""].map((k) => String(m.rank(k))),
+      drama: [8, 9].map((n) => m.genreShelves(Array.from({ length: n }, (_, i) => item("m" + (i + 1), ["Drama"])), "2026-12-21")[0].items.map((i) => i.Id)),
+      small: m.genreShelves([item("1", ["Drama"]), item("2", ["Drama"]), item("3", [""]), item("4", [""]), item("5", [""])], "d").map((s) => s.title),
+      day: m.dayKey(new Date(2026, 0, 5)),
+      slot: [m.slotStart(Date.parse("2026-12-21T21:17:42Z")), m.slotStart(Date.parse("2026-12-21T21:45:00Z"))].map((t) => new Date(t).toISOString()),
+      rows: rows.map(cells),
+      covered: rows.every((row) => row.cells[0].start === start && row.cells.at(-1).end === end && new Set(row.cells.map((c) => c.id)).size === row.cells.length),
+      cellAt: [m.cellAt(rows[0], start + 600e3).program?.Id, m.cellAt(rows[1], end + 600e3).program],
+      airing: [m.isAiring(a, Date.parse(at("22:00"))), m.isAiring(a, Date.parse(at("22:20"))), m.isAiring(rows[0].cells.at(-2), start)],
+      names: ["US: ESPN", "USA | Nick Jr", "UK:BBC One", "USA NICK JR", "Peacock 1:", "US: "].map(m.displayName),
+    };
+  });
+  // Shared rank vectors (HomeComposer.rank, Android TV, server Seed): a new title takes its own spot.
+  assert.deepEqual(r.ranks, ["13204314138053317407", "14845257111727424823", "9941058526492039250", "14087677454934409008"]);
+  assert.deepEqual(r.drama, [
+    ["m6", "m8", "m5", "m4", "m7", "m3", "m1", "m2"],
+    ["m6", "m8", "m5", "m9", "m4", "m7", "m3", "m1", "m2"],
+  ]);
+  // Generated by HomeComposer.seededShuffle and genreShelves (Swift) for the same inputs.
+  assert.deepEqual(r.shuffles, [
+    "t6,t5,t1,t0,t4,t7,t11,t8,t10,t3,t9,t2",
+    "t1,t4,t11,t10,t5,t7,t6,t8,t0,t9,t2,t3",
+    "t6,t4,t5,t3,t1,t0,t7,t9,t11,t2,t8,t10",
+    "t11,t6,t5,t7,t4,t9,t8,t1,t2,t10,t3,t0",
+  ]);
+  assert.deepEqual(r.shelves, [
+    ["Action", "Act1,Act6,Act4,b4,b9,Act8,b7,Act3,Act10,Act9,Act7,b5,b10,Act5,Act2,b6,b8,b3,b1,b2"],
+    ["Adventure", "b7,Adv7,b10,b5,Adv10,Adv9,Adv5,Adv2,Adv6,Adv4,Adv8,b8,Adv3,Adv1,b6,b1,b4,b9,b2,b3"],
+    ["Science Fiction", "Sci10,Sci6,Sci1,Sci7,Sci2,Sci9,Sci4,Sci3,b6,Sci5,b8,Sci8,b5,b9,b4,b7,b10,b2,b3,b1"],
+  ]);
+  assert.ok(r.again && r.tomorrow, "genre shelves are stable for the day and change the next");
+  assert.ok(r.reversed, "the same titles in reversed order give identical shelves");
+  assert.deepEqual(r.small, [], "a shelf needs three titles; an empty genre never counts");
+  assert.equal(r.day, "2026-01-05");
+  assert.deepEqual(r.slot, ["2026-12-21T21:00:00.000Z", "2026-12-21T21:30:00.000Z"]);
+  assert.deepEqual(r.rows, [
+    [["a", 75, true], ["b", 15, false], ["gap", 15, false], ["c", 15, false]],
+    [["x", 30, false], ["y", 30, true], ["gap", 60, false]],
+    [["gap", 120, false]],
+  ]);
+  assert.ok(r.covered, "every row covers the window with unique cell ids");
+  assert.deepEqual(r.cellAt, ["a", null]);
+  assert.deepEqual(r.airing, [true, false, false]);
+  assert.deepEqual(r.names, ["ESPN", "Nick Jr", "BBC One", "USA NICK JR", "Peacock 1:", "US:"]);
+  await context.close();
+}
+
+// ---- Subtitles: every Subtitle stream with a DeliveryUrl becomes a track, embedded or sidecar ----
+async function subtitleTracks({ browser, origin, state }) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, storageState: state });
+  const page = await context.newPage();
+  page.setDefaultTimeout(6000);
+  await page.route("**/*", (route) => (route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort()));
+  await page.route("**/Items/*/PlaybackInfo*", async (route) => {
+    const response = await route.fetch();
+    const info = await response.json();
+    const source = info.MediaSources[0];
+    const at = (i) => "/Videos/" + source.Id + "/" + source.Id + "/Subtitles/" + i + "/Stream.vtt";
+    source.MediaStreams = [
+      ...source.MediaStreams,
+      { Type: "Subtitle", IsExternal: false, Codec: "subrip", Language: "eng", DisplayTitle: "English - SUBRIP", DeliveryMethod: "External", DeliveryUrl: at(7) },
+      { Type: "Subtitle", IsExternal: true, Codec: "vtt", Language: "spa", DeliveryMethod: "External", DeliveryUrl: at(8) },
+      { Type: "Subtitle", IsExternal: false, Codec: "PGSSUB", Language: "fra" },
+      { Type: "Audio", IsExternal: false, Codec: "aac", Language: "deu", DeliveryUrl: at(9) },
+    ];
+    await route.fulfill({ response, json: info });
+  });
+  await page.route("**/Subtitles/*/Stream.vtt*", (route) => route.fulfill({ body: "WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n", contentType: "text/vtt" }));
+  await page.goto(origin);
+  await page.locator("#grid").getByText("Blue", { exact: true }).click();
+  await page.click('[data-ui="detail-play"]');
+  await page.waitForFunction(() => document.querySelectorAll("video track").length > 0);
+  const tracks = await page.locator("video track").evaluateAll((t) => t.map((x) => [x.label, new URL(x.src).pathname.split("/").at(-2)]));
+  // Labels prefer DisplayTitle, then Language.
+  assert.deepEqual(tracks, [["English - SUBRIP", "7"], ["spa", "8"]], "embedded text and sidecar subtitles, no image or audio streams");
+  await page.click("#stop");
+  await context.close();
 }
 
 // ---- 1,000 users: admin-only pickers search /account/users instead of drawing 1,000 chips ----
@@ -579,10 +737,10 @@ async function liveHud({ browser, origin, state, shots }) {
   };
   const hud = async (page, label) => {
     await page.mouse.move(100, 100);
-    // Every visible text button has an icon; nothing overflows sideways.
+    // Every visible text button has an icon (Guide grid blocks are programme cells); nothing overflows sideways.
     const bad = await page.evaluate(() =>
       [...document.querySelectorAll("button")]
-        .filter((b) => b.checkVisibility({ visibilityProperty: true }) && b.textContent.trim() && !b.querySelector("svg"))
+        .filter((b) => b.checkVisibility({ visibilityProperty: true }) && b.textContent.trim() && !b.querySelector("svg") && b.dataset.ui !== "guide-block")
         .map((b) => b.textContent.trim()),
     );
     assert.deepEqual(bad, [], label + ": text buttons without an icon");
@@ -807,24 +965,27 @@ async function liveGuide({ browser, origin, state }) {
   const real = (await seed.request.get(origin + "/LiveTv/Channels").then((r) => r.json())).Items;
   await seed.close();
   const mock = guideMock(["Sports Net", "News", "Movie Channel"].map((n) => real.find((c) => c.Name === n)), { hostile: true });
-  const open = async (viewport, { query = "", touch = false, init, tab = true } = {}) => {
+  const open = async (viewport, { query = "", touch = false, init, tab = true, clock = false } = {}) => {
     const context = await browser.newContext({ viewport, storageState: state, hasTouch: touch });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
-    const errors = [];
+    const errors = [],
+      guides = [];
     page.on("pageerror", (e) => errors.push(e.message));
     page.on("console", (m) => m.type() === "error" && !/status of 404|ERR_FAILED/.test(m.text()) && errors.push(m.text()));
+    page.on("request", (r) => /\/LiveTv\/Programs\?/.test(r.url()) && !r.url().includes("IsAiring") && guides.push(new URL(r.url()).searchParams));
     await page.route("**/*", (route) => (route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort()));
     await routeGuide(page, mock);
     if (init) await page.addInitScript(init);
+    if (clock) await page.clock.install();
     await page.goto(origin + "/" + query);
     if (tab) {
       await page.click('[data-tab="Live"]');
       await page.locator('[data-ui="channel"]').first().waitFor();
     }
-    return { page, context, errors };
+    return { page, context, errors, guides };
   };
-  const shown = (page) => page.evaluate(() => [...document.querySelectorAll('[data-ui="channel"]')].filter((b) => !b.hidden).length);
+  const shown = (page) => page.evaluate(() => [...document.querySelectorAll('[data-ui="channel"]')].filter((b) => !b.closest("[hidden]")).length);
   const overflow = (page) => page.evaluate(() => document.documentElement.scrollWidth - innerWidth);
   const playing = (page) =>
     page.waitForFunction(() => {
@@ -834,7 +995,8 @@ async function liveGuide({ browser, origin, state }) {
   const textButtonsHaveIcons = (page, label) =>
     page.evaluate(() =>
       [...document.querySelectorAll("button")]
-        .filter((b) => b.checkVisibility({ visibilityProperty: true }) && b.textContent.trim() && !b.querySelector("svg"))
+        // Guide grid blocks are programme cells, like cards: their text is the glyph.
+        .filter((b) => b.checkVisibility({ visibilityProperty: true }) && b.textContent.trim() && !b.querySelector("svg") && b.dataset.ui !== "guide-block")
         .map((b) => b.textContent.trim()),
     ).then((bad) => assert.deepEqual(bad, [], label + ": text buttons without an icon"));
   // The image lies inside its tile's padding box.
@@ -855,35 +1017,105 @@ async function liveGuide({ browser, origin, state }) {
     await page.waitForFunction(() => !document.body.dataset.player);
   };
 
-  // ---- 1920 x 1080: Guide timeline, filter, groups, Grid toggle ----
+  // ---- 1920 x 1080: Guide grid, filter, groups, Grid toggle ----
   {
-    const { page, context, errors } = await open({ width: 1920, height: 1080 });
+    const { page, context, errors, guides } = await open({ width: 1920, height: 1080 });
     await page.evaluate(() => localStorage.removeItem("corrosion.live.view"));
+    guides.length = 0;
     await page.reload();
     await page.click('[data-tab="Live"]');
     await page.locator('[data-ui="channel"]').first().waitFor();
     const rows = page.locator('[data-ui="channel"]');
     assert.equal(await rows.count(), 16);
     assert.equal(await page.locator('[data-ui="live-count"]').textContent(), "16 channels");
-    assert.ok(await page.locator('[data-ui="live-axis"]').isVisible(), "wide screens default to the Guide timeline");
+    assert.ok(await page.locator('[data-ui="live-axis"]').isVisible(), "wide screens default to the Guide grid");
     assert.equal(await page.locator(".ticks span").count(), 6, "six half-hour columns");
+    // The guide is one window, 6 h ahead from the current half hour, fetched page by page.
+    const slot0 = Math.floor(Date.now() / 18e5) * 18e5;
+    assert.deepEqual(guides.map((q) => q.get("StartIndex")), Array.from({ length: Math.ceil(mock.guide.length / 50) }, (_, i) => String(i * 50)));
+    assert.equal(guides[0].get("MinEndDate"), new Date(slot0).toISOString());
+    assert.equal(guides[0].get("MaxStartDate"), new Date(slot0 + 6 * 36e5).toISOString());
     const geo = await page.evaluate(() => {
-      const r = [...document.querySelectorAll('[data-ui="channel"]')].map((b) => b.getBoundingClientRect());
+      const r = [...document.querySelectorAll('[data-ui="guide-row"]')].map((b) => b.getBoundingClientRect());
       return { h: r[0].height, fit: r.filter((x) => x.bottom <= innerHeight).length };
     });
     assert.ok(geo.h >= 62 && geo.h <= 66, "row is " + geo.h + " px tall");
-    assert.ok(geo.fit >= 11, "only " + geo.fit + " channels fit at 1080p");
+    assert.ok(geo.fit >= 9, "only " + geo.fit + " channels fit at 1080p");
     assert.ok((await overflow(page)) <= 0, "1920: horizontal overflow");
-    // One focusable button per channel; the current block carries the programme and its progress.
-    assert.equal(await page.locator('[data-ui="channel"] [data-ui="channel-program"]').count(), 16);
-    assert.ok((await page.locator('[data-ui="channel"] [data-ui="program-progress"] i').count()) >= 15);
-    assert.ok((await page.locator('[data-ui="channel-next"]').count()) >= 15);
-    assert.equal(await rows.nth(14).locator('[data-ui="channel-program"]').textContent(), "No guide data");
+    // Every row covers the window edge to edge: programmes clipped, holes filled with "No information".
+    const tracks = await page.evaluate(() =>
+      [...document.querySelectorAll('[data-ui="guide-row"] .track')].map((t) => {
+        const box = t.getBoundingClientRect();
+        const b = [...t.children].map((x) => x.getBoundingClientRect());
+        return { left: b[0].left - box.left, right: box.right - b.at(-1).right, joined: b.every((x, i) => !i || Math.abs(x.left - b[i - 1].right) < 1) };
+      }),
+    );
+    assert.ok(tracks.every((t) => Math.abs(t.left) < 1 && Math.abs(t.right) < 1 && t.joined), JSON.stringify(tracks));
+    assert.equal(await page.locator('[data-ui="guide-row"] .blk.on [data-ui="channel-program"]').count(), 15);
+    assert.equal(await page.locator('[data-ui="guide-row"] .blk.on [data-ui="program-progress"] i').count(), 15);
+    assert.deepEqual(await page.locator('[data-ui="guide-row"]').nth(14).locator('[data-ui="guide-block"]').allTextContents(), ["No information"]);
+    // The now line sits inside the first slot; the country tag leaves the name, not the tooltip.
+    const now = await page.locator(".tl").evaluate((t) => [parseFloat(t.style.getPropertyValue("--now")), t.hasAttribute("data-past")]);
+    assert.ok(now[0] >= 0 && now[0] <= 100 / 6 && !now[1], "now line at " + now);
+    assert.equal(await rows.nth(13).locator(".name").textContent(), "Bloomberg");
+    assert.equal(await rows.nth(13).getAttribute("title"), "UK: Bloomberg");
     assert.equal(await page.locator('[data-ui="channel"] b').count(), 0, "channel names are text, never markup");
     assert.ok((await rows.nth(15).textContent()).includes("<b>XSS</b>"));
     const tile = await fits(page, '[data-ui="channel"] .logo', 6, "timeline");
     assert.equal([tile.w, tile.h].join("x"), "44x44");
     await textButtonsHaveIcons(page, "live picker");
+    // The programme on top follows focus and hover.
+    const infoTitle = () => page.locator('[data-ui="guide-info-title"]').textContent();
+    const focus = () =>
+      page.evaluate(() => {
+        const a = document.activeElement;
+        return { ui: a.dataset.ui, row: a.closest("[data-ui=guide-row]")?.dataset.id, on: a.classList.contains("on") };
+      });
+    const ids = await page.locator('[data-ui="guide-row"]').evaluateAll((r) => r.map((x) => x.dataset.id));
+    assert.equal(await infoTitle(), await page.locator('[data-ui="guide-row"]').first().locator(".blk.on .t").textContent(), "opens on the first channel's programme on now");
+    assert.equal(await page.locator('[data-ui="guide-info"] [data-ui="live-badge"]').count(), 1);
+    const upcoming = page.locator('[data-ui="guide-row"]').nth(2).locator('[data-ui="guide-block"]').nth(1);
+    const upcomingName = await upcoming.locator(".t").textContent();
+    await upcoming.hover();
+    assert.equal(await infoTitle(), upcomingName);
+    assert.equal(await page.locator('[data-ui="guide-info"] [data-ui="live-badge"]').count(), 0, "a later programme is not live");
+    // A future block says when it starts instead of tuning.
+    await upcoming.click();
+    await page.locator("#message").filter({ hasText: upcomingName + " starts at " }).waitFor();
+    assert.equal(await page.evaluate(() => !!document.body.dataset.player), false, "a future programme tuned");
+    // Keyboard: Down from the filter lands on the programme on now; arrows walk blocks and rows.
+    await page.locator('[data-ui="live-filter"]').focus();
+    await page.keyboard.press("ArrowDown");
+    assert.deepEqual(await focus(), { ui: "guide-block", row: ids[0], on: true });
+    assert.equal(await infoTitle(), await page.evaluate(() => document.activeElement.querySelector(".t").textContent));
+    await page.keyboard.press("ArrowDown");
+    assert.deepEqual(await focus(), { ui: "guide-block", row: ids[1], on: true }, "Down keeps the time");
+    await page.keyboard.press("ArrowLeft");
+    assert.equal((await focus()).ui, "channel", "Left from the first block at now reaches the channel");
+    await page.keyboard.press("ArrowRight");
+    assert.deepEqual(await focus(), { ui: "guide-block", row: ids[1], on: true });
+    // Right past the last block pages 30 min forward and lands on the block at the old edge.
+    const first6 = await page.locator(".ticks span").allTextContents();
+    for (let i = 0; i < 12 && (await page.locator(".now-tag").textContent()) === "NOW"; i++) await page.keyboard.press("ArrowRight");
+    assert.equal(await page.locator(".now-tag").textContent(), "+30m");
+    assert.equal((await page.locator(".ticks span").allTextContents())[0], first6[1], "paged 30 minutes");
+    assert.equal((await focus()).row, ids[1], "paging keeps the row");
+    const atEdge = await page.evaluate(() => {
+      const r = document.activeElement.getBoundingClientRect(),
+        t = document.querySelector(".ticks span:last-child").getBoundingClientRect();
+      return r.left <= t.left + 1 && r.right >= t.left - 1;
+    });
+    assert.ok(atEdge, "focus lands on the block at the old right edge");
+    // Left past the first block pages back, never before now.
+    for (let i = 0; i < 30 && (await page.locator(".now-tag").textContent()) !== "NOW"; i++) await page.keyboard.press("ArrowLeft");
+    assert.deepEqual(await page.locator(".ticks span").allTextContents(), first6);
+    for (let i = 0; i < 8; i++) await page.keyboard.press("ArrowLeft");
+    assert.deepEqual(await page.locator(".ticks span").allTextContents(), first6, "the grid never pages before now");
+    assert.equal((await focus()).ui, "channel");
+    await page.keyboard.press("ArrowRight");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter", "Up from the first row returns to the filter");
     // Later / Earlier / Now move the 3 h window.
     const ticks = () => page.locator(".ticks span").allTextContents();
     const first = await ticks();
@@ -932,7 +1164,7 @@ async function liveGuide({ browser, origin, state }) {
     await page.keyboard.type("cnn");
     assert.equal(await shown(page), 1);
     await page.keyboard.press("ArrowDown");
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "channel");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "guide-block");
     await page.keyboard.press("Escape");
     assert.equal(await shown(page), 16, "Escape clears the filter from the list");
     assert.equal(await page.locator("#search:visible").count(), 0, "/ must not open Search on this screen");
@@ -976,9 +1208,13 @@ async function liveGuide({ browser, origin, state }) {
     await page.locator('[aria-label="Later"]').focus();
     await page.keyboard.press("Enter");
     assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Later");
-    // Pressing Later again reaches +2h and disables it: focus moves to an enabled axis button, not <body>.
+    // Pressing Later twice more reaches +3h, the end of the 6 h guide, and disables it: focus moves to an
+    // enabled axis button, not <body>.
     const onAxis = () => page.evaluate(() => { const a = document.activeElement; return a.tagName === "BUTTON" && !!a.closest(".axis") && !a.disabled; });
     await page.keyboard.press("Enter");
+    assert.equal(await page.locator('[aria-label="Later"]').isDisabled(), false);
+    await page.keyboard.press("Enter");
+    assert.equal(await page.locator(".now-tag").textContent(), "+3h");
     assert.equal(await page.locator('[aria-label="Later"]').isDisabled(), true);
     assert.ok(await onAxis(), "focus fell off the axis at +2h");
     // Now disappears at 0; Earlier disables at 0. Neither strands focus.
@@ -1090,6 +1326,32 @@ async function liveGuide({ browser, origin, state }) {
     assert.ok(await page.evaluate(() => !("guide" in document.querySelector("#player").dataset)));
     await playing(page);
     await stop(page);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+
+  // ---- 890 / 891 px: cards below, the Guide grid from 891 px; the guide reloads every 5 minutes ----
+  {
+    const { page, context, errors, guides } = await open({ width: 890, height: 800 }, { clock: true });
+    assert.equal(await page.locator(".tl").getAttribute("data-view"), "list", "890 px keeps the channel cards");
+    await page.setViewportSize({ width: 891, height: 800 });
+    await page.locator('.tl[data-view="timeline"]').waitFor();
+    assert.ok(await page.locator('[data-ui="live-view"]').first().isVisible());
+    assert.equal(await page.locator(".ticks span").count(), 4, "four half-hour slots below 1280 px");
+    assert.ok((await overflow(page)) <= 0, "891: horizontal overflow");
+    const pages = Math.ceil(mock.guide.length / 50),
+      before = guides.length;
+    assert.equal(before, pages);
+    const settle = async (n) => {
+      for (let i = 0; i < 40 && guides.length < n; i++) await page.waitForTimeout(50);
+      await page.waitForTimeout(150);
+    };
+    await page.clock.fastForward("01:00");
+    await settle(before + 1);
+    assert.equal(guides.length, before, "the minute tick only refreshes what is airing");
+    await page.clock.fastForward("04:00");
+    await settle(before + pages);
+    assert.equal(guides.length, before + pages, "the guide reloads after 5 minutes, page by page");
     assert.deepEqual(errors, []);
     await context.close();
   }
@@ -1418,6 +1680,8 @@ async function test() {
       state: await page.context().storageState(),
       vodOnly: !!process.env.VOD_ONLY,
     });
+    await composeRules({ browser, origin, state: await page.context().storageState() });
+    await subtitleTracks({ browser, origin, state: await page.context().storageState() });
     await crowdedPickers({ browser, origin, state: await page.context().storageState() });
     if (!process.env.VOD_ONLY)
       await liveHud({

@@ -278,10 +278,12 @@ export async function play(item) {
       } else return fail(unsupported);
     } else {
       current = item.Id;
-      for (const s of source.MediaStreams.filter((s) => s.IsExternal)) {
+      // Every subtitle the server can deliver as WebVTT: sidecar files and embedded text tracks
+      // (`IsExternal: false`) alike. Image subtitles carry no DeliveryUrl and stay out.
+      for (const s of (source.MediaStreams || []).filter((s) => s.Type === "Subtitle" && s.DeliveryUrl)) {
         video.append(
           h("track", {
-            label: s.Language || "Subtitles",
+            label: s.DisplayTitle || s.Language || "Subtitles",
             kind: "subtitles",
             src: s.DeliveryUrl,
           }),

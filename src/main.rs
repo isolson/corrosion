@@ -55,6 +55,12 @@ fn page(items: Vec<V>, r: &Call) -> Result {
         "StartIndex": start
     }))
 }
+#[derive(Deserialize, Default, Clone)]
+#[serde(default, deny_unknown_fields)]
+struct AndroidApp {
+    package_name: String,
+    sha256_cert_fingerprints: Vec<String>,
+}
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Config {
@@ -64,6 +70,8 @@ struct Config {
     origin: String,
     api_key: String,
     listen: String,
+    apple_app_ids: Vec<String>,
+    android_apps: Vec<AndroidApp>,
     #[cfg(feature = "oidc")]
     oidc: Option<auth::Oidc>,
     #[cfg(feature = "live-tv")]
@@ -74,6 +82,65 @@ struct Config {
     #[cfg(not(feature = "oidc"))]
     #[serde(rename = "oidc")]
     _oidc: Option<()>,
+}
+impl Config {
+    fn validate(&self) -> std::result::Result<(), String> {
+        for app_id in &self.apple_app_ids {
+            let valid = app_id.is_ascii()
+                && !app_id.bytes().any(|b| b.is_ascii_whitespace())
+                && app_id
+                    .split_once('.')
+                    .is_some_and(|(team, bundle)| !team.is_empty() && !bundle.is_empty());
+            if !valid {
+                return Err("invalid apple_app_ids entry".into());
+            }
+        }
+        for app in &self.android_apps {
+            let valid_pkg = !app.package_name.is_empty()
+                && app.package_name.is_ascii()
+                && !app.package_name.bytes().any(|b| b.is_ascii_whitespace());
+            if !valid_pkg || app.sha256_cert_fingerprints.is_empty() {
+                return Err("invalid android_apps entry".into());
+            }
+            for fp in &app.sha256_cert_fingerprints {
+                if parse_android_fingerprint(fp).is_none() {
+                    return Err("invalid android_apps sha256_cert_fingerprints entry".into());
+                }
+            }
+        }
+        Ok(())
+    }
+
+    // Convert colon-hex SHA-256 signing fingerprints into Android Credential Manager WebAuthn origins.
+    fn android_origins(&self) -> Vec<String> {
+        use base64::{Engine as _, engine::general_purpose::URL_SAFE_NO_PAD};
+        self.android_apps
+            .iter()
+            .flat_map(|app| &app.sha256_cert_fingerprints)
+            .filter_map(|fp| {
+                let bytes = parse_android_fingerprint(fp)?;
+                Some(format!(
+                    "android:apk-key-hash:{}",
+                    URL_SAFE_NO_PAD.encode(bytes)
+                ))
+            })
+            .collect()
+    }
+}
+fn parse_android_fingerprint(fp: &str) -> Option<[u8; 32]> {
+    if !fp.is_ascii() {
+        return None;
+    }
+    let hex: Vec<u8> = fp.bytes().filter(|b| *b != b':').collect();
+    if hex.len() != 64 || !hex.iter().all(u8::is_ascii_hexdigit) {
+        return None;
+    }
+    let mut bytes = [0u8; 32];
+    for (i, slot) in bytes.iter_mut().enumerate() {
+        let pair = std::str::from_utf8(&hex[i * 2..i * 2 + 2]).ok()?;
+        *slot = u8::from_str_radix(pair, 16).ok()?;
+    }
+    Some(bytes)
 }
 // Accept the same inactive configuration in every build. Reject active
 // settings for absent islands instead of silently ignoring them.
@@ -87,12 +154,14 @@ struct DisabledTuner {
 }
 // Errors never echo serde text or config values, which can hold secrets.
 fn parse_config(raw: &[u8]) -> std::result::Result<Config, String> {
-    serde_json::from_slice(raw).map_err(|_| match disabled_feature(raw) {
+    let cfg: Config = serde_json::from_slice(raw).map_err(|_| match disabled_feature(raw) {
         Some(feature) => {
             format!("configuration enables {feature}, which requires the '{feature}' Cargo feature")
         }
         None => "invalid configuration".into(),
-    })
+    })?;
+    cfg.validate()?;
+    Ok(cfg)
 }
 // Name an absent feature whose settings the file activates.
 fn disabled_feature(raw: &[u8]) -> Option<&'static str> {
@@ -157,8 +226,9 @@ impl Server {
         }
         // Start from the persisted index. A scan brings it up to date.
         let (items, probes, nfos) = library::load(&cfg);
+        let extra_origins = cfg.android_origins();
         Arc::new(Self {
-            auth: auth::Auth::new(&cfg.origin),
+            auth: auth::Auth::new(&cfg.origin, &extra_origins),
             items: RwLock::new(Arc::new(library::Catalog::new(items))),
             artwork: library::Imported::load(&cfg.state).art,
             probes: Mutex::new(probes),
@@ -574,9 +644,13 @@ fn telemetry(r: &Call) -> V {
             | "inspect"
             | "start"
             | "finish"
+            | "login"
             | "passkey"
             | "setup"
             | "setup-code"
+            | ".well-known"
+            | "apple-app-site-association"
+            | "assetlinks.json"
             | "Views"
             | "UserViews"
             | "Latest"
@@ -585,6 +659,8 @@ fn telemetry(r: &Call) -> V {
             | "Search"
             | "Hints"
             | "UserItems"
+            | "UserPlayedItems"
+            | "UserFavoriteItems"
             | "Genres"
             | "Counts"
             | "Filters"
@@ -850,7 +926,41 @@ async fn dispatch(a: &App, r: &Call) -> Result {
                         .is_some_and(|u| !u.has_passkey())
             );
             v["SetupCodeActive"] = json!(a.db.lock().unwrap().setup_active());
+            v["NativePasskeyApple"] = json!(!a.cfg.apple_app_ids.is_empty());
+            v["NativePasskeyAndroid"] = json!(!a.cfg.android_apps.is_empty());
             return ok(v);
+        }
+        ("GET", [".well-known", "apple-app-site-association"]) => {
+            if a.cfg.apple_app_ids.is_empty() {
+                return Err(MISS);
+            }
+            return ok(json!({
+                "webcredentials": { "apps": a.cfg.apple_app_ids }
+            }));
+        }
+        ("GET", [".well-known", "assetlinks.json"]) => {
+            if a.cfg.android_apps.is_empty() {
+                return Err(MISS);
+            }
+            let links: Vec<V> = a
+                .cfg
+                .android_apps
+                .iter()
+                .map(|app| {
+                    json!({
+                        "relation": [
+                            "delegate_permission/common.handle_all_urls",
+                            "delegate_permission/common.get_login_creds"
+                        ],
+                        "target": {
+                            "namespace": "android_app",
+                            "package_name": app.package_name,
+                            "sha256_cert_fingerprints": app.sha256_cert_fingerprints
+                        }
+                    })
+                })
+                .collect();
+            return ok(V::Array(links));
         }
         ("GET", ["favicon.ico"]) => return asset(r, "favicon.ico", "favicon-32.png").ok_or(MISS),
         ("GET", ["robots.txt"]) => {

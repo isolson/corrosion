@@ -161,8 +161,14 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     }
     val player = remember(plan) {
         val subs = plan.subtitles.map {
+            val path = Uri.parse(it.url).path.orEmpty().lowercase()
+            val mime = when {
+                path.endsWith(".srt") -> MimeTypes.APPLICATION_SUBRIP
+                path.endsWith(".ass") || path.endsWith(".ssa") -> MimeTypes.TEXT_SSA
+                else -> MimeTypes.TEXT_VTT
+            }
             MediaItem.SubtitleConfiguration.Builder(Uri.parse(it.url))
-                .setMimeType(MimeTypes.TEXT_VTT)
+                .setMimeType(mime)
                 .setLanguage(it.language)
                 .setLabel(it.label)
                 .build()

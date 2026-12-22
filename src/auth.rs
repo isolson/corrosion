@@ -315,6 +315,7 @@ impl QuickConnect {
 enum Flow {
     Register(String, PasskeyRegistration),
     Login(String, PasskeyAuthentication),
+    DiscoverableLogin(DiscoverableAuthentication),
     // Bound to the code digest at start. A new code ends the ceremony.
     Setup(String, PasskeyRegistration),
 }
@@ -366,13 +367,17 @@ pub struct Auth {
     flushed: Mutex<Option<Instant>>,
 }
 impl Auth {
-    pub fn new(origin: &str) -> Self {
+    pub fn new(origin: &str, extra_origins: &[String]) -> Self {
         let url = Url::parse(origin).expect("origin");
-        let web = WebauthnBuilder::new(url.host_str().unwrap(), &url)
+        let mut builder = WebauthnBuilder::new(url.host_str().unwrap(), &url)
             .unwrap()
-            .rp_name("Corrosion")
-            .build()
-            .unwrap();
+            .rp_name("Corrosion");
+        for extra in extra_origins {
+            if let Ok(extra_url) = Url::parse(extra) {
+                builder = builder.append_allowed_origin(&extra_url);
+            }
+        }
+        let web = builder.build().unwrap();
         Self {
             web,
             quick: Default::default(),
@@ -422,20 +427,28 @@ fn target(body: &V) -> Result<Option<&str>> {
         .transpose()
 }
 impl Auth {
-    fn registration(
-        &self,
-        k: &str,
-        u: &User,
-    ) -> Result<(CreationChallengeResponse, PasskeyRegistration)> {
+    fn registration(&self, k: &str, u: &User) -> Result<(V, PasskeyRegistration)> {
         let uuid = Uuid::parse_str(&hash(k)[..32]).unwrap();
-        self.web
+        let (challenge, state) = self
+            .web
             .start_passkey_registration(
                 uuid,
                 &u.name,
                 &u.name,
                 Some(u.keys.iter().map(|x| x.cred_id().clone()).collect()),
             )
-            .map_err(|_| BAD)
+            .map_err(|_| BAD)?;
+        let mut options = serde_json::to_value(challenge).map_err(|_| BAD)?;
+        // Prefer discoverable passkeys so native apps can sign in without a username while keeping
+        // non-resident security keys working.
+        if let Some(sel) = options
+            .get_mut("publicKey")
+            .and_then(|p| p.get_mut("authenticatorSelection"))
+            .and_then(V::as_object_mut)
+        {
+            sel.insert("residentKey".into(), json!("preferred"));
+        }
+        Ok((options, state))
     }
     fn verify_registration(&self, body: &V, state: &PasskeyRegistration) -> Result<Passkey> {
         self.web
@@ -609,17 +622,52 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
         }
         ("POST", ["auth", "passkey", "login"]) => {
             auth.login_starts.hit(r.ip, 15)?;
-            let (k, u) = lookup()?;
-            let (options, state) = auth
-                .web
-                .start_passkey_authentication(&u.keys)
-                .map_err(|_| NO)?;
             let key = id();
-            auth.logins.insert(key.clone(), Flow::Login(k, state));
-            ok(json!({"flow":key,"options":options}))
+            if name.is_empty() {
+                let (options, state) = auth
+                    .web
+                    .start_discoverable_authentication()
+                    .map_err(|_| NO)?;
+                auth.logins
+                    .insert(key.clone(), Flow::DiscoverableLogin(state));
+                ok(json!({"flow":key,"options":options}))
+            } else {
+                let (k, u) = lookup()?;
+                let (options, state) = auth
+                    .web
+                    .start_passkey_authentication(&u.keys)
+                    .map_err(|_| NO)?;
+                auth.logins.insert(key.clone(), Flow::Login(k, state));
+                ok(json!({"flow":key,"options":options}))
+            }
         }
         ("POST", ["auth", "passkey", "finish"]) => {
             let flow = b["flow"].as_str().ok_or(BAD)?;
+            let native = b["native"].as_bool().unwrap_or(false);
+            let complete = |k: &str, result: AuthenticationResult| -> Result {
+                change(a, |db| {
+                    // Another challenge may have completed since this one was issued.
+                    let key = db
+                        .users
+                        .get_mut(k)
+                        .ok_or(NO)?
+                        .keys
+                        .iter_mut()
+                        .find(|p| p.cred_id() == result.cred_id())
+                        .ok_or(NO)?;
+                    let current = Credential::from(key.clone()).counter;
+                    if current > 0 && result.counter() <= current {
+                        return Err(NO);
+                    }
+                    key.update_credential(&result);
+                    Ok(())
+                })?;
+                if native {
+                    change(a, |db| db.native_passkey_login(a, r, k))
+                } else {
+                    web_login(a, k, r, Kind::PasskeyWeb)
+                }
+            };
             match auth
                 .passkeys
                 .take(flow)
@@ -641,24 +689,35 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
                             &state,
                         )
                         .map_err(|_| NO)?;
-                    change(a, |db| {
-                        // Another challenge may have completed since this one was issued.
-                        let key = db
-                            .users
-                            .get_mut(&k)
+                    complete(&k, result)
+                }
+                Flow::DiscoverableLogin(state) => {
+                    let cred: PublicKeyCredential =
+                        serde_json::from_value(b["credential"].clone()).map_err(|_| BAD)?;
+                    let (user_uuid, cred_id) = auth
+                        .web
+                        .identify_discoverable_authentication(&cred)
+                        .map_err(|_| NO)?;
+                    let (k, passkey) = {
+                        let db = a.db.lock().unwrap();
+                        db.users
+                            .iter()
+                            .find_map(|(uid, u)| {
+                                let expected = Uuid::parse_str(&hash(uid)[..32]).ok()?;
+                                if expected != user_uuid {
+                                    return None;
+                                }
+                                let key =
+                                    u.keys.iter().find(|p| p.cred_id().as_slice() == cred_id)?;
+                                Some((uid.clone(), key.clone()))
+                            })
                             .ok_or(NO)?
-                            .keys
-                            .iter_mut()
-                            .find(|p| p.cred_id() == result.cred_id())
-                            .ok_or(NO)?;
-                        let current = Credential::from(key.clone()).counter;
-                        if current > 0 && result.counter() <= current {
-                            return Err(NO);
-                        }
-                        key.update_credential(&result);
-                        Ok(())
-                    })?;
-                    web_login(a, &k, r, Kind::PasskeyWeb)
+                    };
+                    let result = auth
+                        .web
+                        .finish_discoverable_authentication_v2(&cred, state, &passkey)
+                        .map_err(|_| NO)?;
+                    complete(&k, result)
                 }
                 _ => Err(NO),
             }
@@ -894,7 +953,7 @@ mod tests {
     use super::*;
     #[test]
     fn challenge_pressure_evicts_only_the_oldest_in_the_same_protocol() {
-        let auth = Auth::new("https://example.test");
+        let auth = Auth::new("https://example.test", &[]);
         let registration = auth
             .web
             .start_passkey_registration(Uuid::new_v4(), "viewer", "viewer", None)

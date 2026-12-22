@@ -23,6 +23,7 @@ final class PlayerModel {
     var episodes: [Item] = []
     var audioGroup: AVMediaSelectionGroup?
     var audioOption: AVMediaSelectionOption?
+    var isPiPActive = false
     /// The track the captions toggle turns back on.
     private var lastSubtitle: SubtitleTrack?
 
@@ -35,27 +36,44 @@ final class PlayerModel {
     private var startReport: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
     private var nextEpisodeTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
     private var statusObservation: NSKeyValueObservation?
+    private var rateObservation: NSKeyValueObservation?
+    private var dismissed = false
+    private let nowPlaying = NowPlayingController()
+    private let audio = AudioSessionMonitor()
+    private var onRemoteNextEpisode: (@MainActor (Item) -> Void)?
 
     init(presentation: Presentation, account: SessionModel.Account) {
         self.presentation = presentation
         self.account = account
     }
 
-    func start(settings: PlaybackSettings) {
+    func start(settings: PlaybackSettings, onNextEpisode: (@MainActor (Item) -> Void)? = nil) {
+        dismissed = false
         stopped = false
         ended = false
+        // Only retain the next-episode callback for episodes; cleared on final teardown.
+        onRemoteNextEpisode = presentation.item.type == .episode ? onNextEpisode : nil
         resumeApplied = presentation.startTicks == 0
         position = presentation.startTicks.seconds
         duration = presentation.item.runTimeTicks?.seconds ?? 0
         audioGroup = nil
         audioOption = nil
+        player.allowsExternalPlayback = true
         let item = AVPlayerItem(url: presentation.url)
         #if os(tvOS)
         describe(item)
         #endif
+        audio.start(
+            isPlaying: { [weak self] in self?.playing ?? false },
+            onPause: { [weak self] in self?.player.pause() },
+            onResume: { [weak self] in self?.player.play() }
+        )
         player.replaceCurrentItem(with: item)
         player.play()
+        refreshNowPlaying(fetchArtwork: true)
+        bindRemoteCommands()
         // The first periodic report comes 15 s after the start report.
         schedule = ReportSchedule(startedAt: Date())
         startReport = Task { await report(.start) }
@@ -67,11 +85,12 @@ final class PlayerModel {
         }
         watchers.append(Task { [weak self] in
             for await status in item.publisher(for: \.status).values {
-                guard let self else { return }
+                guard let self, !self.stopped else { return }
                 switch status {
                 case .readyToPlay:
                     self.applyResumeIfNeeded()
                     if item.duration.seconds.isFinite, item.duration.seconds > 0 { self.duration = item.duration.seconds }
+                    self.refreshNowPlaying()
                     await self.loadAudio(item)
                 case .failed: self.error = CorrosionError.incompatible.message
                 default: break
@@ -91,14 +110,29 @@ final class PlayerModel {
         watchers.append(Task { [weak self] in
             // A seek by the person: report at once so resume follows them.
             for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.timeJumpedNotification, object: item) {
-                guard let self, self.resumeApplied else { continue }
+                guard let self, !self.stopped, self.resumeApplied else { continue }
+                self.refreshNowPlaying()
                 await self.report(.progress, force: true)
             }
         })
         // Plain KVO: the async publisher can drop a quick play-then-pause and leave the deck on Pause.
-        // Each change reads the status afresh on the main queue, so the last one always lands.
+        // Guard against `!stopped` so a queued callback never republishes Now Playing after teardown.
         statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
-            DispatchQueue.main.async { self?.playing = player.timeControlStatus != .paused }
+            DispatchQueue.main.async {
+                guard let self, !self.stopped else { return }
+                self.playing = player.timeControlStatus != .paused
+                self.refreshNowPlaying()
+            }
+        }
+        // Observe native AVPlayerViewController speed changes so Now Playing and the deck stay accurate.
+        rateObservation = player.observe(\.rate, options: [.new]) { [weak self] player, _ in
+            DispatchQueue.main.async {
+                guard let self, !self.stopped else { return }
+                if player.rate > 0, player.rate != self.rate {
+                    self.rate = player.rate
+                }
+                self.refreshNowPlaying()
+            }
         }
         watchers.append(Task { [weak self] in
             guard let player = self?.player else { return }
@@ -115,8 +149,44 @@ final class PlayerModel {
                 guard !Task.isCancelled else { return }
                 self.episodes = episodes
                 nextEpisode = EpisodeOrder.next(after: presentation.item, in: episodes)
+                bindRemoteCommands()
             }
         }
+    }
+
+    private func refreshNowPlaying(fetchArtwork: Bool = false) {
+        guard !stopped else { return }
+        let meta = NowPlayingMetadata.vod(item: presentation.item, position: position, duration: duration, playing: playing, rate: rate)
+        nowPlaying.update(meta)
+        guard fetchArtwork else { return }
+        artworkTask?.cancel()
+        guard let artURL = account.client.posterURL(presentation.item, width: 600) else { return }
+        artworkTask = Task { [weak self] in
+            guard let (data, _) = try? await URLSessionTransport.defaultSession.data(from: artURL),
+                  !Task.isCancelled, let self, !self.stopped else { return }
+            let current = NowPlayingMetadata.vod(
+                item: self.presentation.item, position: self.position, duration: self.duration,
+                playing: self.playing, rate: self.rate
+            )
+            self.nowPlaying.update(current, artworkData: data)
+        }
+    }
+
+    private func bindRemoteCommands() {
+        let nextHandler: (@MainActor () -> Void)?
+        if let next = nextEpisode, let cb = onRemoteNextEpisode {
+            nextHandler = { cb(next) }
+        } else {
+            nextHandler = nil
+        }
+        nowPlaying.bindVOD(
+            onPlay: { [weak self] in self?.player.play() },
+            onPause: { [weak self] in self?.player.pause() },
+            onToggle: { [weak self] in self?.togglePlay() },
+            onSkip: { [weak self] delta in self?.skip(by: delta) },
+            onSeek: { [weak self] seconds in self?.seek(to: seconds) },
+            onNextEpisode: nextHandler
+        )
     }
 
     /// Seeks once the item can seek; an early seek is dropped by some streams.
@@ -204,7 +274,12 @@ final class PlayerModel {
     }
 
     func togglePlay() {
-        if playing { player.pause() } else { player.play() }
+        if playing {
+            audio.cancelPendingResume()
+            player.pause()
+        } else {
+            player.play()
+        }
     }
 
     func skip(by seconds: Double) {
@@ -215,6 +290,7 @@ final class PlayerModel {
         let target = min(max(0, seconds), duration > 0 ? duration : seconds)
         position = target
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        refreshNowPlaying()
     }
 
     /// The speed survives pause and play through `defaultRate`.
@@ -222,6 +298,7 @@ final class PlayerModel {
         rate = value
         player.defaultRate = value
         if player.timeControlStatus != .paused { player.rate = value }
+        refreshNowPlaying()
     }
 
     /// Lists the file's audio tracks when it has more than one.
@@ -246,7 +323,11 @@ final class PlayerModel {
     }
 
     /// Reports the stop once and releases the player.
-    func stop(position: Ticks? = nil) async {
+    func stop(position: Ticks? = nil, clearRemoteCallback: Bool = true) async {
+        if clearRemoteCallback {
+            dismissed = true
+            onRemoteNextEpisode = nil
+        }
         guard !stopped else { return }
         stopped = true
         let final = position ?? positionTicks
@@ -257,23 +338,41 @@ final class PlayerModel {
         subtitleTask = nil
         nextEpisodeTask?.cancel()
         nextEpisodeTask = nil
+        artworkTask?.cancel()
+        artworkTask = nil
         watchers.forEach { $0.cancel() }
         watchers = []
         statusObservation?.invalidate()
         statusObservation = nil
+        rateObservation?.invalidate()
+        rateObservation = nil
         playing = false
+        nowPlaying.clear()
+        audio.stop()
         await startReport?.value
         await report(.stopped, position: final)
         player.replaceCurrentItem(with: nil)
     }
 
-    /// Switches to the next episode in the same player.
+    /// Switches to the next episode in the same player. If the player is dismissed at any point
+    /// during teardown or negotiation, teardown wins and the next episode is never started.
     func advance(to item: Item, settings: PlaybackSettings) async throws {
-        await stop(position: presentation.item.runTimeTicks)
-        presentation = try await account.client.presentation(for: item, fromStart: true)
+        guard !dismissed else { return }
+        let nextCallback = onRemoteNextEpisode
+        await stop(position: presentation.item.runTimeTicks, clearRemoteCallback: false)
+        guard !dismissed else {
+            onRemoteNextEpisode = nil
+            return
+        }
+        let nextPresentation = try await account.client.presentation(for: item, fromStart: true)
+        guard !dismissed else {
+            onRemoteNextEpisode = nil
+            return
+        }
+        presentation = nextPresentation
         nextEpisode = nil
         lastSubtitle = nil
-        start(settings: settings)
+        start(settings: settings, onNextEpisode: nextCallback)
     }
 }
 
@@ -283,6 +382,7 @@ struct VideoPlayerView: View {
     @State private var model: PlayerModel
     @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
+    @Environment(NetworkMonitor.self) private var network
     @Environment(\.dismiss) private var dismiss
     @State private var countdown: Int?
     @State private var clamshell: Clamshell?
@@ -299,16 +399,12 @@ struct VideoPlayerView: View {
             #if os(tvOS)
             TVPlayerController(model: model)
                 .ignoresSafeArea()
-            #else
+            #elseif os(iOS)
             // One tree in both postures, so folding never rebuilds the system player.
-            // In a clamshell the picture takes the upper half and the deck the lower; nothing sits on the fold.
+            // Uses AVPlayerViewController for automatic Picture in Picture and native iOS controls.
             VStack(spacing: 0) {
-                // The overlay closure is display-only; interactive controls sit in the ZStack above.
-                VideoPlayer(player: model.player) {
-                    SubtitleLayer(model: model)
-                }
-                .frame(height: clamshell?.band.minY)
-                #if os(iOS)
+                IOSVideoPlayerController(model: model, showsControls: clamshell == nil)
+                    .frame(height: clamshell?.band.minY)
                 if let clamshell {
                     Color.black.frame(height: clamshell.band.height)
                     VideoDeck(model: model, subtitleLanguage: session.settings.preferredSubtitleLanguage, client: account.client) { episode in
@@ -317,7 +413,14 @@ struct VideoPlayerView: View {
                     .frame(maxHeight: .infinity)
                     .transition(.move(edge: .bottom).combined(with: .opacity))
                 }
-                #endif
+            }
+            .ignoresSafeArea()
+            controls
+            #else
+            VStack(spacing: 0) {
+                VideoPlayer(player: model.player) {
+                    SubtitleLayer(model: model)
+                }
             }
             .ignoresSafeArea()
             controls
@@ -330,10 +433,49 @@ struct VideoPlayerView: View {
             }
         }
         #if os(iOS)
+        .statusBarHidden(clamshell == nil)
+        .persistentSystemOverlays(clamshell == nil ? .hidden : .automatic)
         .readClamshell($clamshell)
         .animation(.easeInOut(duration: 0.25), value: clamshell)
         #endif
-        .task { model.start(settings: session.settings) }
+        .task {
+            #if os(iOS)
+            if let notice = network.status.cellularNotice {
+                session.toast = Toast(notice)
+            }
+            #endif
+            model.start(settings: session.settings) { next in play(next) }
+        }
+        .userActivity(Handoff.playItemActivityType, element: model.presentation.item) { item, activity in
+            let payload = HandoffPayload(
+                itemId: item.id,
+                title: item.displayTitle,
+                serverKey: StoredSession.serverIdentity(for: account.stored.serverURL),
+                positionTicks: model.positionTicks,
+                isPlayback: true
+            )
+            activity.title = item.displayTitle
+            activity.isEligibleForHandoff = true
+            activity.isEligibleForSearch = false
+            activity.userInfo = payload.userInfo
+            activity.needsSave = true
+        }
+        #if !os(tvOS)
+        .background {
+            // Hardware keyboard shortcuts for iPadOS and macOS playback.
+            VStack {
+                Button("Play/Pause") { model.togglePlay() }.keyboardShortcut(.space, modifiers: [])
+                Button("Skip Back 10 Seconds") { model.skip(by: -10) }.keyboardShortcut(.leftArrow, modifiers: [])
+                Button("Skip Forward 10 Seconds") { model.skip(by: 10) }.keyboardShortcut(.rightArrow, modifiers: [])
+                Button("Toggle Subtitles") { model.toggleCaptions(language: session.settings.preferredSubtitleLanguage) }.keyboardShortcut("c", modifiers: [])
+                Button("Toggle Mute") { model.player.isMuted.toggle() }.keyboardShortcut("m", modifiers: [])
+                Button("Close Player") { close() }.keyboardShortcut(.escape, modifiers: [])
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0.001)
+            .accessibilityHidden(true)
+        }
+        #endif
         .onChange(of: model.ended) { _, ended in
             guard ended else { return }
             if session.settings.autoplayNextEpisode, model.nextEpisode != nil {
@@ -387,17 +529,25 @@ struct VideoPlayerView: View {
             HStack {
                 Button { close() } label: { Image(systemName: "xmark") }.glassPillStyle().accessibilityLabel("Close")
                 Spacer()
-                // In a clamshell the deck carries the captions controls.
-                if clamshell == nil, !model.presentation.subtitles.isEmpty {
-                    Menu {
-                        Button("Off") { model.select(nil) }
-                        ForEach(model.presentation.subtitles) { track in
-                            Button(track.label) { model.select(track) }
+                // In a clamshell the deck carries the captions and AirPlay controls.
+                if clamshell == nil {
+                    if !model.presentation.subtitles.isEmpty {
+                        Menu {
+                            Button("Off") { model.select(nil) }
+                            ForEach(model.presentation.subtitles) { track in
+                                Button(track.label) { model.select(track) }
+                            }
+                        } label: {
+                            Label(model.selectedSubtitle?.label ?? "Subtitles", systemImage: "captions.bubble")
                         }
-                    } label: {
-                        Label(model.selectedSubtitle?.label ?? "Subtitles", systemImage: "captions.bubble")
+                        .glassPillStyle()
                     }
-                    .glassPillStyle()
+                    #if os(iOS)
+                    AirPlayButton()
+                        .frame(width: 44, height: 44)
+                        .glass(Circle())
+                        .accessibilityLabel("AirPlay")
+                    #endif
                 }
             }
             .padding(Theme.safeInset / 2)

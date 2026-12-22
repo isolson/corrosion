@@ -15,6 +15,7 @@ jellyfin-import = ["dep:rusqlite"]
 
 [dependencies]
 axum = "0.8"
+base64 = "0.22"
 chrono = { version = "0.4", features = ["serde"] }
 crc = { version = "3.4.0", optional = true }
 flate2 = "1"
@@ -38,12 +39,11 @@ tokio = { version = "1", features = ["full"] }
 tokio-util = { version = "0.7", features = ["io"] }
 url = "2"
 uuid = { version = "1", features = ["v4"] }
-webauthn-rs = { version = "0.6", features = ["danger-credential-internals"] }
+webauthn-rs = { version = "0.6", features = ["conditional-ui", "danger-credential-internals"] }
 
 [dev-dependencies]
 mp4 = "0.14.0"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
-base64 = "0.22"
 p256 = { version = "0.13", features = ["ecdsa"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 tempfile = "3"

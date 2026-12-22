@@ -1,5 +1,8 @@
 import CorrosionKit
 import SwiftUI
+#if canImport(CoreSpotlight) && !os(tvOS)
+import CoreSpotlight
+#endif
 
 /// What is playing full screen, if anything.
 @MainActor @Observable
@@ -29,9 +32,22 @@ public final class PlaybackCoordinator {
 public struct RootView: View {
     @State private var session: SessionModel
     @State private var playback = PlaybackCoordinator()
+    @State private var router: NavigationRouter
+    @State private var network: NetworkMonitor
+    @Environment(\.scenePhase) private var scenePhase
+    private let externalInbox: NavigationRouter?
 
-    public init(session: SessionModel = SessionModel()) {
+    public init(
+        session: SessionModel = SessionModel(),
+        router: NavigationRouter? = nil,
+        network: NetworkMonitor = NetworkMonitor()
+    ) {
         _session = State(initialValue: session)
+        // Each window owns a scene-local router so multi-window macOS tabs stay independent;
+        // external intents/Quick Actions arrive via NavigationRouter.shared and drain into the active scene.
+        _router = State(initialValue: router ?? NavigationRouter())
+        _network = State(initialValue: network)
+        self.externalInbox = router == nil ? NavigationRouter.shared : nil
     }
 
     public var body: some View {
@@ -44,35 +60,119 @@ public struct RootView: View {
                 SignInView(session: session)
             case .signedIn(let account):
                 MainTabs(account: account)
-                    .id(account.stored.key)
+                    .id(account.stored.accountKey)
             }
             ToastView(toast: $session.toast)
         }
+        .overlay(alignment: .top) {
+            if let offline = network.status.offlineBanner {
+                OfflineBanner(text: offline)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
         .animation(.easeInOut(duration: 0.22), value: session.toast)
-        // Inside the environment modifiers: the presenter and the player read both objects.
+        .animation(.easeInOut(duration: 0.22), value: network.status.isConnected)
+        // Inside the environment modifiers: the presenter and the player read all shared objects.
         .playerPresentation()
         .environment(session)
         .environment(playback)
+        .environment(router)
+        .environment(network)
         .preferredColorScheme(.dark)
         .tint(Theme.text)
-        .task { await session.restore() }
+        .task {
+            network.start()
+            if let externalInbox { router.drain(from: externalInbox) }
+            await session.restore()
+            if let account = session.account {
+                await router.dispatchIfReady(account: account, session: session, playback: playback)
+            }
+        }
+        .onDisappear { network.stop() }
+        .onOpenURL { url in
+            router.open(url: url)
+        }
+        .onContinueUserActivity(Handoff.viewItemActivityType) { activity in
+            if let payload = HandoffPayload(userInfo: activity.userInfo, activityType: activity.activityType) {
+                router.open(handoff: payload)
+            }
+        }
+        .onContinueUserActivity(Handoff.playItemActivityType) { activity in
+            if let payload = HandoffPayload(userInfo: activity.userInfo, activityType: activity.activityType) {
+                router.open(handoff: payload)
+            }
+        }
+        #if canImport(CoreSpotlight) && !os(tvOS)
+        .onContinueUserActivity(CSSearchableItemActionType) { activity in
+            if let uniqueID = activity.userInfo?[CSSearchableItemActivityIdentifier] as? String,
+               let itemId = SpotlightIndexer.itemId(fromIdentifier: uniqueID) {
+                router.open(.item(itemId: itemId))
+            }
+        }
+        #endif
+        .onChange(of: externalInbox?.pendingDeepLink) { _, _ in
+            guard scenePhase == .active, let externalInbox else { return }
+            router.drain(from: externalInbox)
+        }
+        .onChange(of: externalInbox?.pendingHandoff) { _, _ in
+            guard scenePhase == .active, let externalInbox else { return }
+            router.drain(from: externalInbox)
+        }
+        .onChange(of: scenePhase) { _, phase in
+            guard phase == .active, let externalInbox else { return }
+            router.drain(from: externalInbox)
+        }
+        .onChange(of: router.hasPendingDispatch) { _, pending in
+            guard pending, let account = session.account else { return }
+            Task { await router.dispatchIfReady(account: account, session: session, playback: playback) }
+        }
+        .onChange(of: session.account?.stored.accountKey) { oldKey, newKey in
+            if oldKey != nil, oldKey != newKey {
+                playback.screen = nil
+                router.resetForAccountChange()
+            }
+            guard router.hasPendingDispatch, let account = session.account else { return }
+            Task { await router.dispatchIfReady(account: account, session: session, playback: playback) }
+        }
+        .onChange(of: network.status.isConnected) { wasConnected, isConnected in
+            guard !wasConnected, isConnected, session.account != nil else { return }
+            if session.toast?.text == "You're offline." { session.toast = nil }
+            playback.generation += 1
+        }
+    }
+}
+
+private struct OfflineBanner: View {
+    var text: String
+
+    var body: some View {
+        Label(text, systemImage: "wifi.slash")
+            .themeFont(Theme.caption, weight: .semibold, relativeTo: .caption)
+            .foregroundStyle(Theme.text)
+            .padding(.horizontal, 14)
+            .padding(.vertical, 8)
+            .glass(Capsule())
+            .padding(.top, 8)
+            .accessibilityAddTraits(.isHeader)
     }
 }
 
 struct MainTabs: View {
     var account: SessionModel.Account
     @Environment(SessionModel.self) private var session
+    @Environment(NavigationRouter.self) private var router
 
     var body: some View {
-        TabView {
-            Tab("Movies", systemImage: "film") {
+        @Bindable var router = router
+        TabView(selection: $router.selectedTab) {
+            Tab("Movies", systemImage: "film", value: AppTab.movies) {
                 HomeView(tab: .movies, account: account)
             }
-            Tab("Shows", systemImage: "tv") {
+            Tab("Shows", systemImage: "tv", value: AppTab.shows) {
                 HomeView(tab: .shows, account: account)
             }
             if account.user.policy.enableLiveTvAccess {
-                Tab {
+                Tab(value: AppTab.live) {
                     LiveGuideView(account: account)
                 } label: {
                     // Monochrome: the hierarchical waves layer otherwise keeps a lighter tint when selected.
@@ -83,14 +183,31 @@ struct MainTabs: View {
                     }
                 }
             }
-            Tab("Search", systemImage: "magnifyingglass", role: .search) {
+            Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 SearchView(account: account)
             }
-            Tab("Settings", systemImage: "person.crop.circle") {
+            Tab("Settings", systemImage: "person.crop.circle", value: AppTab.settings) {
                 SettingsView(account: account)
             }
         }
         .tabViewStyle(tabStyle)
+        #if !os(tvOS)
+        .background {
+            // Hardware keyboard shortcuts for iPadOS (and macOS).
+            VStack {
+                Button("Movies") { router.selectedTab = .movies }.keyboardShortcut("1", modifiers: .command)
+                Button("Shows") { router.selectedTab = .shows }.keyboardShortcut("2", modifiers: .command)
+                if account.user.policy.enableLiveTvAccess {
+                    Button("Live TV") { router.selectedTab = .live }.keyboardShortcut("3", modifiers: .command)
+                }
+                Button("Search") { router.selectedTab = .search }.keyboardShortcut("f", modifiers: .command)
+                Button("Settings") { router.selectedTab = .settings }.keyboardShortcut(",", modifiers: .command)
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0.001)
+            .accessibilityHidden(true)
+        }
+        #endif
     }
 
     private var tabStyle: some TabViewStyle {
@@ -127,17 +244,30 @@ extension View {
 struct PlayerScreen: View {
     var screen: PlaybackCoordinator.Screen
     @Environment(SessionModel.self) private var session
+    @Environment(NetworkMonitor.self) private var network
 
     var body: some View {
+        @Bindable var session = session
         if let account = session.account {
-            switch screen {
-            case .video(let presentation):
-                VideoPlayerView(presentation: presentation, account: account)
-            case .live(let tune, let channels):
-                LivePlayerView(initial: tune, channels: channels, account: account)
-            case .unplayable(let item):
-                UnplayableView(item: item)
+            ZStack(alignment: .bottom) {
+                switch screen {
+                case .video(let presentation):
+                    VideoPlayerView(presentation: presentation, account: account)
+                case .live(let tune, let channels):
+                    LivePlayerView(initial: tune, channels: channels, account: account)
+                case .unplayable(let item):
+                    UnplayableView(item: item)
+                }
+                ToastView(toast: $session.toast)
             }
+            .overlay(alignment: .top) {
+                if let offline = network.status.offlineBanner {
+                    OfflineBanner(text: offline)
+                        .transition(.move(edge: .top).combined(with: .opacity))
+                }
+            }
+            .animation(.easeInOut(duration: 0.22), value: session.toast)
+            .animation(.easeInOut(duration: 0.22), value: network.status.isConnected)
         }
     }
 }

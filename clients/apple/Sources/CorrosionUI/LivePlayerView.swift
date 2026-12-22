@@ -11,7 +11,10 @@ final class LivePlayerModel {
     private(set) var tune: LiveTune
     let player = AVPlayer()
     var rows: [GuideRow] = [] {
-        didSet { rowsByChannelId = Dictionary(uniqueKeysWithValues: rows.map { ($0.channel.id, $0) }) }
+        didSet {
+            rowsByChannelId = Dictionary(uniqueKeysWithValues: rows.map { ($0.channel.id, $0) })
+            refreshNowPlaying()
+        }
     }
     private var rowsByChannelId: [String: GuideRow] = [:]
     var banner: Item?
@@ -26,6 +29,14 @@ final class LivePlayerModel {
     var error: String?
     var tuning = false
     var paused = false
+    /// True while the lease was released on backgrounding without Picture in Picture.
+    private(set) var suspendedForBackground = false
+    #if os(iOS)
+    let pip = LivePiPController()
+    var isPiPActive: Bool { pip.isActive }
+    #else
+    var isPiPActive = false
+    #endif
     /// The channel the person asked for when the last tune failed. Retry targets it.
     private(set) var pendingTarget: Item?
     private var lastChannelId: String?
@@ -37,11 +48,18 @@ final class LivePlayerModel {
     private var guideTask: Task<Void, Never>?
     private var hideTask: Task<Void, Never>?
     private var bannerTask: Task<Void, Never>?
+    private var artworkTask: Task<Void, Never>?
     private var watchers: [Task<Void, Never>] = []
     /// The start report in flight, so Stopped never overtakes it.
     private var startReport: Task<Void, Never>?
     /// Serializes lease teardown so rapid zaps never close a lease twice or tune before release finishes.
     private var releaseTask: Task<Void, Never>?
+    private var suspendedChannel: Item?
+    private var isBackgrounded = false
+    private var backgroundGraceTask: Task<Void, Never>?
+    private var stopped = false
+    private let nowPlaying = NowPlayingController()
+    private let audio = AudioSessionMonitor()
 
     init(tune: LiveTune, channels: [Item], account: SessionModel.Account) {
         self.tune = tune
@@ -54,6 +72,19 @@ final class LivePlayerModel {
     func row(for channelId: String) -> GuideRow? { rowsByChannelId[channelId] }
 
     func start() {
+        player.allowsExternalPlayback = true
+        audio.start(
+            isPlaying: { [weak self] in !(self?.paused ?? true) },
+            onPause: { [weak self] in self?.pausePlayback() },
+            onResume: { [weak self] in self?.resumePlayback() }
+        )
+        nowPlaying.bindLive(
+            onPlay: { [weak self] in self?.resumePlayback() },
+            onPause: { [weak self] in self?.pausePlayback() },
+            onToggle: { [weak self] in self?.togglePause() },
+            onNextChannel: { [weak self] in Task { await self?.zap(step: 1) } },
+            onPreviousChannel: { [weak self] in Task { await self?.zap(step: -1) } }
+        )
         play(tune)
         guideTask?.cancel()
         guideTask = Task { await loadGuide() }
@@ -67,6 +98,7 @@ final class LivePlayerModel {
         player.replaceCurrentItem(with: item)
         player.play()
         paused = false
+        refreshNowPlaying(fetchArtwork: true)
         startReport = Task {
             try? await account.client.reportStart(PlaybackReport(itemId: tune.channel.id, positionTicks: 0, playSessionId: tune.playSessionId, liveStreamId: tune.leaseId))
         }
@@ -89,9 +121,11 @@ final class LivePlayerModel {
 
     /// The playlist or a segment failed: tell the person and release the slot.
     private func playbackFailed() async {
-        guard !tuning else { return }
+        guard !tuning, !stopped, !suspendedForBackground else { return }
         error = CorrosionError.channelUnavailable.message
+        paused = true
         player.pause()
+        refreshNowPlaying()
         await releaseLease()
     }
 
@@ -138,9 +172,13 @@ final class LivePlayerModel {
         await tune(to: pendingTarget ?? channel)
     }
 
-    func tune(to target: Item) async {
+    func tune(to target: Item, force: Bool = false) async {
+        guard !stopped, !suspendedForBackground else {
+            suspendedChannel = target
+            return
+        }
         let currentTargetId = pendingTarget?.id ?? channel.id
-        guard target.id != currentTargetId || error != nil else { return }
+        guard force || target.id != currentTargetId || error != nil else { return }
 
         // Claim the next generation synchronously on @MainActor.
         // Never cancel an in-flight `client.tune` HTTP call: once `PlaybackInfo` reaches the server,
@@ -193,15 +231,93 @@ final class LivePlayerModel {
         await task.value
     }
 
+    func pausePlayback() {
+        audio.cancelPendingResume()
+        player.pause()
+        paused = true
+        refreshNowPlaying()
+    }
+
+    func resumePlayback() {
+        player.play()
+        paused = false
+        refreshNowPlaying()
+    }
+
     func togglePause() {
         if player.timeControlStatus == .paused {
-            player.play()
-            paused = false
+            resumePlayback()
         } else {
-            player.pause()
-            paused = true
+            pausePlayback()
         }
         showHUD()
+    }
+
+    private func refreshNowPlaying(fetchArtwork: Bool = false) {
+        let meta = NowPlayingMetadata.live(channel: channel, program: row?.now, paused: paused)
+        nowPlaying.update(meta)
+        guard fetchArtwork else { return }
+        artworkTask?.cancel()
+        guard let logoURL = account.client.channelLogoURL(channel, height: 300) else { return }
+        artworkTask = Task { [weak self] in
+            guard let (data, _) = try? await URLSessionTransport.defaultSession.data(from: logoURL),
+                  !Task.isCancelled, let self else { return }
+            let current = NowPlayingMetadata.live(channel: self.channel, program: self.row?.now, paused: self.paused)
+            self.nowPlaying.update(current, artworkData: data)
+        }
+    }
+
+    /// Reevaluates background lease suspension whenever scene phase or PiP state changes.
+    /// Uses a single cancellable grace timer so closing or failing PiP while backgrounded always releases the lease.
+    func handleBackgroundState(isBackgrounded: Bool, grace: Duration = .milliseconds(500)) {
+        self.isBackgrounded = isBackgrounded
+        backgroundGraceTask?.cancel()
+        backgroundGraceTask = nil
+        guard !stopped else { return }
+        if !isBackgrounded {
+            Task { await resumeFromBackground() }
+            return
+        }
+        if isPiPActive || suspendedForBackground { return }
+        backgroundGraceTask = Task { [weak self] in
+            try? await Task.sleep(for: grace)
+            guard let self, !Task.isCancelled, !self.stopped, self.isBackgrounded, !self.isPiPActive else { return }
+            await self.suspendForBackground()
+        }
+    }
+
+    /// Releases the Live TV tuner lease (including any in-flight tune) when backgrounded without active PiP,
+    /// so backgrounded devices never hold server tuner slots.
+    func suspendForBackground() async {
+        guard !isPiPActive, !suspendedForBackground, !stopped else { return }
+        suspendedForBackground = true
+        suspendedChannel = pendingTarget ?? channel
+        backgroundGraceTask?.cancel()
+        backgroundGraceTask = nil
+        // Invalidate any in-flight PlaybackInfo so a slow channel switch closes its lease on arrival.
+        tuneGeneration += 1
+        let inFlightTune = activeTuneTask
+        activeTuneTask = nil
+        pendingTarget = nil
+        tuning = false
+        cancelWatchers()
+        audio.cancelPendingResume()
+        nowPlaying.clear()
+        player.pause()
+        paused = true
+        player.replaceCurrentItem(with: nil)
+        await inFlightTune?.value
+        await releaseLease()
+    }
+
+    /// Re-tunes the current channel after returning from a background suspension.
+    func resumeFromBackground() async {
+        guard suspendedForBackground, !stopped else { return }
+        let target = suspendedChannel ?? channel
+        suspendedForBackground = false
+        suspendedChannel = nil
+        error = nil
+        await tune(to: target, force: true)
     }
 
     func jumpToLive() {
@@ -210,6 +326,7 @@ final class LivePlayerModel {
         }
         player.play()
         paused = false
+        refreshNowPlaying()
     }
 
     /// Let AVFoundation size the forward buffer from the playlist's target duration so
@@ -251,6 +368,9 @@ final class LivePlayerModel {
     }
 
     func stop() async {
+        stopped = true
+        backgroundGraceTask?.cancel()
+        backgroundGraceTask = nil
         tuneGeneration += 1
         let inFlightTune = activeTuneTask
         activeTuneTask = nil
@@ -259,6 +379,13 @@ final class LivePlayerModel {
         cancelWatchers()
         hideTask?.cancel()
         bannerTask?.cancel()
+        artworkTask?.cancel()
+        artworkTask = nil
+        nowPlaying.clear()
+        audio.stop()
+        #if os(iOS)
+        pip.detach()
+        #endif
         player.pause()
         player.replaceCurrentItem(with: nil)
         // Wait for any in-flight PlaybackInfo to finish and close its now-stale lease.
@@ -272,8 +399,13 @@ struct LivePlayerView: View {
     var channels: [Item]
     var account: SessionModel.Account
     @State private var model: LivePlayerModel
+    @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
+    @Environment(NetworkMonitor.self) private var network
     @Environment(\.dismiss) private var dismiss
+    #if os(iOS)
+    @Environment(\.scenePhase) private var scenePhase
+    #endif
 
     enum Focus: Hashable { case stage, drawer }
     @FocusState private var focus: Focus?
@@ -295,8 +427,15 @@ struct LivePlayerView: View {
             // One tree in both postures, so folding never rebuilds the picture.
             // In a clamshell the picture takes the upper half and the deck the lower; nothing sits on the fold.
             VStack(spacing: 0) {
+                #if os(iOS)
+                PlayerLayerView(player: model.player) { layer in
+                    model.pip.attach(to: layer)
+                }
+                .frame(height: clamshell?.band.minY)
+                #else
                 PlayerLayerView(player: model.player)
                     .frame(height: clamshell?.band.minY)
+                #endif
                 #if os(iOS)
                 if let clamshell {
                     Color.black.frame(height: clamshell.band.height)
@@ -330,14 +469,45 @@ struct LivePlayerView: View {
         .animation(.easeInOut(duration: 0.25), value: model.guideOpen)
         .animation(.easeInOut(duration: 0.25), value: model.stripOpen)
         .animation(.easeInOut(duration: 0.2), value: model.banner)
+        .haptic(.selection, trigger: model.channel.id)
         #if os(iOS)
+        .statusBarHidden(clamshell == nil)
+        .persistentSystemOverlays(clamshell == nil ? .hidden : .automatic)
         .readClamshell($clamshell)
         .animation(.easeInOut(duration: 0.25), value: clamshell)
         .onChange(of: clamshell) { _, folded in
             if folded != nil { model.guideOpen = false }
         }
+        .onChange(of: scenePhase) { _, phase in
+            model.handleBackgroundState(isBackgrounded: phase == .background)
+        }
+        .onChange(of: model.pip.isActive) { _, _ in
+            model.handleBackgroundState(isBackgrounded: scenePhase == .background)
+        }
         #endif
-        .task { model.start() }
+        .task {
+            #if os(iOS)
+            if let notice = network.status.cellularNotice {
+                session.toast = Toast(notice)
+            }
+            #endif
+            model.start()
+        }
+        #if !os(tvOS)
+        .background {
+            // Hardware keyboard shortcuts for iPadOS and macOS Live TV.
+            VStack {
+                Button("Play/Pause") { model.togglePause() }.keyboardShortcut(.space, modifiers: [])
+                Button("Previous Channel") { Task { await model.zap(step: -1) } }.keyboardShortcut(.upArrow, modifiers: [])
+                Button("Next Channel") { Task { await model.zap(step: 1) } }.keyboardShortcut(.downArrow, modifiers: [])
+                Button("Toggle Mute") { model.player.isMuted.toggle() }.keyboardShortcut("m", modifiers: [])
+                Button("Close Live TV") { close() }.keyboardShortcut(.escape, modifiers: [])
+            }
+            .frame(width: 0, height: 0)
+            .opacity(0.001)
+            .accessibilityHidden(true)
+        }
+        #endif
         .onChange(of: model.stripOpen) { _, open in
             if open {
                 // Land on the playing channel once the strip has scrolled to it.
@@ -380,6 +550,19 @@ struct LivePlayerView: View {
                 #endif
                 channelPill(model.channel, program: model.row?.now)
                 Spacer()
+                #if os(iOS)
+                if model.pip.isPossible {
+                    Button { model.pip.toggle() } label: {
+                        Image(systemName: model.pip.isActive ? "pip.exit" : "pip.enter")
+                    }
+                    .glassPillStyle()
+                    .accessibilityLabel(model.pip.isActive ? "Exit Picture in Picture" : "Picture in Picture")
+                }
+                AirPlayButton()
+                    .frame(width: 44, height: 44)
+                    .glass(Circle())
+                    .accessibilityLabel("AirPlay")
+                #endif
                 livePill
             }
             Spacer()
@@ -787,15 +970,18 @@ final class PlayerHostView: NSView {
 #else
 struct PlayerLayerView: UIViewRepresentable {
     var player: AVPlayer
+    var onLayer: ((AVPlayerLayer) -> Void)? = nil
 
     func makeUIView(context: Context) -> PlayerHostView {
         let view = PlayerHostView()
         view.playerLayer.player = player
+        onLayer?(view.playerLayer)
         return view
     }
 
     func updateUIView(_ uiView: PlayerHostView, context: Context) {
         uiView.playerLayer.player = player
+        onLayer?(uiView.playerLayer)
     }
 }
 

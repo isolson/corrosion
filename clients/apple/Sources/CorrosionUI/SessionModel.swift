@@ -1,6 +1,9 @@
 import CorrosionKit
 import Foundation
 import Observation
+#if canImport(WidgetKit) && os(iOS)
+import WidgetKit
+#endif
 
 /// Owns the signed-in session and the stores behind it.
 @MainActor @Observable
@@ -28,17 +31,21 @@ public final class SessionModel {
     let identity: ClientIdentity
     let transport: Transport
     let defaults: UserDefaults
+    /// Injectable defaults suite for widget snapshots (nil uses the App Group on iOS).
+    let widgetDefaults: UserDefaults?
 
     public init(credentials: CredentialStore = KeychainCredentialStore(),
                 history: ServerHistory = CloudServerHistory(),
                 identity: ClientIdentity = .current(),
                 transport: Transport = URLSessionTransport(),
-                defaults: UserDefaults = .standard) {
+                defaults: UserDefaults = .standard,
+                widgetDefaults: UserDefaults? = nil) {
         self.credentials = credentials
         self.history = history
         self.identity = identity
         self.transport = transport
         self.defaults = defaults
+        self.widgetDefaults = widgetDefaults
         settings = PlaybackSettings.load(defaults: defaults)
     }
 
@@ -67,6 +74,7 @@ public final class SessionModel {
                 return
             case .failure(.unauthorized):
                 credentials.remove(key: stored.key)
+                clearSystemCaches()
             case .failure:
                 // Offline: trust the stored session so the app opens.
                 let client = self.client(for: stored.serverURL, token: stored.token)
@@ -75,6 +83,7 @@ public final class SessionModel {
                 return
             }
         }
+        clearSystemCaches()
         state = .signedOut
     }
 
@@ -92,6 +101,9 @@ public final class SessionModel {
 
     public func complete(_ auth: AuthResult, server: URL) {
         let stored = StoredSession(serverURL: server, token: auth.accessToken, userId: auth.user.id, userName: auth.user.name)
+        if account?.stored.accountKey != stored.accountKey {
+            clearSystemCaches()
+        }
         do {
             try credentials.save(stored)
         } catch {
@@ -102,6 +114,7 @@ public final class SessionModel {
     }
 
     public func switchTo(_ stored: StoredSession) async {
+        clearSystemCaches()
         state = .loading
         switch await validate(stored) {
         case .success(let account):
@@ -120,6 +133,7 @@ public final class SessionModel {
             credentials.remove(key: account.stored.key)
             history.forget(server: account.stored.serverURL)
         }
+        clearSystemCaches()
         state = .signedOut
     }
 
@@ -128,7 +142,18 @@ public final class SessionModel {
         if let account {
             credentials.remove(key: account.stored.key)
         }
+        clearSystemCaches()
         state = .signedOut
+    }
+
+    /// Clears system-visible caches (WidgetKit snapshot and Spotlight index) so no previous
+    /// profile's titles ever leak across account transitions or parental rating caps.
+    private func clearSystemCaches() {
+        UpNextSnapshotStore.clear(defaults: widgetDefaults)
+        SpotlightIndexer.clear()
+        #if canImport(WidgetKit) && os(iOS)
+        WidgetCenter.shared.reloadAllTimelines()
+        #endif
     }
 
     /// Routes one failure: 401 ends the session, everything else is a toast.

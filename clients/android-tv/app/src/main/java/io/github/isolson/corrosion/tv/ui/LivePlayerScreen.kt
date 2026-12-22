@@ -168,16 +168,17 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
     LaunchedEffect(ui.url) {
         val url = ui.url
         if (url == null) player.stop() else {
-            player.setMediaItem(
-                MediaItem.Builder().setUri(url).setMimeType(MimeTypes.APPLICATION_M3U8)
-                    .setLiveConfiguration(
-                        MediaItem.LiveConfiguration.Builder()
-                            .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
-                            .setMaxOffsetMs(LIVE_MAX_OFFSET_MS)
-                            .build(),
-                    )
-                    .build(),
-            )
+            val itemBuilder = MediaItem.Builder().setUri(url)
+                .setLiveConfiguration(
+                    MediaItem.LiveConfiguration.Builder()
+                        .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
+                        .setMaxOffsetMs(LIVE_MAX_OFFSET_MS)
+                        .build(),
+                )
+            if (url.contains(".m3u8", ignoreCase = true)) {
+                itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+            }
+            player.setMediaItem(itemBuilder.build())
             player.prepare()
         }
     }

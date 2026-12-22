@@ -38,10 +38,10 @@ struct VideoDeck: View {
         HStack(alignment: .center, spacing: 12) {
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.seriesName ?? item.name)
-                    .font(.system(size: Theme.body + 2, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                    .themeFont(Theme.body + 2, weight: .semibold, relativeTo: .headline).foregroundStyle(Theme.text).lineLimit(1)
                 let line = item.type == .episode ? [item.episodeCode, item.name].compactMap { $0 }.joined(separator: " · ") : item.metadataLine
                 if !line.isEmpty {
-                    Text(line).font(.system(size: Theme.caption)).foregroundStyle(Theme.text2).lineLimit(1)
+                    Text(line).themeFont(Theme.caption, relativeTo: .caption).foregroundStyle(Theme.text2).lineLimit(1)
                 }
             }
             Spacer(minLength: 0)
@@ -49,14 +49,26 @@ struct VideoDeck: View {
         }
     }
 
+    @State private var transportHaptic = 0
+
     private var transport: some View {
         HStack(spacing: 20) {
             Spacer(minLength: 0)
-            round("gobackward.10", label: "Back 10 seconds", size: 52) { model.skip(by: -10) }
-            round(model.playing ? "pause.fill" : "play.fill", label: model.playing ? "Pause" : "Play", size: 64) { model.togglePlay() }
-            round("goforward.10", label: "Forward 10 seconds", size: 52) { model.skip(by: 10) }
+            round("gobackward.10", label: "Back 10 seconds", size: 52) {
+                transportHaptic += 1
+                model.skip(by: -10)
+            }
+            round(model.playing ? "pause.fill" : "play.fill", label: model.playing ? "Pause" : "Play", size: 64) {
+                transportHaptic += 1
+                model.togglePlay()
+            }
+            round("goforward.10", label: "Forward 10 seconds", size: 52) {
+                transportHaptic += 1
+                model.skip(by: 10)
+            }
             Spacer(minLength: 0)
         }
+        .haptic(.impactLight, trigger: transportHaptic)
         .overlay(alignment: .trailing) {
             if let next = model.nextEpisode {
                 round("forward.end.fill", label: "Next episode", size: 52) { onEpisode(next) }
@@ -87,6 +99,7 @@ struct VideoDeck: View {
                         Label(on ? "Captions On" : "Captions Off", systemImage: on ? "captions.bubble.fill" : "captions.bubble")
                     }
                     .glassPillStyle()
+                    .haptic(.selection, trigger: on)
                     .accessibilityAddTraits(on ? .isSelected : [])
                 }
                 if tracks.count > 1 {

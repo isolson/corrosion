@@ -202,6 +202,75 @@ let me = "{\"Id\":\"u1\",\"Name\":\"house\",\"Policy\":{\"IsAdministrator\":fals
         #expect(model.error == CorrosionError.invalidURL.message)
         #expect(t.calls.isEmpty)
     }
+
+    @Test func probeDistinguishesCorrosionAndJellyfinServers() async {
+        let t = ScriptedTransport()
+        t.respond("GET", "/System/Info/Public", body: "{\"ServerName\":\"My Jellyfin\",\"Version\":\"10.10.6\",\"ProductName\":\"Jellyfin Server\"}")
+        t.respond("GET", "/QuickConnect/Enabled", body: "true")
+        let (session, _, _) = makeSession(t)
+        let model = SignInModel(session: session)
+        model.serverText = "jf.example.com"
+        await model.probeServer()
+        #expect(model.isJellyfin)
+        #expect(model.probe?.serverName == "My Jellyfin")
+        #expect(model.probe?.quickConnectEnabled == true)
+        #expect(model.probe?.nativePasskeyApple == false)
+
+        let t2 = ScriptedTransport()
+        t2.respond("GET", "/System/Info/Public", body: "{\"ServerName\":\"Corrosion\",\"Version\":\"10.11.0\",\"BootstrapAvailable\":false,\"SetupCodeActive\":false,\"NativePasskeyApple\":true}")
+        t2.respond("GET", "/QuickConnect/Enabled", body: "true")
+        let (s2, _, _) = makeSession(t2)
+        let m2 = SignInModel(session: s2)
+        m2.serverText = "tv.example.com"
+        await m2.probeServer()
+        #expect(!m2.isJellyfin)
+        #expect(m2.probe?.nativePasskeyApple == true)
+    }
+
+    @Test func nativePasskeySignsInDirectlyAndFallsBackToWebSheetWhenUnavailable() async throws {
+        @MainActor final class StubPerformer: PasskeyPerformer {
+            let outcome: NativePasskeyOutcome
+            init(_ outcome: NativePasskeyOutcome) { self.outcome = outcome }
+            func assert(start: PasskeyLoginStart) async -> NativePasskeyOutcome { outcome }
+        }
+        let assertion = PasskeyAssertion(
+            flow: "f1",
+            credential: .init(id: "cid", rawId: "cid", response: .init(authenticatorData: "ad", clientDataJSON: "cd", signature: "sig", userHandle: "uh"))
+        )
+        let t = ScriptedTransport()
+        t.respond("GET", "/System/Info/Public", body: "{\"ServerName\":\"Corrosion\",\"Version\":\"10.11.0\",\"BootstrapAvailable\":false,\"NativePasskeyApple\":true}")
+        t.respond("GET", "/QuickConnect/Enabled", body: "true")
+        t.respond("POST", "/auth/passkey/login", body: "{\"flow\":\"f1\",\"options\":{\"publicKey\":{\"challenge\":\"ch\",\"rpId\":\"tv.example.com\"}}}")
+        t.respond("POST", "/auth/passkey/finish", body: "{\"AccessToken\":\"pk-tok\",\"User\":\(me)}")
+        let (session, _, _) = makeSession(t)
+        let model = SignInModel(session: session, passkeyPerformer: StubPerformer(.assertion(assertion)))
+        model.serverText = "https://tv.example.com"
+        await model.probeServer()
+        model.signInWithPasskey()
+        for _ in 0..<200 where session.account == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(session.account?.client.token == "pk-tok")
+        #expect(t.calls.contains("POST /auth/passkey/finish"))
+
+        // When the OS rejects domain association (.unavailable), fall back to the Quick Connect web sheet.
+        let t2 = ScriptedTransport()
+        t2.respond("GET", "/System/Info/Public", body: "{\"ServerName\":\"Corrosion\",\"Version\":\"10.11.0\",\"BootstrapAvailable\":false,\"NativePasskeyApple\":true}")
+        t2.respond("GET", "/QuickConnect/Enabled", body: "true")
+        t2.respond("POST", "/auth/passkey/login", body: "{\"flow\":\"f2\",\"options\":{\"publicKey\":{\"challenge\":\"ch\",\"rpId\":\"tv.example.com\"}}}")
+        t2.respond("POST", "/QuickConnect/Initiate", body: "{\"Code\":\"999111\",\"Secret\":\"sec\"}")
+        t2.respond("GET", "/QuickConnect/Connect", body: "{\"Secret\":\"sec\",\"Code\":\"999111\",\"Authenticated\":false}")
+        let (s2, _, _) = makeSession(t2)
+        let m2 = SignInModel(session: s2, pollInterval: .seconds(5), passkeyPerformer: StubPerformer(.unavailable))
+        m2.serverText = "https://tv.example.com"
+        await m2.probeServer()
+        m2.signInWithPasskey()
+        for _ in 0..<200 where m2.passkeyURL == nil {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        #expect(m2.passkeyURL?.absoluteString == "https://tv.example.com#/connect?code=999111&return=corrosion")
+        m2.cancel()
+    }
 }
 
 @Suite @MainActor struct LiveZapTests {

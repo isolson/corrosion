@@ -1,7 +1,10 @@
 package io.github.isolson.corrosion.tv
 
+import io.github.isolson.corrosion.tv.data.ClientInfo
+import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.domain.DeviceProfile
+import io.github.isolson.corrosion.tv.domain.LiveTune
 import io.github.isolson.corrosion.tv.domain.Playback
 import io.github.isolson.corrosion.tv.domain.PlaybackPlan
 import io.github.isolson.corrosion.tv.domain.PlayerInfo
@@ -40,12 +43,68 @@ class PlaybackTest {
         assertEquals(PlaybackPlan.Incompatible, playback().vod(Item(id = "m1")))
         val req = server.takeRequest()
         assertEquals("/Items/m1/PlaybackInfo", req.path)
-        val profile = Json.parseToJsonElement(req.body.readUtf8()).jsonObject["DeviceProfile"]!!.jsonObject
+        val root = Json.parseToJsonElement(req.body.readUtf8()).jsonObject
+        assertEquals("true", root["AutoOpenLiveStream"]!!.jsonPrimitive.content)
+        val profile = root["DeviceProfile"]!!.jsonObject
         val dp = profile["DirectPlayProfiles"]!!.jsonArray[0].jsonObject
         assertEquals("mp4,m4v,mov,mkv,webm,ts", dp["Container"]!!.jsonPrimitive.content)
         assertEquals("h264,hevc,vp9,av1", dp["VideoCodec"]!!.jsonPrimitive.content)
         assertEquals("aac,ac3,eac3,mp3,opus,vorbis,flac,dts", dp["AudioCodec"]!!.jsonPrimitive.content)
-        assertTrue(profile["TranscodingProfiles"]!!.jsonArray.isEmpty())
+        val tp = profile["TranscodingProfiles"]!!.jsonArray[0].jsonObject
+        assertEquals("hls", tp["Protocol"]!!.jsonPrimitive.content)
+        val sp = profile["SubtitleProfiles"]!!.jsonArray[0].jsonObject
+        assertEquals("vtt", sp["Format"]!!.jsonPrimitive.content)
+        assertEquals("External", sp["Method"]!!.jsonPrimitive.content)
+    }
+
+    @Test fun jellyfinVodDirectPlayAndTranscodeFallback() = runBlocking {
+        // Direct play on Jellyfin leaves DirectStreamUrl null and sets SupportsDirectPlay=true.
+        server.enqueue(
+            json(
+                """{"PlaySessionId":"ps-jf","MediaSources":[{"Id":"src-1","Container":"mkv","SupportsDirectPlay":true,
+                "MediaStreams":[{"Type":"Subtitle","Index":2,"Language":"eng","DeliveryMethod":"External",
+                "DeliveryUrl":"/Videos/m1/src-1/Subtitles/2/0/Stream.vtt?api_key=tok"}]}]}""",
+            ),
+        )
+        // Transcode fallback on Jellyfin sets SupportsDirectPlay=false and supplies TranscodingUrl.
+        server.enqueue(
+            json(
+                """{"PlaySessionId":"ps-tr","MediaSources":[{"Id":"src-2","Container":"mkv","SupportsDirectPlay":false,
+                "SupportsTranscoding":true,"TranscodingUrl":"/videos/m2/master.m3u8?PlaySessionId=ps-tr&api_key=tok"}]}""",
+            ),
+        )
+        // Truly unplayable (transcoding disabled): SupportsDirectPlay=false, no TranscodingUrl.
+        server.enqueue(
+            json("""{"PlaySessionId":"ps-no","MediaSources":[{"Id":"src-3","SupportsDirectPlay":false,"SupportsTranscoding":false}]}"""),
+        )
+        val p1 = playback().vod(Item(id = "m1")) as PlaybackPlan.Vod
+        assertEquals(
+            server.base() + "/Videos/m1/stream?Static=true&MediaSourceId=src-1&DeviceId=dev123&PlaySessionId=ps-jf&api_key=tok",
+            p1.url,
+        )
+        assertEquals(server.base() + "/Videos/m1/src-1/Subtitles/2/0/Stream.vtt?api_key=tok", p1.subtitles.single().url)
+
+        val p2 = playback().vod(Item(id = "m2")) as PlaybackPlan.Vod
+        assertEquals(server.base() + "/videos/m2/master.m3u8?PlaySessionId=ps-tr&api_key=tok", p2.url)
+
+        assertEquals(PlaybackPlan.Incompatible, playback().vod(Item(id = "m3")))
+    }
+
+    @Test fun jellyfinLiveTunePrefersTranscodingUrlAndSendsLiveFlags() = runBlocking {
+        server.enqueue(
+            json(
+                """{"PlaySessionId":"ps-live","MediaSources":[{"Id":"native_1","LiveStreamId":"live-7",
+                "Path":"http://127.0.0.1:8096/LiveTv/LiveStreamFiles/raw.ts",
+                "TranscodingUrl":"/videos/ch1/master.m3u8?LiveStreamId=live-7&api_key=tok"}]}""",
+            ),
+        )
+        val tune = playback().tune("ch1")
+        assertEquals("live-7", tune.liveStreamId)
+        assertEquals(server.base() + "/videos/ch1/master.m3u8?LiveStreamId=live-7&api_key=tok", tune.url)
+        val body = Json.parseToJsonElement(server.takeRequest().body.readUtf8()).jsonObject
+        assertEquals("true", body["AutoOpenLiveStream"]!!.jsonPrimitive.content)
+        assertEquals("false", body["EnableDirectPlay"]!!.jsonPrimitive.content)
+        assertEquals("false", body["EnableDirectStream"]!!.jsonPrimitive.content)
     }
 
     @Test fun vodUrlCarriesApiKeyAndSubtitles() = runBlocking {
@@ -166,5 +225,62 @@ class PlaybackTest {
         assertEquals("a2", nextEpisode(eps, eps[2])?.id)
         assertEquals("b", nextEpisode(eps, eps[1])?.id)
         assertNull(nextEpisode(eps, eps[0]))
+    }
+
+    @Test fun liveTuneClosesAllocatedLeaseWhenNoPlayableUrlResolves() = runBlocking {
+        // Server returns a valid LiveStreamId with only an internal non-relative Path and no HLS/DirectStream URL.
+        server.enqueue(
+            json(
+                """{"PlaySessionId":"ps1","MediaSources":[{"Id":"ch1","LiveStreamId":"lease-orphan","Path":"http://127.0.0.1:8096/internal"}]}""",
+            ),
+        )
+        server.enqueue(json("", 204))
+        var failed = false
+        try {
+            playback().tune("ch1")
+        } catch (_: IllegalStateException) {
+            failed = true
+        }
+        assertTrue(failed)
+        assertEquals("/Items/ch1/PlaybackInfo", server.takeRequest().path)
+        val close = server.takeRequest()
+        assertEquals("POST", close.method)
+        assertEquals("/LiveStreams/Close?LiveStreamId=lease-orphan", close.path)
+    }
+
+    @Test fun withApiKeyRespectsSameOriginAndDeduplicatesReverseProxyPrefix() {
+        val proxied = CorrosionApi("${server.base()}/jellyfin", ClientInfo(device = "t", deviceId = "d", version = "1"), { "secret-tok" })
+        // Prefix already included in server-relative path is preserved once, not doubled.
+        assertEquals("${server.base()}/jellyfin/Videos/m1/stream?api_key=secret-tok", proxied.withApiKey("/jellyfin/Videos/m1/stream"))
+        assertEquals("${server.base()}/jellyfin/Videos/m1/stream?api_key=secret-tok", proxied.withApiKey("/Videos/m1/stream"))
+        // Existing api_key query param is not duplicated.
+        assertEquals("${server.base()}/jellyfin/Videos/m1/stream?api_key=other", proxied.withApiKey("/Videos/m1/stream?api_key=other"))
+        // Same-origin absolute URL receives api_key.
+        assertEquals("${server.base()}/Videos/m1/stream?api_key=secret-tok", proxied.withApiKey("${server.base()}/Videos/m1/stream"))
+        // Cross-origin absolute URL MUST NOT receive the server's api_key.
+        assertEquals("https://cdn.other.invalid/video.mp4", proxied.withApiKey("https://cdn.other.invalid/video.mp4"))
+    }
+
+    @Test fun vodRespectsExplicitIncompatibilityFlagsAndLiveTuneRedactsUrl() = runBlocking {
+        // Explicitly incompatible direct play/stream with a DirectStreamUrl and no TranscodingUrl -> Incompatible.
+        server.enqueue(
+            json(
+                """{"PlaySessionId":"ps","MediaSources":[{"Id":"s1","SupportsDirectPlay":false,"SupportsDirectStream":false,"DirectStreamUrl":"/Videos/m1/stream"}]}""",
+            ),
+        )
+        assertEquals(PlaybackPlan.Incompatible, playback().vod(Item(id = "m1", type = "Movie")))
+
+        // Explicitly incompatible direct play/stream with TranscodingUrl -> uses HLS fallback.
+        server.enqueue(
+            json(
+                """{"PlaySessionId":"ps","MediaSources":[{"Id":"s1","SupportsDirectPlay":false,"SupportsDirectStream":false,"DirectStreamUrl":"/Videos/m1/stream","TranscodingUrl":"/videos/m1/master.m3u8"}]}""",
+            ),
+        )
+        val plan = playback().vod(Item(id = "m1", type = "Movie")) as PlaybackPlan.Vod
+        assertTrue(plan.url.contains("/videos/m1/master.m3u8"))
+
+        val live = LiveTune("ch1", "lease1", "https://tv.test/master.m3u8?api_key=secret-tok", "ps")
+        assertFalse(live.toString().contains("secret-tok"))
+        assertFalse(live.toString().contains("api_key"))
     }
 }

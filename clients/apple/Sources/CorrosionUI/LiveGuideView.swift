@@ -73,13 +73,13 @@ final class LiveModel {
         return rows
     }
 
-    /// Loads channels once (concurrently with airing programmes), then upcoming programmes.
+    /// Loads channels once (or on user pull-to-refresh) concurrently with airing programmes, then upcoming programmes.
     /// Failures keep the last rows.
-    func refresh() async {
+    func refresh(reloadChannels: Bool = false) async {
         let client = account.client
         do {
             let airingList: [Item]
-            if channels.isEmpty {
+            if channels.isEmpty || reloadChannels {
                 async let fetchedChannels = client.channels()
                 async let fetchedAiring = client.airingPrograms()
                 channels = try await fetchedChannels
@@ -158,7 +158,7 @@ struct LiveGuideView: View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 HStack {
-                    Text("Live TV").font(Theme.display(Theme.heroTitle * 0.66)).foregroundStyle(Theme.text)
+                    Text("Live TV").themeFont(Theme.heroTitle * 0.66, weight: .bold, relativeTo: .title).foregroundStyle(Theme.text)
                     Spacer()
                     if account.user.policy.isAdministrator {
                         Button {
@@ -207,6 +207,7 @@ struct LiveGuideView: View {
             }
             .padding(.bottom, Theme.sectionGap)
         }
+        .refreshable { await model.refresh(reloadChannels: true) }
         .scrollIndicators(.hidden)
     }
 }

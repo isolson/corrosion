@@ -954,3 +954,177 @@ async fn inactive_oidc_rejects_persisted_sessions_without_losing_local_access() 
     expect(s.public("GET", "/Users/Me").bearer_auth(token), 401).await;
     expect(s.req("GET", "/Users/Me"), 200).await;
 }
+
+#[tokio::test]
+async fn native_passkeys_discoverable_login_and_well_known_app_links() {
+    use p256::ecdsa::{Signature, signature::Signer};
+    // Without app IDs configured, both .well-known files return 404 and public info flags are false.
+    let plain = Site::new(json!({})).await;
+    expect(
+        plain.public("GET", "/.well-known/apple-app-site-association"),
+        404,
+    )
+    .await;
+    expect(plain.public("GET", "/.well-known/assetlinks.json"), 404).await;
+    let plain_info = value(plain.public("GET", "/System/Info/Public")).await;
+    assert_eq!(plain_info["NativePasskeyApple"], false);
+    assert_eq!(plain_info["NativePasskeyAndroid"], false);
+
+    // With Apple & Android app IDs configured, .well-known files serve valid JSON and Android origin is allowed.
+    let fp = "11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00";
+    let fp_bytes: [u8; 32] = [
+        0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE, 0xFF,
+        0x00, 0x11, 0x22, 0x33, 0x44, 0x55, 0x66, 0x77, 0x88, 0x99, 0xAA, 0xBB, 0xCC, 0xDD, 0xEE,
+        0xFF, 0x00,
+    ];
+    let android_origin = format!("android:apk-key-hash:{}", B64.encode(fp_bytes));
+    let s = Site::new(json!({
+        "apple_app_ids": ["TEAM123456.io.github.isolson.corrosion"],
+        "android_apps": [{
+            "package_name": "io.github.isolson.corrosion.tv",
+            "sha256_cert_fingerprints": [fp]
+        }]
+    }))
+    .await;
+    let info = value(s.public("GET", "/System/Info/Public")).await;
+    assert_eq!(info["NativePasskeyApple"], true);
+    assert_eq!(info["NativePasskeyAndroid"], true);
+    let aasa = value(s.public("GET", "/.well-known/apple-app-site-association")).await;
+    assert_eq!(
+        aasa["webcredentials"]["apps"],
+        json!(["TEAM123456.io.github.isolson.corrosion"])
+    );
+    let links = value(s.public("GET", "/.well-known/assetlinks.json")).await;
+    assert_eq!(
+        links[0]["target"]["package_name"],
+        "io.github.isolson.corrosion.tv"
+    );
+    assert_eq!(links[0]["target"]["sha256_cert_fingerprints"][0], fp);
+
+    // Register an admin passkey (preferring discoverable credentials), then complete a discoverable
+    // native login using the Android origin and verify no browser session cookie is emitted.
+    let flow = s.post("/auth/passkey/register", json!({})).await;
+    assert_eq!(
+        flow["options"]["publicKey"]["authenticatorSelection"]["residentKey"],
+        "preferred"
+    );
+    let (reg, key) = registration(&flow);
+    let raw = reg["credential"]["id"].as_str().unwrap();
+    expect(s.req("POST", "/auth/passkey/finish").json(&reg), 204).await;
+
+    let disc = value(s.public("POST", "/auth/passkey/login").json(&json!({}))).await;
+    assert!(disc["options"]["publicKey"]["challenge"].is_string());
+    let challenge = disc["options"]["publicKey"]["challenge"].as_str().unwrap();
+    let client_json = json!({
+        "type": "webauthn.get",
+        "challenge": challenge,
+        "origin": android_origin,
+        "crossOrigin": false
+    })
+    .to_string();
+    let mut auth_data = Sha256::digest("tv.example.com").to_vec();
+    auth_data.push(5); // UP + UV
+    auth_data.extend(1u32.to_be_bytes());
+    let sig: Signature =
+        key.sign(&[auth_data.clone(), Sha256::digest(&client_json).to_vec()].concat());
+    let user_uuid = Uuid::parse_str(&hash(ADMIN)[..32]).unwrap();
+    let mut payload = credential(
+        raw,
+        &disc,
+        json!({
+            "authenticatorData": B64.encode(&auth_data),
+            "clientDataJSON": B64.encode(&client_json),
+            "signature": B64.encode(sig.to_der().as_bytes()),
+            "userHandle": B64.encode(user_uuid.as_bytes())
+        }),
+    );
+    payload["native"] = json!(true);
+    let native_resp = s
+        .public("POST", "/auth/passkey/finish")
+        .header(
+            "authorization",
+            r#"MediaBrowser Client="Corrosion Android TV", Device="Pixel", DeviceId="p1", Version="0.1.0""#,
+        )
+        .json(&payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(native_resp.status(), 200);
+    assert!(
+        native_resp.headers().get("set-cookie").is_none(),
+        "native passkey finish must not set a browser cookie"
+    );
+    let auth_res: V = native_resp.json().await.unwrap();
+    let token = auth_res["AccessToken"].as_str().unwrap();
+    assert_eq!(auth_res["User"]["Name"], "admin");
+    assert_eq!(auth_res["SessionInfo"]["kind"], "passkey_native");
+    let me = value(
+        s.public("GET", "/Users/Me").header(
+            "authorization",
+            format!(
+                r#"MediaBrowser Client="Corrosion Android TV", Device="Pixel", DeviceId="p1", Version="0.1.0", Token="{token}""#
+            ),
+        ),
+    )
+    .await;
+    assert_eq!(me["Name"], "admin");
+
+    // Existing username-based login still works for both browser and native callers.
+    let named = value(
+        s.public("POST", "/auth/passkey/login")
+            .json(&json!({"Username": "admin"})),
+    )
+    .await;
+    let named_client = client_data("get", &named);
+    let mut named_auth_data = Sha256::digest("tv.example.com").to_vec();
+    named_auth_data.push(5); // UP + UV
+    named_auth_data.extend(2u32.to_be_bytes());
+    let named_sig: Signature = key.sign(
+        &[
+            named_auth_data.clone(),
+            Sha256::digest(&named_client).to_vec(),
+        ]
+        .concat(),
+    );
+    let mut named_payload = credential(
+        raw,
+        &named,
+        json!({
+            "authenticatorData": B64.encode(&named_auth_data),
+            "clientDataJSON": B64.encode(&named_client),
+            "signature": B64.encode(named_sig.to_der().as_bytes())
+        }),
+    );
+    named_payload["native"] = json!(true);
+    let named_resp = s
+        .public("POST", "/auth/passkey/finish")
+        .json(&named_payload)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(named_resp.status(), 200);
+    assert!(named_resp.headers().get("set-cookie").is_none());
+    let named_auth: V = named_resp.json().await.unwrap();
+    assert!(named_auth["AccessToken"].as_str().is_some());
+}
+
+#[test]
+fn invalid_passkey_association_config_is_rejected() {
+    let invalid_cases = [
+        json!({"apple_app_ids": [""]}),
+        json!({"apple_app_ids": ["no-dot"]}),
+        json!({"apple_app_ids": ["TEAM.with space"]}),
+        json!({"android_apps": [{"package_name": "", "sha256_cert_fingerprints": ["00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"]}]}),
+        json!({"android_apps": [{"package_name": "io.example.app", "sha256_cert_fingerprints": []}]}),
+        json!({"android_apps": [{"package_name": "io.example.app", "sha256_cert_fingerprints": ["not-hex"]}]}),
+        // 64 bytes of non-ASCII UTF-8 must fail cleanly without panicking on byte slicing.
+        json!({"android_apps": [{"package_name": "io.example.app", "sha256_cert_fingerprints": ["é".repeat(32)]}]}),
+    ];
+    for case in invalid_cases {
+        let bytes = serde_json::to_vec(&case).unwrap();
+        assert!(
+            parse_config(&bytes).is_err(),
+            "expected config rejection for {case}"
+        );
+    }
+}

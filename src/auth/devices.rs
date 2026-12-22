@@ -7,6 +7,7 @@ use subtle::ConstantTimeEq;
 #[serde(rename_all = "snake_case")]
 pub(super) enum Kind {
     PasskeyWeb,
+    PasskeyNative,
     OidcWeb,
     QuickConnect,
     AppPassword,
@@ -288,6 +289,11 @@ impl Db {
         self.native_login(a, r, &uid, Some(password_id), client)
     }
 
+    pub(super) fn native_passkey_login(&mut self, a: &App, r: &Call, uid: &str) -> Result {
+        let client = Client::native(r).defaults("Corrosion", "Device");
+        self.issue_native_session(a, r, uid, Kind::PasskeyNative, None, client)
+    }
+
     pub(super) fn native_login(
         &mut self,
         a: &App,
@@ -301,6 +307,18 @@ impl Db {
         } else {
             Kind::QuickConnect
         };
+        self.issue_native_session(a, r, uid, kind, app_password_id, client)
+    }
+
+    fn issue_native_session(
+        &mut self,
+        a: &App,
+        r: &Call,
+        uid: &str,
+        kind: Kind,
+        app_password_id: Option<String>,
+        client: Client,
+    ) -> Result {
         let token = self.issue(uid, kind, client)?;
         let device = self.devices.get_mut(&hash(&token)).ok_or(NO)?;
         device.app_password_id = app_password_id;

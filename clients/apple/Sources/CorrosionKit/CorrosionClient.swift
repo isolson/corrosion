@@ -21,12 +21,20 @@ public final class CorrosionClient: Sendable {
 
     public var host: String { baseURL.host ?? baseURL.absoluteString }
 
-    /// The page a phone opens to approve this device's code, port included.
+    /// Normalized base path (e.g. `"/jellyfin"` or `""`), with no trailing slash.
+    private var basePathPrefix: String {
+        let p = baseURL.path
+        let trimmed = p.hasSuffix("/") ? String(p.dropLast()) : p
+        return trimmed == "/" ? "" : trimmed
+    }
+
+    /// The page a phone opens to approve this device's code, port and base path included.
     public var connectAddress: String {
         var c = URLComponents()
         c.scheme = baseURL.scheme
         c.host = baseURL.host
         c.port = baseURL.port
+        c.path = basePathPrefix
         c.fragment = "/connect"
         return c.string ?? "\(baseURL.absoluteString)/#/connect"
     }
@@ -40,6 +48,7 @@ public final class CorrosionClient: Sendable {
         c.scheme = "https"
         c.host = baseURL.host
         c.port = baseURL.port
+        c.path = basePathPrefix
         c.fragment = "/connect?code=\(code)&return=corrosion"
         return c.url
     }
@@ -48,6 +57,10 @@ public final class CorrosionClient: Sendable {
 
     public func publicInfo() async throws -> PublicInfo {
         try await get("System/Info/Public")
+    }
+
+    public func quickConnectEnabled() async throws -> Bool {
+        try await get("QuickConnect/Enabled")
     }
 
     public func me() async throws -> User {
@@ -70,14 +83,28 @@ public final class CorrosionClient: Sendable {
         try await send("Users/AuthenticateByName", method: "POST", body: ["Username": username, "Pw": password])
     }
 
+    /// Starts a Corrosion passkey login ceremony. Pass nil `username` for discoverable (usernameless) passkeys.
+    public func passkeyLoginStart(username: String? = nil) async throws -> PasskeyLoginStart {
+        let body: [String: String] = username.map { ["Username": $0] } ?? [:]
+        return try await send("auth/passkey/login", method: "POST", body: body)
+    }
+
+    /// Completes a Corrosion passkey login and exchanges it for a native bearer token.
+    public func passkeyLoginFinish(_ assertion: PasskeyAssertion) async throws -> AuthResult {
+        try await send("auth/passkey/finish", method: "POST", body: assertion)
+    }
+
     // MARK: Catalog
+
+    /// Extra item fields Jellyfin omits from list endpoints unless requested (Corrosion ignores `Fields`).
+    private static let catalogFields = "Overview,Genres,DateCreated"
 
     public func items(type: ItemType? = nil, sortBy: String = "SortName", descending: Bool = false,
                       startIndex: Int = 0, limit: Int = 60, nameStartsWith: String? = nil, nameLessThan: String? = nil,
                       genreIds: [String] = [], favoritesOnly: Bool = false, seed: String? = nil) async throws -> ItemPage {
         var q: [String: String] = [
             "Recursive": "true", "SortBy": sortBy, "SortOrder": descending ? "Descending" : "Ascending",
-            "StartIndex": String(startIndex), "Limit": String(limit),
+            "StartIndex": String(startIndex), "Limit": String(limit), "Fields": Self.catalogFields,
         ]
         if let type { q["IncludeItemTypes"] = type.rawValue }
         if let nameStartsWith { q["NameStartsWith"] = nameStartsWith }
@@ -90,16 +117,18 @@ public final class CorrosionClient: Sendable {
     }
 
     public func latest(type: ItemType, limit: Int = 20) async throws -> [Item] {
-        try await get("Items/Latest", query: ["IncludeItemTypes": type.rawValue, "Limit": String(limit)])
+        try await get("Items/Latest", query: [
+            "IncludeItemTypes": type.rawValue, "Limit": String(limit), "Fields": Self.catalogFields,
+        ])
     }
 
     public func resume() async throws -> [Item] {
-        let page: ItemPage = try await get("UserItems/Resume")
+        let page: ItemPage = try await get("UserItems/Resume", query: ["Fields": Self.catalogFields])
         return page.items
     }
 
     public func nextUp() async throws -> [Item] {
-        let page: ItemPage = try await get("Shows/NextUp")
+        let page: ItemPage = try await get("Shows/NextUp", query: ["Fields": Self.catalogFields])
         return page.items
     }
 
@@ -113,12 +142,12 @@ public final class CorrosionClient: Sendable {
     }
 
     public func episodes(seriesId: String) async throws -> [Item] {
-        let page: ItemPage = try await get("Shows/\(seriesId)/Episodes")
+        let page: ItemPage = try await get("Shows/\(seriesId)/Episodes", query: ["Fields": Self.catalogFields])
         return page.items
     }
 
     public func similar(_ id: String) async throws -> [Item] {
-        let page: ItemPage = try await get("Items/\(id)/Similar", query: ["Limit": "12"])
+        let page: ItemPage = try await get("Items/\(id)/Similar", query: ["Limit": "12", "Fields": Self.catalogFields])
         return page.items
     }
 
@@ -128,11 +157,21 @@ public final class CorrosionClient: Sendable {
     }
 
     public func setPlayed(_ played: Bool, itemId: String, userId: String) async throws {
-        try await sendEmpty("Users/\(userId)/PlayedItems/\(itemId)", method: played ? "POST" : "DELETE")
+        let method = played ? "POST" : "DELETE"
+        do {
+            try await sendEmpty("UserPlayedItems/\(itemId)", method: method)
+        } catch CorrosionError.notFound {
+            try await sendEmpty("Users/\(userId)/PlayedItems/\(itemId)", method: method)
+        }
     }
 
     public func setFavorite(_ favorite: Bool, itemId: String, userId: String) async throws {
-        try await sendEmpty("Users/\(userId)/FavoriteItems/\(itemId)", method: favorite ? "POST" : "DELETE")
+        let method = favorite ? "POST" : "DELETE"
+        do {
+            try await sendEmpty("UserFavoriteItems/\(itemId)", method: method)
+        } catch CorrosionError.notFound {
+            try await sendEmpty("Users/\(userId)/FavoriteItems/\(itemId)", method: method)
+        }
     }
 
     public func refreshLibrary() async throws {
@@ -140,7 +179,15 @@ public final class CorrosionClient: Sendable {
     }
 
     public func refreshLiveTv() async throws {
-        try await sendEmpty("LiveTv/Refresh", method: "POST")
+        do {
+            try await sendEmpty("LiveTv/Refresh", method: "POST")
+        } catch CorrosionError.notFound {
+            let tasks: [ScheduledTask] = try await get("ScheduledTasks")
+            guard let guide = tasks.first(where: { $0.key?.caseInsensitiveCompare("RefreshGuide") == .orderedSame }) else {
+                throw CorrosionError.notFound
+            }
+            try await sendEmpty("ScheduledTasks/Running/\(guide.id)", method: "POST")
+        }
     }
 
     // MARK: Artwork
@@ -188,28 +235,52 @@ public final class CorrosionClient: Sendable {
 
     // MARK: Playback
 
-    /// Negotiates direct play and builds the stream URL. Throws `.incompatible`
-    /// when the device cannot play the file.
+    /// Negotiates playback and builds the stream URL. Uses direct play when supported
+    /// (Corrosion's `DirectStreamUrl` or Jellyfin's `SupportsDirectPlay`), falls back to
+    /// Jellyfin's HLS `TranscodingUrl` when offered, and throws `.incompatible` otherwise.
     public func presentation(for item: Item, profile: DeviceProfile = .apple, fromStart: Bool = false) async throws -> Presentation {
         let start: Ticks = fromStart ? 0 : item.positionTicks
         let request = PlaybackInfoRequest(deviceProfile: profile, startTimeTicks: start > 0 ? start : nil)
         let info: PlaybackInfoResponse = try await send("Items/\(item.id)/PlaybackInfo", method: "POST", body: request)
         guard info.errorCode == nil, let source = info.mediaSources.first else { throw CorrosionError.incompatible }
-        let path = source.directStreamUrl ?? "/Videos/\(item.id)/stream?Static=true"
-        guard let url = absolute(path, extra: token.map { ["api_key": $0] } ?? [:]) else { throw CorrosionError.invalidURL }
+        let directAllowed: Bool = {
+            if source.supportsDirectPlay == true || source.supportsDirectStream == true { return true }
+            if source.supportsDirectPlay == false || source.supportsDirectStream == false { return false }
+            return true // Both omitted (Corrosion direct-play response).
+        }()
+        let path: String
+        if let direct = source.directStreamUrl, !direct.isEmpty, directAllowed {
+            path = direct
+        } else if source.supportsDirectPlay == true {
+            var q = "Static=true&MediaSourceId=\(source.id ?? item.id)&DeviceId=\(identity.deviceId)"
+            if let playSessionId = info.playSessionId, !playSessionId.isEmpty {
+                q += "&PlaySessionId=\(playSessionId)"
+            }
+            path = "/Videos/\(item.id)/stream?\(q)"
+        } else if let transcode = source.transcodingUrl, !transcode.isEmpty {
+            path = transcode
+        } else {
+            throw CorrosionError.incompatible
+        }
+        let tokenExtra = token.map { ["api_key": $0] } ?? [:]
+        guard let url = absolute(path, extra: tokenExtra) else { throw CorrosionError.invalidURL }
         // A subtitle with a DeliveryUrl is deliverable as WebVTT, sidecar or embedded text.
-        let subtitles = source.mediaStreams.filter { $0.type == "Subtitle" && $0.deliveryUrl != nil }
+        let subtitles = source.mediaStreams.filter { $0.type == "Subtitle" && !($0.deliveryUrl ?? "").isEmpty }
             .compactMap { stream -> SubtitleTrack? in
-                guard let delivery = stream.deliveryUrl, let url = absolute(delivery, extra: token.map { ["api_key": $0] } ?? [:]) else { return nil }
+                guard let delivery = stream.deliveryUrl, let url = absolute(delivery, extra: tokenExtra) else { return nil }
                 return SubtitleTrack(id: stream.index, label: stream.label, url: url)
             }
         return Presentation(item: item, url: url, startTicks: start, playSessionId: info.playSessionId,
                             mediaSourceId: source.id, subtitles: subtitles)
     }
 
-    /// Tunes a channel. The lease in the returned URL authorizes the playlist.
+    /// Tunes a channel. Corrosion returns a lease-authorized `/Videos/{id}/live.m3u8` in `TranscodingUrl`
+    /// and `Path`; Jellyfin returns an HLS `TranscodingUrl` when direct play/stream are disabled.
     public func tune(_ channel: Item, profile: DeviceProfile = .apple) async throws -> LiveTune {
-        let request = PlaybackInfoRequest(deviceProfile: profile, startTimeTicks: nil)
+        let request = PlaybackInfoRequest(
+            deviceProfile: profile, startTimeTicks: nil, autoOpenLiveStream: true,
+            enableDirectPlay: false, enableDirectStream: false, enableTranscoding: true
+        )
         let info: PlaybackInfoResponse
         do {
             info = try await send("Items/\(channel.id)/PlaybackInfo", method: "POST", body: request)
@@ -219,8 +290,25 @@ public final class CorrosionClient: Sendable {
             // On a tune, 429 means every provider slot is busy, not too many sign-in attempts.
             throw CorrosionError.channelUnavailable
         }
-        guard let source = info.mediaSources.first, let lease = source.liveStreamId,
-              let path = source.path, let url = absolute(path, extra: [:]) else {
+        guard let source = info.mediaSources.first, let lease = source.liveStreamId else {
+            throw CorrosionError.channelUnavailable
+        }
+        let tokenExtra = token.map { ["api_key": $0] } ?? [:]
+        let resolved: URL?
+        if let transcode = source.transcodingUrl, !transcode.isEmpty {
+            let extra = transcode.contains("/live.m3u8") ? [:] : tokenExtra
+            resolved = absolute(transcode, extra: extra)
+        } else if let path = source.path, path.hasPrefix("/") {
+            resolved = absolute(path, extra: [:])
+        } else if let direct = source.directStreamUrl, !direct.isEmpty {
+            let extra = direct.contains("LiveStreamId=") ? [:] : tokenExtra
+            resolved = absolute(direct, extra: extra)
+        } else {
+            resolved = nil
+        }
+        guard let url = resolved else {
+            // Release the allocated server lease before throwing so a failed URL resolution never leaks a slot.
+            await Task { try? await self.closeLiveStream(lease) }.value
             throw CorrosionError.channelUnavailable
         }
         return LiveTune(channel: channel, leaseId: lease, url: url, playSessionId: info.playSessionId)
@@ -250,12 +338,14 @@ public final class CorrosionClient: Sendable {
     }
 
     public func airingPrograms() async throws -> [Item] {
-        let page: ItemPage = try await get("LiveTv/Programs", query: ["IsAiring": "true"])
+        let page: ItemPage = try await get("LiveTv/Programs", query: ["IsAiring": "true", "Fields": "Overview"])
         return page.items
     }
 
     public func upcomingPrograms(from date: Date, limit: Int) async throws -> [Item] {
-        let page: ItemPage = try await get("LiveTv/Programs", query: ["MinStartDate": Format.rfc3339(date), "Limit": String(limit)])
+        let page: ItemPage = try await get("LiveTv/Programs", query: [
+            "MinStartDate": Format.rfc3339(date), "Limit": String(limit), "Fields": "Overview",
+        ])
         return page.items
     }
 
@@ -265,7 +355,7 @@ public final class CorrosionClient: Sendable {
         while true {
             let page: ItemPage = try await get("LiveTv/Programs", query: [
                 "MinEndDate": Format.rfc3339(start), "MaxStartDate": Format.rfc3339(end),
-                "StartIndex": String(out.count), "Limit": String(pageSize),
+                "StartIndex": String(out.count), "Limit": String(pageSize), "Fields": "Overview",
             ])
             out += page.items
             if page.items.isEmpty || out.count >= page.totalRecordCount { return out }
@@ -283,14 +373,56 @@ public final class CorrosionClient: Sendable {
         return c.url!
     }
 
-    /// Resolves a server-relative path like `/Videos/x/stream?Static=true` and appends extra query items.
+    /// Resolves a server-relative path like `/Videos/x/stream?Static=true` against `baseURL`
+    /// (preserving any reverse-proxy subpath) and appends extra query items that are not already set.
     func absolute(_ path: String, extra: [String: String]) -> URL? {
-        guard let relative = URL(string: path, relativeTo: baseURL),
-              var c = URLComponents(url: relative.absoluteURL, resolvingAgainstBaseURL: false) else { return nil }
-        if !extra.isEmpty {
-            c.queryItems = (c.queryItems ?? []) + extra.map { URLQueryItem(name: $0.key, value: $0.value) }
+        let target: URLComponents?
+        if path.hasPrefix("http://") || path.hasPrefix("https://") {
+            target = URLComponents(string: path)
+        } else {
+            let prefix = basePathPrefix
+            let joined: String
+            if prefix.isEmpty {
+                joined = path.hasPrefix("/") ? path : "/" + path
+            } else if path.hasPrefix(prefix + "/") || path == prefix {
+                joined = path
+            } else {
+                joined = prefix + (path.hasPrefix("/") ? path : "/" + path)
+            }
+            target = URL(string: joined, relativeTo: baseURL).flatMap {
+                URLComponents(url: $0.absoluteURL, resolvingAgainstBaseURL: false)
+            }
+        }
+        guard var c = target else { return nil }
+        if !extra.isEmpty, isSameOrigin(c) {
+            let existing = Set((c.queryItems ?? []).map { $0.name.lowercased() })
+            let added = extra.sorted { $0.key < $1.key }
+                .filter { !existing.contains($0.key.lowercased()) }
+                .map { URLQueryItem(name: $0.key, value: $0.value) }
+            if !added.isEmpty {
+                c.queryItems = (c.queryItems ?? []) + added
+            }
         }
         return c.url
+    }
+
+    private func isSameOrigin(_ target: URLComponents) -> Bool {
+        guard let base = URLComponents(url: baseURL, resolvingAgainstBaseURL: false) else { return false }
+        let baseScheme = base.scheme?.lowercased()
+        let targetScheme = target.scheme?.lowercased()
+        guard baseScheme == targetScheme,
+              base.host?.lowercased() == target.host?.lowercased() else {
+            return false
+        }
+        func effectivePort(_ comps: URLComponents) -> Int? {
+            if let port = comps.port { return port }
+            switch comps.scheme?.lowercased() {
+            case "https": return 443
+            case "http": return 80
+            default: return nil
+            }
+        }
+        return effectivePort(base) == effectivePort(target)
     }
 
     /// Shared immutable Foundation codecs (Sendable & thread-safe when configuration is never mutated).

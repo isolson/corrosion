@@ -57,6 +57,7 @@ public struct MediaStream: Codable, Hashable, Sendable {
     public var isExternal: Bool
     public var isDefault: Bool
     public var isForced: Bool
+    public var deliveryMethod: String?
     public var deliveryUrl: String?
 
     enum CodingKeys: String, CodingKey {
@@ -68,6 +69,7 @@ public struct MediaStream: Codable, Hashable, Sendable {
         case isExternal = "IsExternal"
         case isDefault = "IsDefault"
         case isForced = "IsForced"
+        case deliveryMethod = "DeliveryMethod"
         case deliveryUrl = "DeliveryUrl"
     }
 
@@ -81,11 +83,13 @@ public struct MediaStream: Codable, Hashable, Sendable {
         isExternal = try c.decodeIfPresent(Bool.self, forKey: .isExternal) ?? false
         isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
         isForced = try c.decodeIfPresent(Bool.self, forKey: .isForced) ?? false
+        deliveryMethod = try c.decodeIfPresent(String.self, forKey: .deliveryMethod)
         deliveryUrl = try c.decodeIfPresent(String.self, forKey: .deliveryUrl)
     }
 
     public init(index: Int, type: String, codec: String? = nil, language: String? = nil, displayTitle: String? = nil,
-                isExternal: Bool = false, isDefault: Bool = false, isForced: Bool = false, deliveryUrl: String? = nil) {
+                isExternal: Bool = false, isDefault: Bool = false, isForced: Bool = false,
+                deliveryMethod: String? = nil, deliveryUrl: String? = nil) {
         self.index = index
         self.type = type
         self.codec = codec
@@ -94,6 +98,7 @@ public struct MediaStream: Codable, Hashable, Sendable {
         self.isExternal = isExternal
         self.isDefault = isDefault
         self.isForced = isForced
+        self.deliveryMethod = deliveryMethod
         self.deliveryUrl = deliveryUrl
     }
 
@@ -174,6 +179,10 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         case chapters = "Chapters", isFolder = "IsFolder", dateCreated = "DateCreated"
         case number = "Number", channelId = "ChannelId", startDate = "StartDate", endDate = "EndDate"
         case tags = "Tags", itemId = "ItemId"
+        // Jellyfin SearchHint flat fields.
+        case primaryImageTag = "PrimaryImageTag", thumbImageTag = "ThumbImageTag"
+        case backdropImageTag = "BackdropImageTag", backdropImageItemId = "BackdropImageItemId"
+        case series = "Series"
     }
 
     public init(from decoder: Decoder) throws {
@@ -192,12 +201,34 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
         seriesId = try c.decodeIfPresent(String.self, forKey: .seriesId)
         seriesName = try c.decodeIfPresent(String.self, forKey: .seriesName)
+            ?? c.decodeIfPresent(String.self, forKey: .series)
         seasonId = try c.decodeIfPresent(String.self, forKey: .seasonId)
-        imageTags = try c.decodeIfPresent([String: String].self, forKey: .imageTags) ?? [:]
-        backdropImageTags = try c.decodeIfPresent([String].self, forKey: .backdropImageTags) ?? []
-        parentBackdropItemId = try c.decodeIfPresent(String.self, forKey: .parentBackdropItemId)
-        parentBackdropImageTags = try c.decodeIfPresent([String].self, forKey: .parentBackdropImageTags) ?? []
-        imageBlurHashes = try c.decodeIfPresent([String: [String: String]].self, forKey: .imageBlurHashes) ?? [:]
+        var tagsMap = (try c.decodeIfPresent([String: String?].self, forKey: .imageTags) ?? [:]).compactMapValues { $0 }
+        if tagsMap["Primary"] == nil, let primary = try c.decodeIfPresent(String.self, forKey: .primaryImageTag), !primary.isEmpty {
+            tagsMap["Primary"] = primary
+        }
+        if tagsMap["Thumb"] == nil, let thumb = try c.decodeIfPresent(String.self, forKey: .thumbImageTag), !thumb.isEmpty {
+            tagsMap["Thumb"] = thumb
+        }
+        imageTags = tagsMap
+        var backdrops = try c.decodeIfPresent([String].self, forKey: .backdropImageTags) ?? []
+        var pBackdropId = try c.decodeIfPresent(String.self, forKey: .parentBackdropItemId)
+        var pBackdrops = try c.decodeIfPresent([String].self, forKey: .parentBackdropImageTags) ?? []
+        if backdrops.isEmpty && pBackdrops.isEmpty,
+           let hintBackdrop = try c.decodeIfPresent(String.self, forKey: .backdropImageTag), !hintBackdrop.isEmpty {
+            let hintBackdropItem = try c.decodeIfPresent(String.self, forKey: .backdropImageItemId)
+            if let hintBackdropItem, !hintBackdropItem.isEmpty, hintBackdropItem != id {
+                pBackdropId = pBackdropId ?? hintBackdropItem
+                pBackdrops = [hintBackdrop]
+            } else {
+                backdrops = [hintBackdrop]
+            }
+        }
+        backdropImageTags = backdrops
+        parentBackdropItemId = pBackdropId
+        parentBackdropImageTags = pBackdrops
+        let rawHashes = try c.decodeIfPresent([String: [String: String?]?].self, forKey: .imageBlurHashes) ?? [:]
+        imageBlurHashes = rawHashes.compactMapValues { $0?.compactMapValues { $0 } }
         userData = try c.decodeIfPresent(UserData.self, forKey: .userData)
         mediaStreams = try c.decodeIfPresent([MediaStream].self, forKey: .mediaStreams) ?? []
         chapters = try c.decodeIfPresent([Chapter].self, forKey: .chapters) ?? []

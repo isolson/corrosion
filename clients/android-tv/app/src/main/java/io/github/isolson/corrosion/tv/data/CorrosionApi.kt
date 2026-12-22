@@ -103,6 +103,7 @@ class CorrosionApi(
     private val http: OkHttpClient = defaultHttpClient(),
 ) {
     val baseUrl: String = normalizeServer(server)
+    val deviceId: String get() = client.deviceId
     private val base: HttpUrl = baseUrl.toHttpUrl()
 
     private fun url(path: String, query: List<Pair<String, String>>): HttpUrl {
@@ -165,6 +166,11 @@ class CorrosionApi(
         sendAndDecode(CorrosionJson.serializersModule.serializer(), "GET", path, q.toList())
 
     // ---- auth ----
+    suspend fun publicInfo(): PublicInfo = get("/System/Info/Public")
+
+    suspend fun quickConnectEnabled(): Boolean =
+        send("GET", "/QuickConnect/Enabled").trim().equals("true", ignoreCase = true)
+
     suspend fun initiateQuickConnect(): QuickConnectState =
         sendAndDecode(QuickConnectState.serializer(), "POST", "/QuickConnect/Initiate")
 
@@ -190,28 +196,67 @@ class CorrosionApi(
             },
         )
 
+    suspend fun passkeyLoginStart(username: String? = null): PasskeyLoginStart =
+        sendAndDecode(
+            PasskeyLoginStart.serializer(),
+            "POST",
+            "/auth/passkey/login",
+            body = buildJsonObject {
+                if (!username.isNullOrEmpty()) put("Username", username)
+            },
+        )
+
+    suspend fun passkeyLoginFinish(flow: String, credential: JsonObject): AuthResult =
+        sendAndDecode(
+            AuthResult.serializer(),
+            "POST",
+            "/auth/passkey/finish",
+            body = buildJsonObject {
+                put("flow", flow)
+                put("native", true)
+                put("credential", credential)
+            },
+        )
+
     suspend fun me(): User = get("/Users/Me")
 
     // ---- catalog ----
-    suspend fun items(vararg q: Pair<String, String>): ItemsPage = get("/Items", *q)
+    private val catalogFields = "Overview,Genres,DateCreated"
+
+    suspend fun items(vararg q: Pair<String, String>): ItemsPage {
+        val params = if (q.any { it.first.equals("Fields", ignoreCase = true) }) q.toList()
+        else q.toList() + ("Fields" to catalogFields)
+        return sendAndDecode(CorrosionJson.serializersModule.serializer(), "GET", "/Items", params)
+    }
     suspend fun latest(type: String, limit: Int = 20): List<Item> =
-        get("/Items/Latest", "IncludeItemTypes" to type, "Limit" to "$limit")
-    suspend fun resume(): ItemsPage = get("/UserItems/Resume")
+        get("/Items/Latest", "IncludeItemTypes" to type, "Limit" to "$limit", "Fields" to catalogFields)
+    suspend fun resume(): ItemsPage = get("/UserItems/Resume", "Fields" to catalogFields)
     suspend fun nextUp(seriesId: String? = null): ItemsPage =
-        if (seriesId == null) get("/Shows/NextUp") else get("/Shows/NextUp", "SeriesId" to seriesId)
+        if (seriesId == null) get("/Shows/NextUp", "Fields" to catalogFields)
+        else get("/Shows/NextUp", "SeriesId" to seriesId, "Fields" to catalogFields)
     suspend fun item(id: String): Item = get("/Items/$id")
     suspend fun seasons(seriesId: String): ItemsPage = get("/Shows/$seriesId/Seasons")
-    suspend fun episodes(seriesId: String): ItemsPage = get("/Shows/$seriesId/Episodes")
-    suspend fun similar(id: String): ItemsPage = get("/Items/$id/Similar", "Limit" to "20")
+    suspend fun episodes(seriesId: String): ItemsPage = get("/Shows/$seriesId/Episodes", "Fields" to catalogFields)
+    suspend fun similar(id: String): ItemsPage = get("/Items/$id/Similar", "Limit" to "20", "Fields" to catalogFields)
     suspend fun search(term: String): List<Item> =
-        get<SearchHints>("/Search/Hints", "SearchTerm" to term, "Limit" to "36").hints
+        get<SearchHints>("/Search/Hints", "SearchTerm" to term, "Limit" to "36").hints.mapNotNull { it.toItem() }
 
     suspend fun setPlayed(userId: String, id: String, played: Boolean) {
-        send(if (played) "POST" else "DELETE", "/Users/$userId/PlayedItems/$id")
+        val method = if (played) "POST" else "DELETE"
+        try {
+            send(method, "/UserPlayedItems/$id")
+        } catch (e: ApiException) {
+            if (e.code == 404) send(method, "/Users/$userId/PlayedItems/$id") else throw e
+        }
     }
 
     suspend fun setFavorite(userId: String, id: String, favorite: Boolean) {
-        send(if (favorite) "POST" else "DELETE", "/Users/$userId/FavoriteItems/$id")
+        val method = if (favorite) "POST" else "DELETE"
+        try {
+            send(method, "/UserFavoriteItems/$id")
+        } catch (e: ApiException) {
+            if (e.code == 404) send(method, "/Users/$userId/FavoriteItems/$id") else throw e
+        }
     }
 
     // ---- playback ----
@@ -224,9 +269,9 @@ class CorrosionApi(
 
     // ---- live ----
     suspend fun channels(): List<Item> = get<ItemsPage>("/LiveTv/Channels").items
-    suspend fun programsAiring(): List<Item> = get<ItemsPage>("/LiveTv/Programs", "IsAiring" to "true").items
+    suspend fun programsAiring(): List<Item> = get<ItemsPage>("/LiveTv/Programs", "IsAiring" to "true", "Fields" to "Overview").items
     suspend fun programsUpcoming(minStart: String, limit: Int): List<Item> =
-        get<ItemsPage>("/LiveTv/Programs", "MinStartDate" to minStart, "Limit" to "$limit").items
+        get<ItemsPage>("/LiveTv/Programs", "MinStartDate" to minStart, "Limit" to "$limit", "Fields" to "Overview").items
 
     /** Every programme on any channel that overlaps [[start], [end]], fetched in pages. */
     suspend fun programs(start: String, end: String, pageSize: Int = 1000): List<Item> {
@@ -234,7 +279,8 @@ class CorrosionApi(
         while (true) {
             val page = get<ItemsPage>(
                 "/LiveTv/Programs",
-                "MinEndDate" to start, "MaxStartDate" to end, "StartIndex" to "${out.size}", "Limit" to "$pageSize",
+                "MinEndDate" to start, "MaxStartDate" to end, "StartIndex" to "${out.size}",
+                "Limit" to "$pageSize", "Fields" to "Overview",
             )
             out += page.items
             if (page.items.isEmpty() || out.size >= page.total) return out
@@ -246,15 +292,46 @@ class CorrosionApi(
     }
 
     // ---- URLs ----
-    /** Resolve a server-relative path ("/Videos/...") against the base, keeping any path prefix. */
-    fun absolute(path: String): String =
-        if (path.startsWith("http://") || path.startsWith("https://")) path else baseUrl + "/" + path.trimStart('/')
+    /**
+     * Resolve a server-relative path ("/Videos/...") or absolute URL against the base,
+     * preserving any reverse-proxy path prefix at most once.
+     */
+    fun absolute(path: String): String {
+        resolveHttpUrl(path)?.let { return it.toString() }
+        return baseUrl + "/" + path.trimStart('/')
+    }
 
-    /** System players send no headers, so the token rides in `api_key`. */
+    /**
+     * System players send no headers, so the token rides in `api_key` — only for same-origin
+     * destinations and only when `api_key` is not already present as a query parameter.
+     */
     fun withApiKey(path: String): String {
+        val resolved = resolveHttpUrl(path) ?: return absolute(path)
+        val base = baseUrl.toHttpUrlOrNull() ?: return resolved.toString()
+        val sameOrigin = resolved.scheme.equals(base.scheme, ignoreCase = true) &&
+            resolved.host.equals(base.host, ignoreCase = true) &&
+            resolved.port == base.port
         val t = token().orEmpty()
-        val sep = if ('?' in path) '&' else '?'
-        return absolute(path) + sep + "api_key=" + t
+        if (!sameOrigin || t.isEmpty()) return resolved.toString()
+        if (resolved.queryParameterNames.any { it.equals("api_key", ignoreCase = true) }) {
+            return resolved.toString()
+        }
+        return resolved.newBuilder().addQueryParameter("api_key", t).build().toString()
+    }
+
+    private fun resolveHttpUrl(path: String): HttpUrl? {
+        if (path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true)) {
+            return path.toHttpUrlOrNull()
+        }
+        val base = baseUrl.toHttpUrlOrNull() ?: return null
+        val prefix = base.encodedPath.trimEnd('/')
+        val normalized = if (path.startsWith("/")) path else "/$path"
+        val joined = when {
+            prefix.isEmpty() -> normalized
+            normalized == prefix || normalized.startsWith("$prefix/") || normalized.startsWith("$prefix?") -> normalized
+            else -> prefix + normalized
+        }
+        return base.resolve(joined)
     }
 
     fun imageUrl(

@@ -30,12 +30,34 @@ final class LibraryModel {
         await loadMore()
     }
 
+    /// Pull-to-refresh: fetches page 0 fresh without clearing existing posters until the reply arrives.
+    func refresh() async {
+        generation += 1
+        let mine = generation
+        loading = true
+        defer { if mine == generation { loading = false } }
+        do {
+            let page = try await account.client.items(
+                type: tab.itemType, sortBy: "SortName", startIndex: 0, limit: 60,
+                nameStartsWith: letter == "All" || letter == "#" ? nil : letter,
+                nameLessThan: letter == "#" ? "A" : nil
+            )
+            guard mine == generation else { return }
+            items = HomeComposer.titles(page.items)
+            total = page.totalRecordCount
+            error = nil
+        } catch {
+            guard mine == generation else { return }
+            self.error = "Couldn't load your library."
+        }
+    }
+
     func loadMore() async {
         guard !loading else { return }
         loading = true
         generation += 1
         let mine = generation
-        defer { loading = false }
+        defer { if mine == generation { loading = false } }
         do {
             let page = try await account.client.items(
                 type: tab.itemType, sortBy: "SortName", startIndex: items.count, limit: 60,
@@ -58,6 +80,7 @@ struct LibraryGridView: View {
     var account: SessionModel.Account
     @State private var model: LibraryModel
     @Environment(SessionModel.self) private var session
+    @Environment(PlaybackCoordinator.self) private var playback
 
     init(tab: LibraryTab, account: SessionModel.Account) {
         self.tab = tab
@@ -72,7 +95,7 @@ struct LibraryGridView: View {
     var body: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 20) {
-                Text("All \(tab.title)").font(Theme.display(Theme.heroTitle * 0.66)).foregroundStyle(Theme.text)
+                Text("All \(tab.title)").themeFont(Theme.heroTitle * 0.66, weight: .bold, relativeTo: .title).foregroundStyle(Theme.text)
                     .padding(.horizontal, Theme.safeInset).padding(.top, 24)
                 letters
                 if let error = model.error, model.items.isEmpty {
@@ -86,10 +109,12 @@ struct LibraryGridView: View {
                                 VStack(alignment: .leading, spacing: 8) {
                                     ArtworkImage(url: account.client.posterURL(item), blurHash: item.blurHash(kind: .primary), fallbackTitle: item.name, aspect: 2 / 3)
                                         .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
-                                    Text(item.name).font(.system(size: Theme.caption, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                                    Text(item.name).themeFont(Theme.caption, weight: .semibold, relativeTo: .caption).foregroundStyle(Theme.text).lineLimit(1)
+                                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
                                 }
                             }
                             .cardStyle()
+                            .itemContextMenu(item)
                             .onAppear {
                                 if item.id == model.items.last?.id, model.hasMore { Task { await model.loadMore() } }
                             }
@@ -101,9 +126,14 @@ struct LibraryGridView: View {
             }
             .padding(.bottom, Theme.sectionGap)
         }
+        .refreshable { await model.refresh() }
         .scrollIndicators(.hidden)
         .background(Theme.canvas.ignoresSafeArea())
         .task { if model.items.isEmpty { await model.loadMore() } }
+        .onChange(of: playback.generation) { _, _ in
+            guard !model.items.isEmpty else { return }
+            Task { await model.refresh() }
+        }
     }
 
     private var letters: some View {
@@ -120,6 +150,7 @@ struct LibraryGridView: View {
         .scrollIndicators(.hidden)
         .scrollClipDisabled()
         .focusSectionIfAvailable()
+        .haptic(.selection, trigger: model.letter)
         .accessibilityLabel("Jump to letter")
     }
 }

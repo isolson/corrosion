@@ -348,6 +348,9 @@ pub fn art_dir(state: &Path) -> PathBuf {
 pub fn thumb_dir(state: &Path) -> PathBuf {
     state_dir(state).join("thumb-cache")
 }
+pub fn subtitle_dir(state: &Path) -> PathBuf {
+    state_dir(state).join("subtitle-cache")
+}
 #[derive(Default)]
 pub struct Imported {
     items: Map<String, Meta>,
@@ -671,6 +674,7 @@ fn build(
                 streams.push(json!({
                     "Type": "Subtitle",
                     "IsExternal": true,
+                    "IsTextSubtitleStream": true,
                     "Codec": e,
                     "Language": stem(&file).strip_prefix(stem(p)).unwrap().trim_start_matches('.'),
                     "DeliveryMethod": "External",
@@ -683,6 +687,14 @@ fn build(
             s["Index"] = json!(i);
             if let Some(c) = s["Codec"].as_str() {
                 s["Codec"] = json!(container::codec(c, None))
+            }
+            if s["Type"] == "Subtitle" && s["IsExternal"] == false {
+                s["DisplayTitle"] = json!(subtitle_title(s));
+            }
+            // Embedded text converts to WebVTT on request. Image subtitles cannot.
+            if s["IsExternal"] == false && s["IsTextSubtitleStream"] == true {
+                s["DeliveryMethod"] = json!("External");
+                s["DeliveryUrl"] = json!(format!("/Videos/{k}/{k}/Subtitles/{i}/Stream.vtt"));
             }
         }
         let size = Some(meta.len());
@@ -745,6 +757,22 @@ fn build(
         modified: media.and_then(|m| m.0.modified().ok()),
         search: Default::default(),
     }
+}
+// Title or language, then Forced, then codec: "Commentary - Forced - SUBRIP".
+fn subtitle_title(s: &V) -> String {
+    let name = s["Title"]
+        .as_str()
+        .or(s["Language"].as_str())
+        .filter(|n| !n.is_empty() && *n != "und")
+        .unwrap_or("Unknown");
+    let forced = (s["IsForced"] == true).then_some("Forced");
+    let codec = s["Codec"].as_str().unwrap_or_default().to_uppercase();
+    [Some(name), forced, Some(codec.as_str())]
+        .into_iter()
+        .flatten()
+        .filter(|p| !p.is_empty())
+        .collect::<Vec<_>>()
+        .join(" - ")
 }
 const MEDIA: [&str; 7] = ["mp4", "mkv", "mov", "m4v", "webm", "avi", "ts"];
 // Cold probes in flight. Enough to hide NFS latency without flooding the server.
@@ -1155,7 +1183,7 @@ fn cover(items: &mut [Item], root: &Path, art: &Path) {
     }
 }
 // Bump when probe output changes so old entries are discarded.
-const CACHE_VERSION: u32 = 1;
+const CACHE_VERSION: u32 = 2;
 #[derive(Serialize, Deserialize)]
 struct Cache<I, P, N> {
     version: u32,
@@ -1467,23 +1495,8 @@ pub struct Art {
     pub(crate) gate: Arc<tokio::sync::Mutex<()>>,
 }
 impl Art {
-    // A thumb-cache path that is not a directory, such as a symlink, disables the disk cache.
     pub fn new(state: &Path) -> Self {
-        use std::os::unix::fs::DirBuilderExt;
-        let dir = thumb_dir(state);
-        let _ = fs::DirBuilder::new().mode(0o700).create(&dir);
-        let disk = dir
-            .symlink_metadata()
-            .is_ok_and(|m| m.is_dir())
-            .then(|| dir.canonicalize().ok())
-            .flatten()
-            .map(|dir| {
-                Arc::new(Thumbs {
-                    dir,
-                    cap: THUMB_CACHE.into(),
-                    used: Default::default(),
-                })
-            });
+        let disk = Thumbs::open(thumb_dir(state), THUMB_CACHE);
         Self {
             jobs: Arc::new(tokio::sync::Semaphore::new(ART_JOBS)),
             cache: Default::default(),
@@ -1577,10 +1590,29 @@ pub(crate) struct Thumbs {
     used: Mutex<Option<u64>>,
 }
 impl Thumbs {
-    fn get(&self, name: &str) -> Option<(&'static str, Bytes)> {
+    // A private directory under the state directory. A path that is not a
+    // directory, such as a symlink, disables the disk cache.
+    fn open(dir: PathBuf, cap: u64) -> Option<Arc<Self>> {
+        use std::os::unix::fs::DirBuilderExt;
+        let _ = fs::DirBuilder::new().mode(0o700).create(&dir);
+        let dir = dir
+            .symlink_metadata()
+            .is_ok_and(|m| m.is_dir())
+            .then(|| dir.canonicalize().ok())??;
+        Some(Arc::new(Thumbs {
+            dir,
+            cap: cap.into(),
+            used: Default::default(),
+        }))
+    }
+    fn read(&self, name: &str) -> Option<Vec<u8>> {
         let mut data = vec![];
         std::io::Read::read_to_end(&mut open(&self.dir, &self.dir.join(name)).ok()?, &mut data)
             .ok()?;
+        Some(data)
+    }
+    fn get(&self, name: &str) -> Option<(&'static str, Bytes)> {
+        let data = self.read(name)?;
         let mime = match image::guess_format(&data).ok()? {
             image::ImageFormat::Png => "image/png",
             image::ImageFormat::WebP => "image/webp",
@@ -1628,6 +1660,128 @@ impl Thumbs {
             }
         }
         total
+    }
+}
+// Embedded text subtitles as WebVTT. One pass over a file converts every text
+// track. Results live in the subtitle cache under the state directory, named
+// by a hash of the file version and stream index, never beside the media.
+// A few files are read at once, and requests for one file share one pass.
+const SUB_JOBS: usize = 2;
+const SUB_CACHE: u64 = 64 << 20;
+pub struct Subs {
+    jobs: Arc<tokio::sync::Semaphore>,
+    reading: Reading,
+    disk: Option<Arc<Thumbs>>,
+    // Passes started. Tests hold `gate` to keep passes running.
+    #[cfg(test)]
+    pub(crate) passes: Arc<std::sync::atomic::AtomicUsize>,
+    #[cfg(test)]
+    pub(crate) gate: Arc<tokio::sync::Mutex<()>>,
+}
+type Reading = Arc<Mutex<Map<String, Arc<tokio::sync::Mutex<()>>>>>;
+// Removes its own lock from `reading`, even if the request is abandoned.
+struct Held(Reading, String, Arc<tokio::sync::Mutex<()>>);
+impl Drop for Held {
+    fn drop(&mut self) {
+        let mut reading = self.0.lock().unwrap();
+        if reading
+            .get(&self.1)
+            .is_some_and(|l| Arc::ptr_eq(l, &self.2))
+        {
+            reading.remove(&self.1);
+        }
+    }
+}
+impl Subs {
+    pub fn new(state: &Path) -> Self {
+        Self {
+            jobs: Arc::new(tokio::sync::Semaphore::new(SUB_JOBS)),
+            reading: Default::default(),
+            disk: Thumbs::open(subtitle_dir(state), SUB_CACHE),
+            #[cfg(test)]
+            passes: Default::default(),
+            #[cfg(test)]
+            gate: Default::default(),
+        }
+    }
+    async fn cached(&self, name: &str) -> Result<Option<Vec<u8>>> {
+        let Some(disk) = self.disk.clone() else {
+            return Ok(None);
+        };
+        let name = name.to_owned();
+        tokio::task::spawn_blocking(move || disk.read(&name))
+            .await
+            .map_err(|_| ERR)
+    }
+    async fn vtt(&self, item: &Item, index: usize) -> Result<Vec<u8>> {
+        use std::os::unix::fs::MetadataExt;
+        let matroska = match ext(&item.path).as_str() {
+            "mkv" | "webm" => true,
+            "mp4" | "m4v" | "mov" => false,
+            _ => return Err(MISS),
+        };
+        let (root, path) = (item.root.clone(), item.path.clone());
+        let (file, m) = tokio::task::spawn_blocking(move || {
+            let file = open(&root, &path)?;
+            let m = file.metadata().map_err(|_| MISS)?;
+            Ok::<_, Code>((file, m))
+        })
+        .await
+        .map_err(|_| ERR)??;
+        // Path, device, inode, size and mtime name the file version.
+        let version = hash(&format!(
+            "sub-v1\n{}\n{}.{}\n{}\n{}.{}",
+            item.path.display(),
+            m.dev(),
+            m.ino(),
+            m.len(),
+            m.mtime(),
+            m.mtime_nsec()
+        ))[..32]
+            .to_owned();
+        let name = move |i: usize| format!("{version}-{i}.vtt");
+        if let Some(hit) = self.cached(&name(index)).await? {
+            return Ok(hit);
+        }
+        let key = name(usize::MAX);
+        let lock = self
+            .reading
+            .lock()
+            .unwrap()
+            .entry(key.clone())
+            .or_default()
+            .clone();
+        let _guard = lock.clone().lock_owned().await;
+        let _held = Held(self.reading.clone(), key, lock);
+        // The pass that held the lock may have cached this stream.
+        if let Some(hit) = self.cached(&name(index)).await? {
+            return Ok(hit);
+        }
+        let permit = self.jobs.clone().acquire_owned().await.map_err(|_| ERR)?;
+        let disk = self.disk.clone();
+        #[cfg(test)]
+        let (passes, gate) = (self.passes.clone(), self.gate.clone());
+        tokio::task::spawn_blocking(move || {
+            let _permit = permit;
+            #[cfg(test)]
+            {
+                passes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);
+                drop(gate.blocking_lock());
+            }
+            let tracks = subtitle::extract(&file, m.len(), matroska).ok_or(MISS)?;
+            let mut want = None;
+            for (i, vtt) in tracks {
+                if let Some(disk) = &disk {
+                    disk.put(&name(i), vtt.as_bytes())
+                }
+                if i == index {
+                    want = Some(vtt.into_bytes())
+                }
+            }
+            want.ok_or(MISS)
+        })
+        .await
+        .map_err(|_| ERR)?
     }
 }
 // PNG always keeps alpha; WebP keeps it only when `alpha` is set.
@@ -2138,7 +2292,16 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
         }
         ("GET", ["Videos", k, _, "Subtitles", idx, tail @ ..]) => {
             let item = find(k)?;
-            let file = item.subs.get(&idx.parse().map_err(|_| BAD)?).ok_or(MISS)?;
+            let idx = idx.parse().map_err(|_| BAD)?;
+            let Some(file) = item.subs.get(&idx) else {
+                // An embedded text stream, served as WebVTT whatever the extension.
+                let s = &item.data["MediaStreams"][idx];
+                if s["IsExternal"] != false || s["DeliveryUrl"].is_null() {
+                    return Err(MISS);
+                }
+                let vtt = a.subs.vtt(item, idx).await?;
+                return Ok(([("content-type", "text/vtt; charset=utf-8")], vtt).into_response());
+            };
             let mut text = text(&item.root, file)?;
             let vtt = tail.last().is_some_and(|s| s.ends_with("vtt"));
             if vtt && ext(file) == "srt" {
@@ -3132,6 +3295,12 @@ fn channel_hits(_: &App, _: bool, _: Option<&search::Query>, _: &Call) -> Vec<(u
 impl Item {
     pub(crate) fn data_mut(&mut self) -> &mut V {
         &mut self.data
+    }
+}
+#[cfg(test)]
+impl Subs {
+    pub(crate) fn free(&self) -> usize {
+        self.jobs.available_permits()
     }
 }
 #[cfg(test)]

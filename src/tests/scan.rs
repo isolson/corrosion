@@ -203,7 +203,9 @@ fn persisted_index_loads_without_scanning_and_survives_corruption() {
     let mode = fs::metadata(&cache).unwrap().permissions().mode();
     assert_eq!(mode & 0o777, 0o600);
     let leftovers = fs::read_dir(dir.path()).unwrap().flatten();
-    let leftovers = leftovers.filter(|e| e.file_name() != "thumb-cache").count();
+    let leftovers = leftovers
+        .filter(|e| !["thumb-cache", "subtitle-cache"].contains(&&*e.file_name().to_string_lossy()))
+        .count();
     assert_eq!(leftovers, 2, "no temporary files remain");
 
     // Warm start: items are present before any scan touches the library.

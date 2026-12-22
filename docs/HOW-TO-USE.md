@@ -181,7 +181,7 @@ Recommended target profile:
 - `.mp4` container with `-movflags +faststart`, so the index sits at the front and seeking starts at once.
 - Video copied, never re-encoded. Tag HEVC as `hvc1`, which Apple and browser players require. Omit the tag for H.264.
 - Keep compatible surround audio or convert it to E-AC-3. Include a stereo AAC track at 192 kbps for browsers. `PlaybackInfo` returns the first audio stream that fits the client's `DirectPlayProfiles`, so a browser without AC-3 support plays the AAC track and a TV app plays the surround track.
-- Subtitles as external `.srt` or `.vtt` files beside the video. Corrosion scans both and converts `.srt` to WebVTT on request. The script omits PGS bitmap subtitles. Use OCR or obtain replacement text subtitles.
+- Text subtitles embedded in the file or as external `.srt` or `.vtt` files beside the video. Corrosion converts embedded SubRip, ASS/SSA, WebVTT and `mov_text` tracks and `.srt` files to WebVTT on request, and caches embedded results in `subtitle-cache` beside the state file. The script omits PGS bitmap subtitles. Use OCR or obtain replacement text subtitles.
 
 Save this script as `remux-direct-play.sh`. It passes `shellcheck`. It makes a dry run by default and writes files only with `APPLY=1`. It copies video. Audio conversion still uses CPU time.
 

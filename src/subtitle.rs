@@ -82,7 +82,7 @@ fn mkv(f: &File, len: u64) -> Option<Vec<(usize, Vec<Cue>)>> {
         };
         match (id, size) {
             (0x1F43B675, _) => {
-                pos = body;
+                (pos, cluster) = (body, 0);
                 continue;
             }
             (0xE7, Some(n)) => cluster = read(f, body, n.min(8)).map_or(0, |b| be(&b)),

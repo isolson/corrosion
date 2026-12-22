@@ -115,17 +115,18 @@ pub(crate) fn track(f: &File, from: u64, to: u64) -> Option<V> {
         };
         let mut s = stream(kind, &codec, None, None);
         // mdhd packs ISO 639-2 into three 5-bit letters. Lower values are
-        // Macintosh codes, where 0 is English.
-        let (m, _) = find(f, a, b, &[b"mdhd"])?;
-        let head = read(f, m, 34)?;
-        let code = at(&head, if head[0] == 1 { 32 } else { 20 }, 2)?;
-        s["Language"] = json!(match code {
-            0 => "eng".into(),
-            1..0x400 => "und".into(),
-            _ => [10, 5, 0]
-                .map(|n| char::from((code >> n & 0x1F) as u8 + 0x60))
-                .iter()
-                .collect::<String>(),
+        // Macintosh codes, where 0 is English. Anything else, such as the
+        // unspecified 0x7FFF, is undetermined.
+        let (m, me) = find(f, a, b, &[b"mdhd"])?;
+        let head = read(f, m, (me - m).min(36))?;
+        let code = at(&head, if head.first() == Some(&1) { 32 } else { 20 }, 2);
+        let letters = code.map(|c| [10, 5, 0].map(|n| (c >> n & 0x1F) as u8));
+        s["Language"] = json!(match (code, letters) {
+            (Some(0), _) => "eng".into(),
+            (Some(0x400..), Some(l)) if l.iter().all(|x| (1..=26).contains(x)) => {
+                l.iter().map(|x| char::from(x + 0x60)).collect::<String>()
+            }
+            _ => "und".into(),
         });
         // FFmpeg, and so Jellyfin, reads an enabled track as the default.
         let (t, _) = find(f, from, to, &[b"tkhd"])?;

@@ -128,8 +128,15 @@ fn mkv(first: &str) -> Vec<u8> {
     ]
     .concat()
 }
-// Streams: 0 H.264 video, 1 tx3g text in Spanish behind a 500 ms empty edit.
 fn mp4() -> Vec<u8> {
+    mp4_with(lang("spa"), false)
+}
+fn lang(code: &str) -> u16 {
+    code.bytes().fold(0, |n, c| n << 5 | u16::from(c - 0x60))
+}
+// Streams: 0 H.264 video, 1 tx3g text behind a 500 ms empty edit. With
+// `last`, the text track's mdhd is the final box of the file.
+fn mp4_with(language: u16, last: bool) -> Vec<u8> {
     let atom = |kind: &[u8], body: &[u8]| {
         [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
     };
@@ -145,8 +152,7 @@ fn mp4() -> Vec<u8> {
     let ftyp = atom(b"ftyp", b"isom\0\0\0\0");
     let mdat = atom(b"mdat", &samples.concat());
     let data = ftyp.len() as u32 + 8;
-    let mdhd = |lang: &str| {
-        let l = lang.bytes().fold(0u16, |n, c| n << 5 | u16::from(c - 0x60));
+    let mdhd = |l: u16| {
         full(
             b"mdhd",
             0,
@@ -169,7 +175,7 @@ fn mp4() -> Vec<u8> {
             atom(
                 b"mdia",
                 &[
-                    mdhd("und"),
+                    mdhd(lang("und")),
                     hdlr(b"vide"),
                     atom(b"minf", &atom(b"stbl", &stsd(atom(b"avc1", &avc1)))),
                 ]
@@ -192,20 +198,14 @@ fn mp4() -> Vec<u8> {
         0,
         &u32s(&[2, 500, u32::MAX, 1 << 16, 3500, 0, 1 << 16]),
     );
+    let mut mdia = vec![hdlr(b"sbtl"), atom(b"minf", &atom(b"stbl", &stbl))];
+    mdia.insert(if last { 2 } else { 0 }, mdhd(language));
     let text = atom(
         b"trak",
         &[
             full(b"tkhd", 1, &[0; 80]),
             atom(b"edts", &elst),
-            atom(
-                b"mdia",
-                &[
-                    mdhd("spa"),
-                    hdlr(b"sbtl"),
-                    atom(b"minf", &atom(b"stbl", &stbl)),
-                ]
-                .concat(),
-            ),
+            atom(b"mdia", &mdia.concat()),
         ]
         .concat(),
     );
@@ -567,4 +567,40 @@ async fn an_older_index_serves_at_once_and_the_scan_adds_delivery_urls() {
     assert!(before.get("DeliveryUrl").is_none());
     again.scan_now();
     assert!(film().await["DeliveryUrl"].is_string());
+}
+
+// A trailing mdhd is read within its box. Unspecified and Macintosh codes
+// become "und" or "eng", never control characters.
+#[test]
+fn mp4_language_codes_and_a_trailing_mdhd() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("t.mp4");
+    for (code, want) in [
+        (lang("spa"), "spa"),
+        (0x7FFF, "und"),
+        (0, "eng"),
+        (0x0123, "und"),
+        (lang("und"), "und"),
+    ] {
+        let data = mp4_with(code, true);
+        assert!(data.ends_with(&[(code >> 8) as u8, code as u8, 0, 0]));
+        fs::write(&path, &data).unwrap();
+        let f = fs::File::open(&path).unwrap();
+        let streams = container::mp4(&f, data.len() as u64).unwrap().streams;
+        assert_eq!(streams[1]["Language"], want, "{code:#x}");
+        assert_eq!(streams[1]["IsTextSubtitleStream"], true);
+        let tracks = subtitle::extract(&f, data.len() as u64, false).unwrap();
+        assert_eq!(tracks.len(), 1);
+        assert!(tracks[0].1.contains("\nFin\n"));
+    }
+}
+
+#[tokio::test]
+async fn a_parental_cap_hides_embedded_subtitles() {
+    let s = setup().await;
+    let film = item(&s, "embedded").await;
+    let url = film["MediaStreams"][1]["DeliveryUrl"].as_str().unwrap();
+    let token = super::clients::capped(&s, "Kid", 10).await;
+    expect(s.public("GET", url).header("x-emby-token", token), 404).await;
+    assert_eq!(passes(&s), 0);
 }

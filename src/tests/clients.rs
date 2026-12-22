@@ -18,7 +18,7 @@ async fn kid(s: &Site) -> String {
     capped(s, "Kid", 10).await
 }
 // A token for a new user with a parental cap.
-async fn capped(s: &Site, name: &str, cap: u32) -> String {
+pub(super) async fn capped(s: &Site, name: &str, cap: u32) -> String {
     let user = s
         .post(
             "/account/users",

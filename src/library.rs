@@ -1759,8 +1759,8 @@ impl Subs {
             .entry(key.clone())
             .or_default()
             .clone();
-        let _guard = lock.clone().lock_owned().await;
-        let _held = Held(self.reading.clone(), key, lock);
+        let guard = lock.clone().lock_owned().await;
+        let held = Held(self.reading.clone(), key, lock);
         // The pass that held the lock may have cached this stream.
         if let Some(hit) = self.cached(&name(index)).await? {
             return Ok(hit);
@@ -1769,8 +1769,10 @@ impl Subs {
         let disk = self.disk.clone();
         #[cfg(test)]
         let (passes, gate) = (self.passes.clone(), self.gate.clone());
+        // The pass keeps the file lock until its results are cached, even if
+        // the request that started it is abandoned.
         tokio::task::spawn_blocking(move || {
-            let _permit = permit;
+            let (_permit, _guard, _held) = (permit, guard, held);
             #[cfg(test)]
             {
                 passes.fetch_add(1, std::sync::atomic::Ordering::SeqCst);

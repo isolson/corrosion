@@ -10,6 +10,9 @@ const MAX: usize = 8 * 1024 * 1024;
 // Bytes and segments kept in one channel's window.
 const MAX_RING: usize = 48 * 1024 * 1024;
 const MAX_SEGMENTS: usize = 32;
+// Recently evicted segments kept fetchable briefly so a player requesting the
+// oldest URI from a just-fetched playlist never gets a race-condition 404.
+const MAX_RETAINED: usize = 4;
 // Do not cut a TS segment shorter than this; all-intra or frequent-IDR feeds
 // would flood the playlist. With MAX_SEGMENTS it still covers 3 × 5 s targets.
 const MIN_CUT: Duration = Duration::from_millis(500);
@@ -83,6 +86,7 @@ impl Output {
             let keep = 3. * target as f64;
             let mut total: f64 = r.segments.iter().map(|s| s.duration).sum();
             let mut bytes: usize = r.segments.iter().map(|s| s.data.len()).sum();
+            let mut retained_bytes: usize = r.retained.iter().map(|s| s.data.len()).sum();
             while r.segments.len() > 1 {
                 let front = &r.segments[0];
                 if total - front.duration < keep
@@ -93,9 +97,17 @@ impl Output {
                 }
                 total -= front.duration;
                 bytes -= front.data.len();
-                if r.segments.pop_front().unwrap().discontinuity {
+                let evicted = r.segments.pop_front().unwrap();
+                if evicted.discontinuity {
                     r.skipped_discontinuities += 1
                 }
+                retained_bytes += evicted.data.len();
+                r.retained.push_back(evicted);
+            }
+            while r.retained.len() > MAX_RETAINED
+                || (!r.retained.is_empty() && bytes + retained_bytes > MAX_RING)
+            {
+                retained_bytes -= r.retained.pop_front().unwrap().data.len();
             }
         });
         Ok(())
@@ -141,13 +153,13 @@ async fn ts(
                 })
             {
                 let cut = extra + join.at - base;
-                let tables = join.tables.len();
-                let tail = &segment[cut..];
-                let mut next = Vec::with_capacity((tables + tail.len()).max(seg_cap));
+                let (keep, tail) = transport::split_tail(&segment[cut..], join.tracks.video);
+                let mut next = Vec::with_capacity((join.tables.len() + tail.len()).max(seg_cap));
                 next.extend_from_slice(&join.tables);
-                next.extend_from_slice(tail);
+                next.extend_from_slice(&tail);
                 segment.truncate(cut);
                 if let Some((tracks, pts)) = open.take() {
+                    segment.extend_from_slice(&keep);
                     seg_cap = segment.len().min(MAX);
                     let duration = length(pts, join.pts, elapsed, target);
                     out.publish(
@@ -161,8 +173,8 @@ async fn ts(
                     segment = next;
                 }
                 open = Some((join.tracks, join.pts));
-                extra = tables;
-                base = join.at;
+                extra = segment.len();
+                base = pos;
                 started = Instant::now();
             }
             if segment.len() + SIZE > MAX {
@@ -173,20 +185,27 @@ async fn ts(
         }
         buf.drain(..buf.len() / SIZE * SIZE);
         // A transport sending null packets forever has made no playable progress.
-        let remaining = deadline.saturating_sub(started.elapsed());
+        // Once playing, allow extra keyframe headroom for GOP jitter while still
+        // bounding each chunk wait by `deadline`.
+        let keyframe_limit = if open.is_some() {
+            deadline + deadline / 2
+        } else {
+            deadline
+        };
+        let remaining = keyframe_limit.saturating_sub(started.elapsed());
         if remaining.is_zero() {
             return Err(DEAD);
         }
-        match tokio::time::timeout(remaining, res.chunk()).await {
+        match tokio::time::timeout(remaining.min(deadline), res.chunk()).await {
             Ok(Ok(Some(next))) => chunk = next,
             result => {
                 if let Some((tracks, _)) = open
-                    && buf.is_empty()
+                    && !segment.is_empty()
                 {
                     out.publish(
                         segment,
                         tracks,
-                        started.elapsed().as_secs_f64().max(1.),
+                        started.elapsed().as_secs_f64().clamp(1., target as f64),
                         target,
                     )?;
                     out.last_media = Some((Instant::now(), deadline * 3 + RETRY * 2));
@@ -195,6 +214,25 @@ async fn ts(
             }
         }
     }
+}
+
+// Fetch a playlist or segment, retrying one transient error once media is flowing.
+async fn fetch(provider: &Provider, url: Url, max: usize, retry: bool) -> Result<(Url, Vec<u8>)> {
+    for attempt in 0..=usize::from(retry) {
+        let res = async {
+            let res = provider.open(url.clone()).await?;
+            let final_url = res.url().clone();
+            let bytes = provider.bytes(res, max).await?;
+            Ok((final_url, bytes))
+        }
+        .await;
+        match res {
+            Ok(v) => return Ok(v),
+            Err(_) if attempt == 0 && retry => tokio::time::sleep(RETRY).await,
+            Err(e) => return Err(e),
+        }
+    }
+    Err(UP)
 }
 
 // `poll` is the playlist URL to reload. `base` is where the last response came
@@ -214,6 +252,7 @@ async fn hls(
     let mut depth = 0;
     let mut progress = Instant::now();
     let mut limit = provider.deadline;
+    let mut poll_started = Instant::now();
     loop {
         if out.frozen() {
             return Err(DEAD);
@@ -293,7 +332,13 @@ async fn hls(
                 out.reset = true;
             }
             previous_base = Some(first);
-            let skip = entries.len().saturating_sub(3);
+            // Jump near the live edge on initial join or rollback, never drop unseen
+            // segments while catching up on an active stream.
+            let skip = if last.is_none() && recent.is_empty() {
+                entries.len().saturating_sub(3)
+            } else {
+                0
+            };
             for (url, dur, seq, cut) in entries.into_iter().skip(skip) {
                 let key = hash(url.as_str());
                 if let Some(n) = seq {
@@ -306,8 +351,7 @@ async fn hls(
                 } else if recent.contains(&key) {
                     continue;
                 }
-                let res = provider.open(url).await?;
-                let data = provider.bytes(res, MAX).await?;
+                let (_, data) = fetch(provider, url, MAX, out.published > 0).await?;
                 let (start, tracks, tables) = transport::inspect(&data)?;
                 out.reset |= cut;
                 last = seq;
@@ -318,7 +362,8 @@ async fn hls(
                 if out.frozen() {
                     return Err(DEAD);
                 }
-                let joined = [&tables[..], &data[start..]].concat();
+                let audio = transport::leading_audio(&data[..start], &tracks);
+                let joined = [&tables[..], &audio[..], &data[start..]].concat();
                 let digest: [u8; 32] = Sha256::digest(&joined).into();
                 if out.payloads.contains(&digest) {
                     // Do not consume a pending discontinuity or advance either clock.
@@ -338,15 +383,20 @@ async fn hls(
                 return Err(DEAD);
             }
             // Reload at half the target duration, never faster than MIN_POLL,
-            // and often enough to notice a stall within `limit`.
-            let wait = Duration::from_secs_f64(target as f64 / 2.)
+            // paced from the start of the poll so downloads do not add drift.
+            let interval = Duration::from_secs_f64(target as f64 / 2.)
                 .max(MIN_POLL)
                 .min(limit / 2);
-            tokio::time::sleep(wait).await;
+            let wait = interval.saturating_sub(poll_started.elapsed());
+            if !wait.is_zero() {
+                tokio::time::sleep(wait).await;
+            }
         }
-        let res = provider.open(poll.clone()).await?;
-        base = res.url().clone();
-        manifest = String::from_utf8(provider.bytes(res, 1024 * 1024).await?).map_err(|_| UP)?;
+        poll_started = Instant::now();
+        let (final_url, body) =
+            fetch(provider, poll.clone(), 1024 * 1024, out.published > 0).await?;
+        base = final_url;
+        manifest = String::from_utf8(body).map_err(|_| UP)?;
     }
 }
 // Bytes read to find packet sync in a live TS that starts mid-packet.
@@ -490,5 +540,123 @@ mod tests {
         assert_eq!(length(None, Some(0), 0.3, 5), 0.3);
         // Across the 33-bit wrap.
         assert_eq!(length(Some((1 << 33) - 45_000), Some(45_000), 0.05, 5), 1.0);
+    }
+    #[test]
+    fn retained_segments_survive_eviction_within_byte_cap() {
+        let data = include_bytes!("../../tests/fixtures/blue.ts");
+        let (start, tracks, tables) = transport::inspect(data).unwrap();
+        let joined = [&tables[..], &data[start..]].concat();
+        let (tx, rx) = watch::channel(Ring::default());
+        let mut out = Output::new(tx);
+        for _ in 0..40 {
+            out.publish(joined.clone(), tracks.clone(), 1., 10).unwrap();
+        }
+        {
+            let ring = rx.borrow();
+            assert_eq!(ring.segments.len(), 30);
+            assert_eq!(ring.segments.front().unwrap().seq, 10);
+            let retained: Vec<u64> = ring.retained.iter().map(|s| s.seq).collect();
+            assert_eq!(retained, vec![6, 7, 8, 9]);
+        }
+        // Memory cap covers active plus retained segments together.
+        let big = joined.repeat(2 * 1024 * 1024 / joined.len());
+        for _ in 0..40 {
+            out.publish(big.clone(), tracks.clone(), 1., 10).unwrap();
+        }
+        let ring = rx.borrow();
+        let total_bytes: usize = ring
+            .segments
+            .iter()
+            .chain(ring.retained.iter())
+            .map(|s| s.data.len())
+            .sum();
+        assert!(total_bytes <= MAX_RING);
+    }
+    #[test]
+    fn leading_audio_preserved_only_for_clean_hls_segments() {
+        let data = include_bytes!("../../tests/fixtures/blue.ts");
+        let pat = &data[SIZE..2 * SIZE];
+        // Build a valid PMT with H.264 video (PID 256) and AAC audio (PID 257).
+        let mut sec = vec![
+            0x02, 0xb0, 0x17, 0x00, 0x01, 0xc1, 0x00, 0x00, 0xe1, 0x00, 0xf0, 0x00, 0x1b, 0xe1,
+            0x00, 0xf0, 0x00, 0x0f, 0xe1, 0x01, 0xf0, 0x00,
+        ];
+        let crc = crc::Crc::<u32>::new(&crc::CRC_32_MPEG_2).checksum(&sec);
+        sec.extend_from_slice(&crc.to_be_bytes());
+        let mut pmt = [0xffu8; SIZE];
+        pmt[..5].copy_from_slice(&[0x47, 0x50, 0x00, 0x10, 0x00]);
+        pmt[5..5 + sec.len()].copy_from_slice(&sec);
+
+        let pkt = |pid: u16, pusi: bool, tag: u8| {
+            let mut p = [0u8; SIZE];
+            p[0] = 0x47;
+            p[1] = (if pusi { 0x40 } else { 0 }) | ((pid >> 8) as u8 & 0x1f);
+            p[2] = pid as u8;
+            p[3] = 0x10;
+            p[4] = tag;
+            p
+        };
+        let audio_orphan = pkt(257, false, 0xa0);
+        let audio_start = pkt(257, true, 0xa1);
+        let audio_cont = pkt(257, false, 0xa2);
+        let non_idr = pkt(256, true, 0xb0);
+
+        let clean = [
+            pat,
+            &pmt[..],
+            &audio_orphan,
+            &audio_start,
+            &audio_cont,
+            &data[3 * SIZE..],
+        ]
+        .concat();
+        let (start, tracks, _) = transport::inspect(&clean).unwrap();
+        assert_eq!(start, 5 * SIZE);
+        let kept = transport::leading_audio(&clean[..start], &tracks);
+        assert_eq!(kept, [&audio_start[..], &audio_cont[..]].concat());
+
+        // When non-keyframe video precedes the IDR, pre-IDR audio belongs to dropped frames.
+        let mid_gop = [
+            pat,
+            &pmt[..],
+            &audio_start,
+            &non_idr,
+            &audio_cont,
+            &data[3 * SIZE..],
+        ]
+        .concat();
+        let (start, tracks, _) = transport::inspect(&mid_gop).unwrap();
+        assert!(transport::leading_audio(&mid_gop[..start], &tracks).is_empty());
+    }
+    #[test]
+    fn split_tail_keeps_audio_pes_continuations_with_closing_segment() {
+        let pkt = |pid: u16, pusi: bool, tag: u8| {
+            let mut p = [0u8; SIZE];
+            p[0] = 0x47;
+            p[1] = (if pusi { 0x40 } else { 0 }) | ((pid >> 8) as u8 & 0x1f);
+            p[2] = pid as u8;
+            p[3] = 0x10;
+            p[4] = tag;
+            p
+        };
+        let v_start = pkt(256, true, 1);
+        let a_prev_cont = pkt(257, false, 2);
+        let a_new_start = pkt(257, true, 3);
+        let a_new_cont = pkt(257, false, 4);
+        let v_cont = pkt(256, false, 5);
+        let tail = [
+            &v_start[..],
+            &a_prev_cont,
+            &a_new_start,
+            &a_new_cont,
+            &v_cont,
+        ]
+        .concat();
+        let (keep, next) = transport::split_tail(&tail, 256);
+        assert_eq!(keep, a_prev_cont);
+        assert_eq!(
+            next,
+            [&v_start[..], &a_new_start, &a_new_cont, &v_cont].concat()
+        );
     }
 }

@@ -55,7 +55,7 @@ fn pat(data: &[u8]) -> Option<(u16, u16)> {
 }
 #[derive(Default, Clone, PartialEq, Eq)]
 pub struct Tracks {
-    video: u16,
+    pub(super) video: u16,
     kind: u8,
     audio: Vec<(u16, &'static str)>,
 }
@@ -232,6 +232,54 @@ pub fn inspect(data: &[u8]) -> Result<(usize, Tracks, Vec<u8>)> {
         }
     }
     first.map(|j| (j.at, j.tracks, j.tables)).ok_or(UP)
+}
+// Audio packets muxed ahead of the first video keyframe in a clean HLS segment.
+// Skipped if non-keyframe video preceded `start` (mid-GOP join), or before a PID's first PUSI.
+pub fn leading_audio(prefix: &[u8], tracks: &Tracks) -> Vec<u8> {
+    let packets = prefix.as_chunks::<SIZE>().0;
+    if tracks.audio.is_empty() || packets.iter().any(|p| pid(&p[1..]) == tracks.video) {
+        return vec![];
+    }
+    let mut started = Vec::with_capacity(tracks.audio.len());
+    let mut out = vec![];
+    for p in packets {
+        let stream = pid(&p[1..]);
+        if !tracks.audio.iter().any(|(a, _)| *a == stream) {
+            continue;
+        }
+        if p[1] & 0x40 != 0 && !started.contains(&stream) {
+            started.push(stream);
+        }
+        if started.contains(&stream) {
+            out.extend_from_slice(p);
+        }
+    }
+    out
+}
+// Partition packets between a video IDR PES start (`cut`) and the packet that
+// confirmed the IDR NAL. Leading PUSI=0 continuation packets of non-video PIDs
+// stay with the closing segment so multi-packet audio PES units are never split.
+pub fn split_tail(tail: &[u8], video: u16) -> (Vec<u8>, Vec<u8>) {
+    let packets = tail.as_chunks::<SIZE>().0;
+    let mut keep = vec![];
+    let mut next = Vec::with_capacity(tail.len());
+    let mut started = vec![];
+    for p in packets {
+        let stream = pid(&p[1..]);
+        if stream == video || stream == 8191 {
+            next.extend_from_slice(p);
+        } else if p[1] & 0x40 != 0 {
+            if !started.contains(&stream) {
+                started.push(stream);
+            }
+            next.extend_from_slice(p);
+        } else if started.contains(&stream) {
+            next.extend_from_slice(p);
+        } else {
+            keep.extend_from_slice(p);
+        }
+    }
+    (keep, next)
 }
 // Seconds between two 90 kHz timestamps, across a 33-bit wrap.
 pub fn seconds(from: u64, to: u64) -> f64 {

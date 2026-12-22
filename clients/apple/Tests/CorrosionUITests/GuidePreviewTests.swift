@@ -43,6 +43,7 @@ import Testing
         let (t, account, c1, c2) = try setUp()
         let preview = GuidePreview(account: account, delay: .milliseconds(1))
         await preview.tune(to: c1)
+        #expect(preview.player.currentItem?.preferredForwardBufferDuration == 0)
         await preview.tune(to: c2)
         let close1 = try #require(t.calls.firstIndex { $0 == "POST /LiveStreams/Close?LiveStreamId=lease-1" })
         let tune2 = try #require(t.calls.firstIndex { $0 == "POST /Items/c2/PlaybackInfo" })

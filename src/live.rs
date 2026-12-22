@@ -777,6 +777,7 @@ struct Ring {
     target: Option<u64>,
     skipped_discontinuities: u64,
     segments: VecDeque<Segment>,
+    retained: VecDeque<Segment>,
     error: Option<Code>,
 }
 struct Hub {
@@ -1213,7 +1214,12 @@ impl Live {
             .filter(|l| l.owner == owner && l.channel == k && l.available(&self.cfg))
             .ok_or(MISS)?;
         let ring = lease.hub.rx.borrow();
-        let s = ring.segments.iter().find(|s| s.seq == n).ok_or(MISS)?;
+        let s = ring
+            .segments
+            .iter()
+            .chain(ring.retained.iter())
+            .find(|s| s.seq == n)
+            .ok_or(MISS)?;
         lease.last = Instant::now();
         Ok(([("content-type", "video/mp2t")], s.data.clone()).into_response())
     }
@@ -1237,7 +1243,7 @@ impl Live {
             let mut text = String::with_capacity(160 + segments.len() * (64 + k.len() + key.len()));
             let _ = write!(
                 text,
-                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-TARGETDURATION:{duration}\n#EXT-X-DISCONTINUITY-SEQUENCE:{skipped}\n#EXT-X-MEDIA-SEQUENCE:{}\n",
+                "#EXTM3U\n#EXT-X-VERSION:3\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-TARGETDURATION:{duration}\n#EXT-X-DISCONTINUITY-SEQUENCE:{skipped}\n#EXT-X-MEDIA-SEQUENCE:{}\n",
                 segments[0].seq
             );
             for s in segments {

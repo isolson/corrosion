@@ -336,6 +336,14 @@ let me = "{\"Id\":\"u1\",\"Name\":\"house\",\"Policy\":{\"IsAdministrator\":fals
             "POST /LiveStreams/Close?LiveStreamId=lease-2",
         ])
     }
+
+    @Test func livePlayerLeavesForwardBufferAutomaticAndTracksBehindLiveEdge() {
+        let item = LivePlayerModel.livePlayerItem(url: server)
+        #expect(item.preferredForwardBufferDuration == 0, "automatic buffering absorbs HLS reload backoffs")
+        #expect(!LivePlayerModel.isBehind(paused: false, current: 85, liveEnd: 100), "normal 15 s HLS holdback stays LIVE")
+        #expect(LivePlayerModel.isBehind(paused: false, current: 75, liveEnd: 100), "falling past holdback shows Go live")
+        #expect(LivePlayerModel.isBehind(paused: true, current: 100, liveEnd: 100), "paused always shows Go live")
+    }
 }
 
 /// Transport with configurable delay and concurrency tracking for fanout & zap tests.

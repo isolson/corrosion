@@ -63,9 +63,7 @@ final class LivePlayerModel {
     private func play(_ tune: LiveTune) {
         cancelWatchers()
         leaseClosed = false
-        let item = AVPlayerItem(url: tune.url)
-        // Cap forward buffer for snappy Live TV HLS startup and zapping.
-        item.preferredForwardBufferDuration = 2.0
+        let item = Self.livePlayerItem(url: tune.url)
         player.replaceCurrentItem(with: item)
         player.play()
         paused = false
@@ -214,13 +212,23 @@ final class LivePlayerModel {
         paused = false
     }
 
-    /// True when paused or more than 8 s behind the live edge.
+    /// Let AVFoundation size the forward buffer from the playlist's target duration so
+    /// reload backoffs and minor jitter never drain the buffer.
+    static func livePlayerItem(url: URL) -> AVPlayerItem {
+        AVPlayerItem(url: url)
+    }
+
+    /// True when paused or more than 20 s behind the live edge (past normal HLS holdback).
+    static func isBehind(paused: Bool, current: Double, liveEnd: Double) -> Bool {
+        if paused { return true }
+        return liveEnd.isFinite && current.isFinite && liveEnd - current > 20
+    }
+
+    /// True when paused or behind the live edge.
     var isBehind: Bool {
         if paused { return true }
         guard let range = player.currentItem?.seekableTimeRanges.last?.timeRangeValue else { return false }
-        let end = CMTimeRangeGetEnd(range).seconds
-        let now = player.currentTime().seconds
-        return end.isFinite && now.isFinite && end - now > 8
+        return Self.isBehind(paused: false, current: player.currentTime().seconds, liveEnd: CMTimeRangeGetEnd(range).seconds)
     }
 
     func showHUD() {

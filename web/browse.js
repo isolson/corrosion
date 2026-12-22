@@ -14,6 +14,7 @@ import {
   wideWidth,
 } from "./ui.js";
 import { play, playSeries } from "./player.js";
+import { dayKey, genreShelves, pickFeatured, titles } from "./compose.js";
 
 const open = (item, el) =>
   document.dispatchEvent(
@@ -192,40 +193,6 @@ export const PAGE = 60;
 // `/Items` is the authenticated user's listing (same as `/Users/{id}/Items`); the route label in the server log stays `/Items`.
 const libraryUrl = () => "/Items?Recursive=true";
 
-// Hero rotation: a plain seeded Fisher-Yates shuffle. The seed is the local date, so the order is
-// the same all day, changes tomorrow, and a reload never reshuffles under the viewer.
-export const dayKey = (d = new Date()) =>
-  d.getFullYear() + "-" + String(d.getMonth() + 1).padStart(2, "0") + "-" + String(d.getDate()).padStart(2, "0");
-function random(seed) {
-  let s = 2166136261;
-  for (const c of seed) s = Math.imul(s ^ c.charCodeAt(0), 16777619);
-  return () => {
-    s = (s + 0x6d2b79f5) | 0;
-    let t = Math.imul(s ^ (s >>> 15), 1 | s);
-    t = (t + Math.imul(t ^ (t >>> 7), 61 | t)) ^ t;
-    return ((t ^ (t >>> 14)) >>> 0) / 4294967296;
-  };
-}
-export function shuffle(list, seed) {
-  const next = random(seed),
-    out = [...list];
-  for (let i = out.length - 1; i > 0; i--) {
-    const j = Math.floor(next() * (i + 1));
-    [out[i], out[j]] = [out[j], out[i]];
-  }
-  return out;
-}
-// Movies and Series that have a backdrop, shuffled by the day. The newest addition opens the carousel
-// and the second newest sits fourth, so a fresh title is never buried; the rest is the shuffle.
-export function pickFeatured(pool, recent, seed, size = 6) {
-  const shuffled = shuffle(pool, seed);
-  const ids = new Set(pool.map((i) => i.Id));
-  const fresh = recent.filter((i) => ids.has(i.Id));
-  const order = [fresh[0], shuffled[0], shuffled[1], fresh[1], shuffled[2], ...shuffled.slice(3)];
-  const seen = new Set();
-  return order.filter((i) => i && !seen.has(i.Id) && seen.add(i.Id)).slice(0, size);
-}
-
 // Library listing state per tab: the sort, the jump letter and what has been shown so far.
 const views = new Map();
 const first = (name) => (name || "").trim().normalize("NFD").charAt(0).toUpperCase();
@@ -264,18 +231,32 @@ async function listing(type, v, start) {
   const all = (await fullLists.get(type)).filter((i) => matches(i.Name, v.letter));
   return { items: all.slice(start, start + PAGE), total: all.length };
 }
+// A random sample of the tab's library feeds the genre shelves. It is fetched once per local day, so the
+// shelves hold still across visits and change tomorrow. A failed fetch keeps the last sample.
+const samples = new Map();
+async function sample(type, day) {
+  const kept = samples.get(type);
+  if (kept?.day === day) return kept.items;
+  const r = await api(libraryUrl() + "&IncludeItemTypes=" + type + "&SortBy=Random&Limit=300").catch(() => null);
+  if (!r) return kept?.items || [];
+  const items = titles(paged(r));
+  samples.set(type, { day, items });
+  return items;
+}
 export async function homeData(tab) {
   const type = tab === "Series" ? "Series" : "Movie";
   fullLists.clear();
   // The sort survives a tab visit; a jump letter does not (tapping the tab starts from the top).
   const v = Object.assign(views.get(type) || { sort: "recent", total: 0 }, { letter: "" });
   views.set(type, v);
-  const [page, pool, latest, resume, next] = await Promise.all([
+  const day = dayKey();
+  const [page, pool, latest, resume, next, random] = await Promise.all([
     listing(type, v, 0),
     api(libraryUrl() + "&SortBy=SortName&IncludeItemTypes=Movie,Series"),
     api("/Items/Latest?Limit=20&IncludeItemTypes=Movie"),
     api("/UserItems/Resume"),
     type === "Series" ? api("/Shows/NextUp") : null,
+    sample(type, day),
   ]);
   v.total = page.total;
   const wanted = type === "Series" ? "Episode" : "Movie";
@@ -294,6 +275,10 @@ export async function homeData(tab) {
   const backdrops = paged(pool).filter(
     (i) => (!i.IsFolder || i.Type === "Series") && i.ImageTags?.Backdrop && !percent(i),
   );
+  const featured = pickFeatured(backdrops, paged(latest), day);
+  // Genre shelves draw on the daily sample plus the first page, and open on titles not shown above them.
+  const ids = new Set();
+  const source = [...random, ...page.items].filter((i) => !ids.has(i.Id) && ids.add(i.Id));
   return {
     tab,
     type,
@@ -301,7 +286,8 @@ export async function homeData(tab) {
     items: page.items,
     total: page.total,
     upNext,
-    featured: pickFeatured(backdrops, paged(latest), dayKey()),
+    featured,
+    genres: genreShelves(source, day, [...featured, ...upNext, ...page.items.slice(0, 6)]),
   };
 }
 
@@ -404,16 +390,6 @@ function library(type, v, d) {
   section.append(more);
   return section;
 }
-function genres(items) {
-  const byGenre = new Map();
-  for (const i of items)
-    for (const g of i.Genres || []) {
-      let list = byGenre.get(g);
-      if (!list) byGenre.set(g, (list = []));
-      list.push(i);
-    }
-  return [...byGenre].sort().filter(([, list]) => list.length >= 3).map(([g, list]) => shelf(g, list));
-}
 function renderShelves(d) {
   const v = d.view;
   let current = library(d.type, v, d),
@@ -435,7 +411,7 @@ function renderShelves(d) {
       current = next;
     }, fail);
   });
-  $("shelves").replaceChildren(bar, current, ...genres(d.items));
+  $("shelves").replaceChildren(bar, current, ...d.genres.map((g) => shelf(g.title, g.items)));
 }
 export function renderHome(d) {
   featured = d.featured;

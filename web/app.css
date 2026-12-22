@@ -3926,26 +3926,83 @@ body[data-player] .nav-search {
 }
 #live .tl[data-view="timeline"] .tune {
   top: 50%;
-  right: auto;
-  left: calc(var(--lead) - 34px);
+  right: 12px;
   margin-top: -11px;
 }
-/* Guide view: sticky half-hour axis above one 64 px row per channel. */
+/* Guide grid: the focused programme and the half-hour axis stay on top; one 64 px row per channel below.
+   The channel cell tunes; every programme block is a button the arrow keys walk. */
 #live .tl {
   --lead: 230px;
   --now: 0;
+  --slots: 6;
 }
-.axis {
+.guide-head {
   position: sticky;
   z-index: 3;
   top: calc(var(--nav) + 32px);
+  border-radius: 14px 14px 0 0;
+  background: rgba(24, 24, 28, 0.9);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+}
+.guide-info {
+  display: grid;
+  align-content: start;
+  gap: 4px;
+  height: 118px;
+  padding: 14px 18px 0;
+  overflow: hidden;
+}
+.gi-line {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  min-width: 0;
+  color: var(--text-2);
+  font-size: 13px;
+  font-weight: 600;
+}
+.gi-line .dr-live {
+  position: static;
+}
+.gi-line .num {
+  color: var(--text-3);
+  font: 600 12px ui-monospace, "SF Mono", Menlo, monospace;
+  font-variant-numeric: tabular-nums;
+}
+.gi-channel,
+.gi-title,
+.gi-when {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+.gi-title {
+  font-size: 22px;
+  font-weight: 800;
+  line-height: 1.2;
+}
+.gi-when {
+  color: var(--text-2);
+  font-size: 13px;
+  font-variant-numeric: tabular-nums;
+}
+.gi-desc {
+  display: -webkit-box;
+  max-width: 90ch;
+  margin: 0;
+  overflow: hidden;
+  color: var(--text-2);
+  font-size: 14px;
+  line-height: 1.35;
+  -webkit-box-orient: vertical;
+  -webkit-line-clamp: 1;
+}
+.axis {
   display: grid;
   grid-template-columns: var(--lead) minmax(0, 1fr);
   height: 46px;
-  border-radius: 14px 14px 0 0;
-  background: rgba(24, 24, 28, 0.88);
-  -webkit-backdrop-filter: var(--glass-blur);
-  backdrop-filter: var(--glass-blur);
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.12);
 }
 .axis .corner {
@@ -3963,6 +4020,7 @@ body[data-player] .nav-search {
   font-size: 12px;
   font-weight: 800;
   letter-spacing: 0.1em;
+  white-space: nowrap;
 }
 .now-tag i {
   width: 8px;
@@ -4014,7 +4072,7 @@ body[data-player] .nav-search {
 .ticks {
   position: relative;
   display: grid;
-  grid-template-columns: repeat(6, minmax(0, 1fr));
+  grid-template-columns: repeat(var(--slots), minmax(0, 1fr));
 }
 .ticks span {
   display: flex;
@@ -4027,7 +4085,7 @@ body[data-player] .nav-search {
   font-variant-numeric: tabular-nums;
   white-space: nowrap;
 }
-/* The playhead: one accent line per track plus the axis, so it never depends on the sticky header. */
+/* The now line: one accent line per track plus the axis, so it never depends on the sticky header. */
 .ticks::after,
 .track::after {
   content: "";
@@ -4045,12 +4103,31 @@ body[data-player] .nav-search {
 .tl[data-past] .track::after {
   display: none;
 }
-#live .tl[data-view="timeline"] .channel {
+.grow {
+  display: grid;
   grid-template-columns: var(--lead) minmax(0, 1fr);
   height: 64px;
   background: rgba(255, 255, 255, 0.025);
   box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.07);
+  content-visibility: auto;
   contain-intrinsic-size: auto 64px;
+}
+.grow:last-child {
+  border-radius: 0 0 14px 14px;
+}
+.grow[hidden] {
+  display: none;
+}
+#live .tl[data-view="timeline"] .channel {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  height: 100%;
+  padding: 0 40px 0 16px;
+  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.1);
+  text-align: left;
+  content-visibility: visible;
+  scroll-margin-top: calc(var(--nav) + 200px);
 }
 #live .tl[data-view="timeline"] .channel.fx {
   --hs: 1;
@@ -4060,18 +4137,6 @@ body[data-player] .nav-search {
 #live .tl[data-view="timeline"] .channel:hover,
 #live .tl[data-view="timeline"] .channel:focus-visible {
   background: rgba(255, 255, 255, 0.075);
-  box-shadow: inset 0 -1px 0 rgba(255, 255, 255, 0.07);
-}
-#live .tl[data-view="timeline"] .channel:last-child {
-  border-radius: 0 0 14px 14px;
-}
-.cell {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-  min-width: 0;
-  padding: 0 12px 0 16px;
-  box-shadow: inset -1px 0 0 rgba(255, 255, 255, 0.1);
 }
 #live .tl[data-view="timeline"] .who strong {
   display: grid;
@@ -4084,7 +4149,7 @@ body[data-player] .nav-search {
   position: relative;
   align-self: stretch;
   min-width: 0;
-  overflow: hidden;
+  overflow: clip;
 }
 .blk {
   position: absolute;
@@ -4094,13 +4159,32 @@ body[data-player] .nav-search {
   align-content: center;
   gap: 2px;
   min-width: 0;
+  margin: 0;
   padding: 0 10px;
   overflow: hidden;
+  border: 0;
   border-radius: 8px;
   background: rgba(0, 0, 0, 0.18);
   box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.09);
   color: var(--text-2);
+  font: inherit;
   text-align: left;
+  cursor: pointer;
+  scroll-margin-top: calc(var(--nav) + 200px);
+}
+.blk:hover {
+  background: rgba(255, 255, 255, 0.1);
+  color: var(--text);
+}
+.blk:focus-visible {
+  z-index: 2;
+  outline: none;
+  background: #fff;
+  box-shadow: none;
+  color: #0a0a0c;
+}
+.blk:focus-visible .s {
+  color: rgba(10, 10, 12, 0.66);
 }
 .blk .t,
 .blk .s {
@@ -4130,6 +4214,10 @@ body[data-player] .nav-search {
 .blk.on .t {
   font-weight: 800;
 }
+.blk.on:focus-visible {
+  background: #fff;
+  color: #0a0a0c;
+}
 .blk .bar {
   position: absolute;
   right: 0;
@@ -4138,17 +4226,36 @@ body[data-player] .nav-search {
   height: 2.5px;
   background: rgba(255, 255, 255, 0.2);
 }
-#live .channel .blk .bar {
-  height: 2.5px;
-  border-radius: 0;
+.blk .bar i {
+  display: block;
+  height: 100%;
+  background: #fff;
+}
+.blk:focus-visible .bar i {
+  background: #0a0a0c;
 }
 .blk.empty {
   background: none;
-  box-shadow: none;
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.05);
 }
 .blk.empty .t {
   color: var(--text-3);
   font-weight: 500;
+}
+.blk.empty:focus-visible .t {
+  color: #0a0a0c;
+}
+@media (max-width: 1279px) {
+  #live .tl {
+    --lead: 210px;
+  }
+  .ax-now .ax-label {
+    display: none;
+  }
+  .ax-now {
+    width: 28px;
+    padding: 0;
+  }
 }
 /* Grid view (wide) and the compact list (narrow) share one card structure. */
 #live .tl[data-view="grid"] .guide-list {
@@ -4230,7 +4337,7 @@ body[data-player] .nav-search {
 #live .tl[data-view="list"] .when {
   display: none;
 }
-@media (max-width: 899px) {
+@media (max-width: 890px) {
   #live {
     padding-top: calc(var(--nav) + 20px);
     padding-bottom: 72px;

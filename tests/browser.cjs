@@ -740,6 +740,93 @@ async function phones({ browser, origin, state, vodOnly, shots }) {
   assert.deepEqual(failures, [], failures.length + " phone layout failures");
 }
 
+// ---- App sign-in sheet: `#/connect?code=…&return=corrosion` prefills the code; approval still takes a tap ----
+async function appLink({ browser, origin, state }) {
+  const future = () => new Date(Date.now() + 300000).toISOString();
+  const open = async (hash, { authorize = 200 } = {}) => {
+    const context = await browser.newContext({ viewport: { width: 390, height: 844 }, storageState: state, hasTouch: true, isMobile: true });
+    const page = await context.newPage();
+    page.setDefaultTimeout(6000);
+    const seen = { lookups: [], approvals: [], away: [], errors: [] };
+    page.on("pageerror", (e) => seen.errors.push(e.message));
+    await page.route("**/*", (route) => (route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort()));
+    await page.route("**/account/quickconnect/*", (route) => {
+      seen.lookups.push(new URL(route.request().url()).pathname);
+      return route.fulfill({ json: { Code: "123456", DeviceName: "Isaac's iPhone", AppName: "Corrosion", AppVersion: "1.0", ExpiresAt: future() } });
+    });
+    await page.route("**/QuickConnect/Authorize", (route) => {
+      seen.approvals.push(route.request().postDataJSON());
+      return authorize === 200 ? route.fulfill({ json: true }) : route.fulfill({ status: authorize, json: { error: "no" } });
+    });
+    // A navigation to the app's URL scheme never reaches the network; the renderer still requests it.
+    const cdp = await context.newCDPSession(page);
+    await cdp.send("Page.enable");
+    cdp.on("Page.frameRequestedNavigation", (e) => !e.url.startsWith(origin) && seen.away.push(e.url));
+    await page.goto(origin + "/" + hash);
+    await page.locator('[data-ui="connect"]').waitFor();
+    return { page, seen, close: () => context.close() };
+  };
+  const digits = (page) => page.locator('[data-ui="qc-digit"]').evaluateAll((c) => c.map((x) => x.value).join(""));
+
+  // Prefill and preview, no approval without a tap, then the one fixed return URL after it.
+  for (const hash of ["#/connect?code=123456&return=corrosion", "#connect?return=corrosion&code=123456"]) {
+    const { page, seen, close } = await open(hash);
+    const device = page.locator('[data-ui="qc-device"]');
+    await device.getByText("Isaac's iPhone").waitFor();
+    await device.getByText("Corrosion · 1.0").waitFor();
+    assert.equal(await digits(page), "123456");
+    assert.deepEqual(seen.lookups, ["/account/quickconnect/123456"]);
+    assert.equal(new URL(page.url()).hash, "#/connect", "the code stays out of the address bar");
+    await page.waitForTimeout(500);
+    assert.deepEqual(seen.approvals, [], hash + ": approved without a tap");
+    assert.deepEqual(seen.away, []);
+    await page.locator('[data-ui="qc-confirm"]').tap();
+    await page.locator('[data-ui="qc-done"]').getByText("Connected").waitFor();
+    assert.equal(seen.approvals.length, 1);
+    await page.waitForFunction(() => document.querySelector('[data-ui="qc-return"]'));
+    await page.waitForTimeout(300);
+    assert.deepEqual(seen.away, ["corrosion://connected"]);
+    assert.equal(await page.locator('[data-ui="qc-return"]').getAttribute("href"), "corrosion://connected");
+    assert.deepEqual(seen.errors, []);
+    await close();
+  }
+  // A failed approval stays put; no `return` or a foreign one never leaves the page.
+  for (const [hash, authorize] of [
+    ["#/connect?code=123456&return=corrosion", 404],
+    ["#/connect?code=123456", 200],
+    ["#/connect?code=123456&return=https://evil.example/", 200],
+    ["#/connect?code=123456&return=corrosion://evil", 200],
+    ["#/connect?code=123456&return=Corrosion", 200],
+  ]) {
+    const { page, seen, close } = await open(hash, { authorize });
+    await page.locator('[data-ui="qc-device"]').getByText("Isaac's iPhone").waitFor();
+    await page.locator('[data-ui="qc-confirm"]').tap();
+    if (authorize === 200) await page.locator('[data-ui="qc-done"]').getByText("Connected").waitFor();
+    else await page.locator("#qcHint").getByText("That code has expired").waitFor();
+    await page.waitForTimeout(300);
+    assert.deepEqual(seen.away, [], hash + " left the page");
+    assert.equal(await page.locator('[data-ui="qc-return"]').count(), 0, hash);
+    await close();
+  }
+  // Anything but exactly six digits is ignored: empty keypad, no lookup.
+  for (const code of ["12345", "1234567", "12a456", "", "%EF%BC%91%EF%BC%92%EF%BC%93%EF%BC%94%EF%BC%95%EF%BC%96", "123456%0A"]) {
+    const { page, seen, close } = await open("#/connect?code=" + code + "&return=corrosion");
+    await page.waitForTimeout(400);
+    assert.equal(await digits(page), "", "prefilled " + code);
+    assert.deepEqual(seen.lookups, [], "looked up " + code);
+    assert.ok(await page.locator('[data-ui="qc-device"]').isHidden());
+    await close();
+  }
+  // A link that arrives while the hub is open fills the keypad too.
+  {
+    const { page, seen, close } = await open("#/connect");
+    await page.evaluate(() => (location.hash = "#/connect?code=123456"));
+    await page.locator('[data-ui="qc-device"]').getByText("Isaac's iPhone").waitFor();
+    assert.deepEqual(seen.approvals, []);
+    await close();
+  }
+}
+
 // ---- 1,000 users: admin-only pickers search /account/users instead of drawing 1,000 chips ----
 async function crowdedPickers({ browser, origin, state }) {
   const people = Array.from({ length: 999 }, (_, i) => {
@@ -1957,6 +2044,7 @@ async function test() {
     await composeRules({ browser, origin, state: await page.context().storageState() });
     await subtitleTracks({ browser, origin, state: await page.context().storageState() });
     await crowdedPickers({ browser, origin, state: await page.context().storageState() });
+    await appLink({ browser, origin, state: await page.context().storageState() });
     await phones({
       browser,
       origin,
@@ -2151,8 +2239,28 @@ async function test() {
     await page.locator('[data-ui="qc-done"]').getByText("put your phone away").waitFor();
     assert.equal((await (await exchange()).json()).User.Name, "Viewer");
     await page.click("#logout");
+    // Signed out, an app's link survives passkey sign-in and lands on the preview, still unapproved.
+    const fromApp = await page.request
+      .post(origin + "/QuickConnect/Initiate", {
+        headers: { Authorization: 'MediaBrowser Client="Corrosion", Device="Test iPhone", Version="1.0"' },
+      })
+      .then((r) => r.json());
+    const approvals = [];
+    page.on("request", (r) => r.url().endsWith("/QuickConnect/Authorize") && approvals.push(r.url()));
+    await page.goto("about:blank");
+    await page.goto(origin + "/#/connect?code=" + fromApp.Code + "&return=corrosion");
+    await page.locator('[data-ui="sign-in"]').waitFor();
     await page.fill("#name", "admin");
     await page.click("#signin");
+    await page.locator('[data-ui="qc-device"]').getByText("Test iPhone").waitFor();
+    assert.equal(await page.locator('[data-ui="qc-digit"]').evaluateAll((c) => c.map((x) => x.value).join("")), fromApp.Code);
+    await page.waitForTimeout(300);
+    assert.deepEqual(approvals, []);
+    assert.equal(
+      (await page.request.post(origin + "/Users/AuthenticateWithQuickConnect", { data: { Secret: fromApp.Secret } })).status(),
+      401,
+    );
+    await page.goto(origin);
     await page.locator("#grid button").first().waitFor();
     assert.ok(
       await page.evaluate(

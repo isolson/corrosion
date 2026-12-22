@@ -3,18 +3,20 @@ import { errorState, initFx, transition } from "./ui.js";
 import { homeData, renderHome } from "./browse.js";
 import { detailData, renderDetail } from "./detail.js";
 import { accountData, renderAccount, setupOpen, showSetup, signIn } from "./account.js";
-import { closeInvite, connectData, leaveConnect, renderConnect } from "./connect.js";
+import { closeInvite, connectData, connectLink, leaveConnect, renderConnect } from "./connect.js";
 import { focusSearch, leaveSearch, renderSearch } from "./search.js";
 import { stop } from "./player.js";
 
-// The URL fragment is the route: `#/item/{id}`, `#/connect` (or the `#connect` shortcut), `#/play/{id}`
+// The URL fragment is the route: `#/item/{id}`, `#/connect` (or the `#connect` shortcut, both with an optional
+// `?code=<6 digits>&return=corrosion` from an app's sign-in sheet), `#/play/{id}`
 // (the player's own history entry), `#setup` (first-boot administrator setup, signed out only) and
 // `#invite=<token>` (cleared as soon as it is read).
 const route = () => {
   const hash = location.hash;
   const item = hash.match(/^#\/item\/([\w-]+)/);
   if (item) return { item: item[1] };
-  if (/^#\/?connect\/?$/.test(hash)) return { connect: true };
+  const connect = hash.match(/^#\/?connect\/?(?:\?(.*))?$/);
+  if (connect) return { connect: true, link: connect[1] === undefined ? null : new URLSearchParams(connect[1]) };
   if (/^#\/?setup\/?$/.test(hash)) return { setup: true };
   if (hash.startsWith("#/play/")) return { play: true };
   if (/^#\/live\/?$/.test(hash)) return { live: true };
@@ -171,8 +173,12 @@ async function closeItem() {
 }
 
 // The Connect a TV hub is a history entry like the detail screen: Back returns to where it was opened.
-async function openConnect(push = true) {
-  if (!views.connect.hidden) return;
+// `link` carries an app's `?code=…&return=…`; the URL keeps only `#/connect`, so the code stays out of history.
+async function openConnect(push = true, link = null) {
+  if (!views.connect.hidden) {
+    if (link) (connectLink(link), history.replaceState(history.state, "", "#/connect"));
+    return;
+  }
   const g = ++gen;
   const data = await connectData();
   if (g !== gen) return;
@@ -182,6 +188,7 @@ async function openConnect(push = true) {
   else if (location.hash !== "#/connect") history.replaceState(history.state, "", "#/connect");
   await transition(() => {
     renderConnect(data);
+    if (link) connectLink(link);
     setTab("Account");
     show("connect");
     window.scrollTo(0, 0);
@@ -272,7 +279,7 @@ async function sync() {
   if (r.live) return guard(openLive());
   if (r.item) {
     if (views.detail.hidden || $("detail").dataset.id !== r.item) await openItem(r.item, null, false);
-  } else if (r.connect) await openConnect(false);
+  } else if (r.connect) await openConnect(false, r.link);
   else if (r.search) {
     if (!views.detail.hidden) await closeItem();
     else await openSearch(false);
@@ -344,7 +351,8 @@ account
     else await navigate("Movie");
     // A deep link lands on Home first so that Back returns to Home, not to the previous site.
     if (start.item) await openItem(start.item, null, true);
-    else if (start.connect) await openConnect(true);
+    // A signed-out visitor keeps the fragment: passkey sign-in reloads the page and lands here.
+    else if (start.connect) await openConnect(true, start.link);
     else if (start.search) await openSearch(true);
     indicator(true);
   })

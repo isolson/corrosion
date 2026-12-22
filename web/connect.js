@@ -205,6 +205,11 @@ function ago(iso) {
 const minutes = (iso) => Math.max(0, Math.round((Date.parse(iso) - Date.now()) / 60000));
 
 // ---- Quick Connect: enter -> preview -> connected ----
+// An app's sign-in sheet opens `#/connect?code=123456&return=corrosion`. The code only fills the keypad and
+// loads the preview: a link can carry someone else's code, so approving always takes a tap. After an
+// approval, `return=corrosion` sends the browser to one fixed URL that closes the app's sheet.
+const APP_RETURN = "corrosion://connected";
+let backToApp = false;
 const cells = [...document.querySelectorAll('[data-ui="qc-digit"]')];
 const mirror = $("code");
 const submit = $("pairSubmit");
@@ -353,6 +358,11 @@ async function approve() {
     busy = false;
     paint();
     ui.done.scrollIntoView({ block: "nearest" });
+    if (backToApp) {
+      backToApp = false;
+      ui.done.append(h("a", { class: "btn primary fx", href: APP_RETURN, data: { ui: "qc-return" } }, icon("back"), "Back to the app"));
+      location.assign(APP_RETURN);
+    }
   } catch (err) {
     busy = false;
     mode = "enter";
@@ -836,7 +846,18 @@ export function renderConnect(d) {
   $("devices").hidden = true;
   renderDevices(d.Devices);
 }
+export function connectLink(params) {
+  backToApp = params.get("return") === "corrosion";
+  const code = params.get("code") ?? "";
+  setMode("code");
+  resetQuickConnect();
+  if (!/^\d{6}$/.test(code)) return;
+  // As if typed, without focusing a cell: the phone keyboard stays down for the preview.
+  cells.forEach((c, i) => (c.value = code[i]));
+  changed();
+}
 export function leaveConnect() {
+  backToApp = false;
   stopPolling();
   closeSheet();
 }

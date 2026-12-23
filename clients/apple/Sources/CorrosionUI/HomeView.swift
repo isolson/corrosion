@@ -34,7 +34,8 @@ final class HomeModel {
         self.account = account
     }
 
-    func load(isStillActive: (() -> Bool)? = nil, widgetDefaults: UserDefaults? = nil) async {
+    @discardableResult
+    func load(isStillActive: (() -> Bool)? = nil, widgetDefaults: UserDefaults? = nil) async -> Bool {
         loadGeneration += 1
         let mine = loadGeneration
         let client = account.client
@@ -55,7 +56,7 @@ final class HomeModel {
             let fetchedResume = await resume ?? []
             let fetchedSample = await sample
             let fetchedNextUp = await nextUp ?? []
-            guard mine == loadGeneration, isStillActive?() ?? true else { return }
+            guard !Task.isCancelled, mine == loadGeneration, isStillActive?() ?? true else { return false }
             let titles = HomeComposer.titles(page.items)
             let nextRecentPreview = Array(titles.prefix(24))
             let heroPool = HomeComposer.titles(fetchedPool?.items ?? titles)
@@ -80,10 +81,12 @@ final class HomeModel {
             WidgetCenter.shared.reloadTimelines(ofKind: "CorrosionUpNextWidget")
             #endif
             SpotlightIndexer.index(items: upNext + recentPreview, accountKey: accountKey)
+            return true
         } catch {
-            guard mine == loadGeneration else { return }
+            guard !Task.isCancelled, mine == loadGeneration, isStillActive?() ?? true else { return false }
             if phase != .ready { phase = .failed("Couldn't load your library.") }
             failure = error
+            return false
         }
     }
 
@@ -137,9 +140,11 @@ struct HomeView: View {
         .modifier(RemoteNavigation(path: $path, page: tab == .movies ? .movies : .shows))
         #endif
         .task(id: HomeLoadTrigger(active: isTabActive, generation: playback.generation)) {
-            guard isTabActive, loadedGeneration != playback.generation else { return }
-            loadedGeneration = playback.generation
-            await reload()
+            let generation = playback.generation
+            guard !Task.isCancelled, isTabActive, loadedGeneration != generation else { return }
+            if await reload(), !Task.isCancelled {
+                loadedGeneration = generation
+            }
         }
         .onAppear {
             if let pending = router.consumePendingItem(for: tab) {
@@ -159,12 +164,14 @@ struct HomeView: View {
         }
     }
 
-    private func reload() async {
-        await model.load(
+    @discardableResult
+    private func reload() async -> Bool {
+        let loaded = await model.load(
             isStillActive: { session.account?.stored.accountKey == account.stored.accountKey },
             widgetDefaults: session.widgetDefaults
         )
-        if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+        if !Task.isCancelled, let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+        return loaded
     }
 
     @ViewBuilder

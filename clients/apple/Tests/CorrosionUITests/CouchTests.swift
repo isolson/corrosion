@@ -376,7 +376,11 @@ private func gesture(_ fingers: Int, x: Double = 0, y: Double = 0, duration: Dou
             #expect(condition())
         }
 
-        try await waitUntil { transport.snapshotCalls().contains { $0.contains("IncludeItemTypes=Movie") } }
+        func hasActiveContent() -> Bool {
+            host.layoutSubtreeIfNeeded()
+            return host.subviewsRecursive().compactMap { $0 as? FocusTarget }.contains { $0.priority >= 0 && $0.enabled }
+        }
+        try await waitUntil { hasActiveContent() }
         let movieCallsInitial = transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Movie") }.count
         let tabTargets = host.subviewsRecursive()
             .compactMap { $0 as? FocusTarget }
@@ -387,12 +391,15 @@ private func gesture(_ fingers: Int, x: Double = 0, y: Double = 0, duration: Dou
         let remote = try #require(moviesTab.remote)
         #expect(remote.page == .movies)
 
-        // Switch Movies -> Shows -> Movies: Movies stays mounted and does not refetch.
+        // Leave Shows while its initial load is still in flight.
+        transport.delay("GET", "/Items", by: .seconds(5))
         showsTab.trigger()
         host.layoutSubtreeIfNeeded()
         #expect(remote.page == .shows)
-        try await waitUntil { transport.snapshotCalls().contains { $0.contains("IncludeItemTypes=Series") } }
-        let showCallsBefore = transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Series") }.count
+        func showPrimaryCalls() -> Int {
+            transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Series") && $0.contains("SortBy=DateCreated") }.count
+        }
+        try await waitUntil { showPrimaryCalls() == 1 }
 
         moviesTab.trigger()
         host.layoutSubtreeIfNeeded()
@@ -400,6 +407,17 @@ private func gesture(_ fingers: Int, x: Double = 0, y: Double = 0, duration: Dou
         try await Task.sleep(for: .milliseconds(60))
         let movieCallsAfterReturn = transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Movie") }.count
         #expect(movieCallsAfterReturn == movieCallsInitial)
+
+        // Returning to Shows retries the cancelled load without a generation bump.
+        transport.delay("GET", "/Items", by: .zero)
+        showsTab.trigger()
+        host.layoutSubtreeIfNeeded()
+        try await waitUntil { showPrimaryCalls() == 2 }
+        try await waitUntil { hasActiveContent() }
+        moviesTab.trigger()
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(60))
+        let showCallsBefore = transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Series") }.count
 
         // Bumping playback.generation reloads only the active Movies tab; Shows stays quiet until revisited.
         playback.generation += 1

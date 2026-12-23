@@ -79,7 +79,7 @@ struct Channel {
 }
 struct Program {
     guide: Arc<str>,
-    title: Box<str>,
+    title: Arc<str>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 }
@@ -87,29 +87,13 @@ struct Program {
 struct Listing {
     id: [u8; 16],
     channel: Arc<str>,
-    title: Box<str>,
+    title: Arc<str>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 }
-impl Listing {
-    fn id_hex(&self) -> String {
-        let mut s = String::with_capacity(32);
-        for b in self.id {
-            use std::fmt::Write;
-            let _ = write!(s, "{b:02x}");
-        }
-        s
-    }
-}
-fn parse_hex16(s: &str) -> Option<[u8; 16]> {
-    if s.len() != 32 || !s.is_ascii() {
-        return None;
-    }
-    let mut out = [0u8; 16];
-    for (i, slot) in out.iter_mut().enumerate() {
-        *slot = u8::from_str_radix(&s[i * 2..i * 2 + 2], 16).ok()?;
-    }
-    Some(out)
+fn parse_listing_id(s: &str) -> Option<[u8; 16]> {
+    (s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| uuid::Uuid::parse_str(s).ok().map(uuid::Uuid::into_bytes))?
 }
 impl serde::Serialize for Listing {
     fn serialize<S: serde::Serializer>(
@@ -118,7 +102,11 @@ impl serde::Serialize for Listing {
     ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
         let mut map = serializer.serialize_map(Some(6))?;
-        map.serialize_entry("Id", &self.id_hex())?;
+        let mut id_buf = uuid::Uuid::encode_buffer();
+        let id = uuid::Uuid::from_bytes(self.id)
+            .simple()
+            .encode_lower(&mut id_buf);
+        map.serialize_entry("Id", id)?;
         map.serialize_entry("Type", "Program")?;
         map.serialize_entry("ChannelId", &*self.channel)?;
         map.serialize_entry("Name", &*self.title)?;
@@ -644,7 +632,7 @@ fn guide(src: impl BufRead, wanted: &HashSet<String>) -> Result<(Vec<Program>, M
                             d.rank,
                             Program {
                                 guide: d.guide,
-                                title: title.into_boxed_str(),
+                                title: Arc::from(title),
                                 start,
                                 end,
                             },
@@ -1036,10 +1024,13 @@ impl Live {
             }
         }
         let built = Arc::new(listings(&self.cat.read().unwrap(), &self.cfg.mapping));
-        let mut cat = self.cat.write().unwrap();
-        cat.listings = built;
-        logos(&mut cat, &self.cfg.mapping);
-        drop(cat);
+        let old = {
+            let mut cat = self.cat.write().unwrap();
+            let old = std::mem::replace(&mut cat.listings, built);
+            logos(&mut cat, &self.cfg.mapping);
+            old
+        };
+        drop(old);
         if valid { Ok(()) } else { Err(UP) }
     }
     #[cfg(test)]
@@ -1449,20 +1440,14 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             let (min_end, max_end) = (date("minenddate"), date("maxenddate"));
             let channels = r.get("channelids");
             let airing = r.get("isairing") == "true";
-            // Filter the prebuilt index and serialize only the requested page.
-            let matches = listings
-                .iter()
-                .filter(|p| {
-                    (!airing || (p.start <= now && p.end > now))
-                        && (channels.is_empty()
-                            || channels.split(',').any(|id| p.channel.as_ref() == id))
-                        && min_start.is_none_or(|d| p.start >= d)
-                        && max_start.is_none_or(|d| p.start <= d)
-                        && min_end.is_none_or(|d| p.end >= d)
-                        && max_end.is_none_or(|d| p.end <= d)
-                })
-                .collect::<Vec<_>>();
             let start = r.num("startindex").unwrap_or(0);
+            let limit = r.num("limit");
+            let unfiltered = !airing
+                && channels.is_empty()
+                && min_start.is_none()
+                && max_start.is_none()
+                && min_end.is_none()
+                && max_end.is_none();
             #[derive(Serialize)]
             struct ProgramsOut<'a> {
                 #[serde(rename = "Items")]
@@ -1472,21 +1457,47 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 #[serde(rename = "StartIndex")]
                 start: usize,
             }
-            let items = matches
-                .iter()
-                .copied()
-                .skip(start)
-                .take(r.num("limit").unwrap_or(matches.len()))
-                .collect();
+            // Count matches in one pass while retaining only the requested page slice.
+            let (items, total) = if unfiltered {
+                let total = listings.len();
+                let take = limit.unwrap_or(total);
+                let end = start.saturating_add(take).min(total);
+                let slice = if start < end {
+                    listings[start..end].iter().collect()
+                } else {
+                    vec![]
+                };
+                (slice, total)
+            } else {
+                let take = limit.unwrap_or(usize::MAX);
+                let mut total = 0usize;
+                let mut items = Vec::with_capacity(take.min(256));
+                for p in listings.iter() {
+                    if (!airing || (p.start <= now && p.end > now))
+                        && (channels.is_empty()
+                            || channels.split(',').any(|id| p.channel.as_ref() == id))
+                        && min_start.is_none_or(|d| p.start >= d)
+                        && max_start.is_none_or(|d| p.start <= d)
+                        && min_end.is_none_or(|d| p.end >= d)
+                        && max_end.is_none_or(|d| p.end <= d)
+                    {
+                        if total >= start && items.len() < take {
+                            items.push(p);
+                        }
+                        total += 1;
+                    }
+                }
+                (items, total)
+            };
             Ok(Json(ProgramsOut {
                 items,
-                total: matches.len(),
+                total,
                 start,
             })
             .into_response())
         }
         ("GET", ["LiveTv", "Programs", k]) => {
-            let target = parse_hex16(k).ok_or(MISS)?;
+            let target = parse_listing_id(k).ok_or(MISS)?;
             let listings = l.cat.read().unwrap().listings.clone();
             let found = listings.iter().find(|p| p.id == target).ok_or(MISS)?;
             Ok(Json(found).into_response())
@@ -1892,8 +1903,9 @@ mod tests {
         let built = listings(&cat, &Map::new());
         assert_eq!(built.len(), 1);
         let want_id = &hash(&format!("{ch_id}{}", start.to_rfc3339()))[..32];
-        assert_eq!(parse_hex16(want_id), Some(built[0].id));
-        assert!(parse_hex16("not-a-hex-id").is_none());
+        assert_eq!(parse_listing_id(want_id), Some(built[0].id));
+        assert!(parse_listing_id("not-a-hex-id").is_none());
+        assert!(parse_listing_id("+a000000000000000000000000000000").is_none());
         let dto = serde_json::to_value(&built[0]).unwrap();
         assert_eq!(
             dto,

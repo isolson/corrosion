@@ -26,7 +26,7 @@ This document states desired outcomes, hard constraints, and observable acceptan
 
 ### Hard constraint: no VOD transcoding
 - Corrosion does **not** transcode VOD files.
-- During `POST /Items/{id}/PlaybackInfo`, Corrosion evaluates the item's container, video codec, and audio codec against the client's `DeviceProfile.DirectPlayProfiles`.
+- During `POST /Items/{id}/PlaybackInfo`, Corrosion evaluates the item's container, video codec, and audio codec against the client's `DeviceProfile.DirectPlayProfiles`. Automatic audio selection skips commentary when any non-commentary audio track exists. An explicit `AudioStreamIndex` can select any compatible track.
 - If the client cannot direct-play the item (for example, an HEVC file requested by a non-HEVC device such as a Peloton tablet), `PlaybackInfo` returns a clean Jellyfin incompatibility error (`ErrorCode: "NoCompatibleStream"`, empty `MediaSources`) so the client displays a playback error to the user instead of hanging.
 - Direct requests to VOD HLS transcode routes (`/Videos/{id}/master.m3u8`, `/Videos/{id}/main.m3u8`, `/Videos/{id}/hls1/...`) are rejected cleanly with a clear error status rather than spawning a transcoder.
 

@@ -1318,3 +1318,117 @@ fn dolby_vision_mp4_reports_the_base_codec_and_range() {
         assert_eq!(s["DvProfile"], profile, "{tag}");
     }
 }
+
+fn mp4_atom(kind: &[u8], body: &[u8]) -> Vec<u8> {
+    [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+}
+fn audio_trak(object: u8, handler: &[u8], udta: &[u8]) -> Vec<u8> {
+    let config = [&[4, 13, object][..], &[0; 12]].concat();
+    let es = [&[0, 0, 0, 0, 3, 18, 0, 0, 0][..], &config].concat();
+    let mut entry = vec![0; 28];
+    entry[17] = 6;
+    entry.extend(mp4_atom(b"esds", &es));
+    let stsd = [&[0, 0, 0, 0, 0, 0, 0, 1][..], &mp4_atom(b"mp4a", &entry)].concat();
+    let hdlr = mp4_atom(
+        b"hdlr",
+        &[&[0; 8][..], b"soun", &[0; 12], handler, &[0]].concat(),
+    );
+    let minf = mp4_atom(b"minf", &mp4_atom(b"stbl", &mp4_atom(b"stsd", &stsd)));
+    let mut mdia = mp4_atom(b"mdia", &[hdlr, minf].concat());
+    if !udta.is_empty() {
+        mdia.extend(mp4_atom(b"udta", udta));
+    }
+    mp4_atom(b"trak", &mdia)
+}
+
+// DTS in an mp4a entry is named by its esds object type. ffmpeg writes such files.
+#[test]
+fn mp4_audio_reports_dts_and_commentary() {
+    let role = b"\0\0\0\0urn:mpeg:dash:role:2011\0commentary\0";
+    let moov = [
+        audio_trak(0xA9, b"Commentary", &mp4_atom(b"name", b"DTS-LolHD")),
+        audio_trak(0xA5, b"Main", &mp4_atom(b"name", b"Commentary")),
+        audio_trak(0xAD, b"", &mp4_atom(b"kind", role)),
+    ]
+    .concat();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.mp4");
+    fs::write(&path, mp4_atom(b"moov", &moov)).unwrap();
+    let f = fs::File::open(&path).unwrap();
+    let got = container::mp4(&f, f.metadata().unwrap().len())
+        .unwrap()
+        .streams;
+    let field = |k: &str| got.iter().map(|s| s[k].clone()).collect::<Vec<_>>();
+    assert_eq!(field("Codec"), [json!("dts"), json!("ac3"), json!("opus")]);
+    assert_eq!(field("Channels")[0], 6);
+    assert_eq!(
+        field("Title"),
+        [json!("DTS-LolHD"), json!("Commentary"), V::Null]
+    );
+    assert_eq!(field("IsCommentary"), [V::Null, V::Null, json!(true)]);
+}
+
+#[test]
+fn mp4_audio_skips_commentary_named_only_in_the_handler() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Film.mp4");
+    let moov = [
+        audio_trak(0x40, b"Commentary", &[]),
+        audio_trak(0x40, b"Main", &[]),
+    ]
+    .concat();
+    fs::write(&path, mp4_atom(b"moov", &moov)).unwrap();
+    let scan = library::scan(
+        &[dir.path().to_owned()],
+        &[],
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+    );
+    let film = scan
+        .items
+        .iter()
+        .find(|i| i.path.ends_with("Film.mp4"))
+        .unwrap();
+    let source = &film.data()["MediaSources"][0];
+    assert_eq!(source["DefaultAudioStreamIndex"], 1);
+    assert_eq!(source["MediaStreams"][0]["Title"], "Commentary");
+    assert_eq!(source["MediaStreams"][1]["Title"], "Main");
+}
+
+#[test]
+fn matroska_audio_reports_title_and_commentary_flag() {
+    let el = |id: &[u8], body: &[u8]| {
+        [id, &(body.len() as u64 | 1 << 56).to_be_bytes()[..], body].concat()
+    };
+    let track = el(
+        &[0xAE],
+        &[
+            el(&[0x83], &[2]),
+            el(&[0x86], b"A_AC3"),
+            el(&[0x53, 0x6E], b"Cast"),
+            el(&[0x55, 0xAF], &[1]),
+        ]
+        .concat(),
+    );
+    let bytes = [
+        el(&[0x1A, 0x45, 0xDF, 0xA3], &[]),
+        el(
+            &[0x18, 0x53, 0x80, 0x67],
+            &el(&[0x16, 0x54, 0xAE, 0x6B], &track),
+        ),
+    ]
+    .concat();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.mkv");
+    fs::write(&path, bytes).unwrap();
+    let f = fs::File::open(&path).unwrap();
+    let s = &container::mkv(&f, f.metadata().unwrap().len())
+        .unwrap()
+        .streams[0];
+    assert_eq!(
+        (&s["Title"], &s["IsCommentary"]),
+        (&json!("Cast"), &json!(true))
+    );
+}

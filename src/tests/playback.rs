@@ -151,3 +151,33 @@ async fn dolby_vision_without_a_base_layer_needs_explicit_support() {
         );
     }
 }
+#[tokio::test]
+async fn commentary_never_replaces_an_unplayable_film_track() {
+    let (s, path) = dual_audio(json!([
+        {"Type":"Audio","Index":1,"Codec":"dts","Channels":6},
+        {"Type":"Audio","Index":2,"Codec":"ac3","Channels":2,"Title":"Commentary"},
+        {"Type":"Audio","Index":3,"Codec":"aac","Channels":2,"IsCommentary":true}
+    ]))
+    .await;
+    for (q, audio, want) in [
+        ("", "aac,ac3", V::Null),
+        ("", "aac,ac3,dts", json!(1)),
+        // A person can still ask for commentary.
+        ("?AudioStreamIndex=2", "aac,ac3", json!(2)),
+    ] {
+        let got = s.post(&format!("{path}{q}"), profile(audio)).await;
+        if want.is_null() {
+            assert_eq!(got["ErrorCode"], "NoCompatibleStream", "{q} {audio}");
+        } else {
+            assert_eq!(
+                got["MediaSources"][0]["DefaultAudioStreamIndex"], want,
+                "{q} {audio}"
+            );
+        }
+    }
+    // A film with only commentary tracks still plays.
+    let (s, path) =
+        dual_audio(json!([{"Type":"Audio","Index":1,"Codec":"aac","Title":"Commentary"}])).await;
+    let got = s.post(&path, profile("aac")).await;
+    assert_eq!(got["MediaSources"][0]["DefaultAudioStreamIndex"], 1);
+}

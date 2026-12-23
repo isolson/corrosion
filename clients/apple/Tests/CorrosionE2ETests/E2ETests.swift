@@ -299,7 +299,11 @@ struct E2ETests {
         // Zap through the player model: the old lease closes before the new tune.
         let account = SessionModel.Account(client: client, user: try await client.me(),
                                            stored: StoredSession(serverURL: server.info.baseURL, token: client.token!, userId: server.info.adminId, userName: "admin"))
-        let model = await MainActor.run { LivePlayerModel(tune: tune, channels: channels, account: account) }
+        let model = await MainActor.run {
+            let model = LivePlayerModel(tune: tune, channels: channels, account: account)
+            model.player.isMuted = true
+            return model
+        }
         await model.tune(to: channels[1])
         #expect(await model.channel.name == "Sports Net")
         #expect(await model.error == nil)
@@ -381,6 +385,7 @@ extension E2ETests {
         let harbor = try #require(try await client.items(type: .movie).items.first { $0.name == "Harbor Lights" })
         let presentation = try await client.presentation(for: harbor, fromStart: true)
         let player = AVPlayer(url: presentation.url)
+        player.isMuted = true
         let item = try #require(player.currentItem)
         let ended = Task { for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.didPlayToEndTimeNotification, object: item) { return true }; return false }
         player.play()
@@ -403,6 +408,7 @@ extension E2ETests {
         let news = try #require(try await client.channels().first)
         let tune = try await client.tune(news)
         let player = AVPlayer(url: tune.url)
+        player.isMuted = true
         let item = try #require(player.currentItem)
         player.play()
         #expect(try await waitReady(player, seconds: 15) == .readyToPlay, "\(String(describing: item.error))")

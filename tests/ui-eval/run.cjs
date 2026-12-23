@@ -33,7 +33,7 @@ async function main() {
   fs.mkdirSync(OUT, { recursive: true });
   for (const f of fs.readdirSync(OUT)) if (f.endsWith(".png")) fs.unlinkSync(path.join(OUT, f));
   const folder = fs.mkdtempSync(path.join(os.tmpdir(), "corrosion-ui-eval-"));
-  const launch = { args: ["--disable-background-networking", "--autoplay-policy=no-user-gesture-required"] };
+  const launch = { args: ["--disable-background-networking", "--autoplay-policy=no-user-gesture-required", "--mute-audio"] };
   if (HEADED) Object.assign(launch, { channel: "chromium", headless: false, args: [...launch.args, "--window-position=-4000,-4000", "--window-size=1920,1080"] });
   const browser = await chromium.launch(launch);
   const results = new Results();

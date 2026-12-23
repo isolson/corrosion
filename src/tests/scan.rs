@@ -220,7 +220,7 @@ fn persisted_index_loads_without_scanning_and_survives_corruption() {
     assert_eq!(Server::new(cfg).items.read().unwrap().len(), 2);
     let moved = Server::new(config(dir.path(), &other));
     assert!(moved.items.read().unwrap().is_empty());
-    assert_eq!(moved.probes.lock().unwrap().len(), 1);
+    assert_eq!(library::load_scan_caches(&moved.cfg).0.len(), 1);
     let mut forged: V = serde_json::from_slice(&fs::read(&cache).unwrap()).unwrap();
     forged["items"][1]["root"] = json!("/");
     forged["items"][1]["path"] = json!("/etc/hosts");
@@ -342,8 +342,8 @@ async fn health_and_cached_items_answer_while_the_first_scan_runs() {
     let app = Server::new(config(dir.path(), &movies));
     let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let base = format!("http://{}", listener.local_addr().unwrap());
-    // Hold the probe cache so the background scan cannot finish.
-    let block = app.probes.lock().unwrap();
+    // Hold the scan gate so the background scan cannot finish.
+    let block = app.scan_gate.lock().unwrap();
     tokio::spawn(start(app.clone(), listener));
     let http = Client::builder()
         .no_proxy()
@@ -550,7 +550,7 @@ async fn abandoned_refresh_keeps_the_scan_lock_until_its_scan_ends() {
         h.json::<V>().await.unwrap()["scanning"] == true
     };
     // Block the scan, then let the first client time out and disconnect.
-    let block = app.probes.lock().unwrap();
+    let block = app.scan_gate.lock().unwrap();
     assert!(refresh(300).await.is_err());
     tokio::time::sleep(Duration::from_millis(300)).await;
     assert_eq!(app.scans[0].load(SeqCst), 1);
@@ -563,7 +563,7 @@ async fn abandoned_refresh_keeps_the_scan_lock_until_its_scan_ends() {
     assert_eq!(second.await.unwrap().unwrap().status(), 204);
     assert!(!scanning().await);
     assert_eq!(app.scans[1].load(SeqCst), 1, "scans overlapped");
-    assert_eq!(app.probes.lock().unwrap().len(), 1);
+    assert_eq!(library::load_scan_caches(&app.cfg).0.len(), 1);
 }
 
 // cargo test --release scan_benchmark -- --ignored --nocapture
@@ -1344,6 +1344,248 @@ fn dolby_vision_mp4_reports_the_base_codec_and_range() {
         assert_eq!(s["VideoRangeType"].as_str().unwrap_or(""), kind, "{tag}");
         assert_eq!(s["DvProfile"], profile, "{tag}");
     }
+}
+
+// Upgrading from a version 1 `.library` cache serves existing items immediately
+// and reuses cached probes and NFOs without re-probing unchanged files.
+#[tokio::test]
+async fn version_1_library_cache_serves_immediately_and_reuses_probes_and_nfos() {
+    use std::os::unix::fs::MetadataExt;
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    let shows = dir.path().join("Shows");
+    let movie_dir = movies.join("Alpha (2020)");
+    let movie_file = movie_dir.join("Alpha (2020).mp4");
+    let movie_nfo = movie_dir.join("Alpha (2020).nfo");
+    let movie_srt = movie_dir.join("Alpha (2020).en.srt");
+    let ep_dir = shows.join("Drift/Season 01");
+    let ep_file = ep_dir.join("Drift S01E01.mp4");
+    fixture("h264-aac-chapters.mp4", &movie_file);
+    fixture("h264-aac.mp4", &ep_file);
+    fs::write(
+        &movie_nfo,
+        "<movie><title>Alpha Rising</title><plot>A climb.</plot><mpaa>PG-13</mpaa><genre>Drama</genre><year>2020</year><premiered>2020-05-01</premiered></movie>",
+    )
+    .unwrap();
+    fs::write(&movie_srt, "1\n00:00:01,000 --> 00:00:02,000\nHi\n").unwrap();
+
+    let c_movies = fs::canonicalize(&movies).unwrap();
+    let c_shows = fs::canonicalize(&shows).unwrap();
+    let c_movie = fs::canonicalize(&movie_file).unwrap();
+    let c_nfo = fs::canonicalize(&movie_nfo).unwrap();
+    let c_srt = fs::canonicalize(&movie_srt).unwrap();
+    let c_ep = fs::canonicalize(&ep_file).unwrap();
+    let stat = |p: &Path| {
+        let m = fs::symlink_metadata(p).unwrap();
+        (m.len(), (m.mtime(), m.mtime_nsec()))
+    };
+    let (m_size, m_mtime) = stat(&c_movie);
+    let (n_size, n_mtime) = stat(&c_nfo);
+    let (e_size, e_mtime) = stat(&c_ep);
+    let m_key = hash(&c_movie.to_string_lossy())[..32].to_owned();
+    let e_key = hash(&c_ep.to_string_lossy())[..32].to_owned();
+    let s_key = hash(&c_shows.join("Drift").to_string_lossy())[..32].to_owned();
+    let sn_key = hash(&c_shows.join("Drift/Season 01").to_string_lossy())[..32].to_owned();
+
+    let v1_streams = json!([
+        {"Type":"Video","Codec":"h264","Width":160,"Height":90,"Index":0},
+        {"Type":"Audio","Codec":"aac","Channels":2,"Index":1},
+        {"Type":"Subtitle","Codec":"subrip","Language":"eng","IsExternal":true,"IsTextSubtitleStream":true,"Index":2}
+    ]);
+    let v1_chapters = json!([
+        {"StartPositionTicks":0,"Name":"Cold Open"},
+        {"StartPositionTicks":4000000,"Name":"The Climb"}
+    ]);
+    let v1_cache = json!({
+        "version": 1,
+        "items": [
+            {
+                "path": c_movie,
+                "root": c_movies,
+                "key": m_key,
+                "data": {
+                    "Id": m_key,
+                    "Name": "Alpha Rising",
+                    "Type": "Movie",
+                    "IsFolder": false,
+                    "ParentId": hash(&c_movies.to_string_lossy())[..32],
+                    "Overview": "A climb.",
+                    "ProductionYear": 2020,
+                    "PremiereDate": "2020-05-01T00:00:00.0000000Z",
+                    "Genres": ["Drama"],
+                    "OfficialRating": "PG-13",
+                    "PrimaryImageAspectRatio": 0.6666666666666666,
+                    "ImageTags": {},
+                    "BackdropImageTags": [],
+                    "Chapters": v1_chapters,
+                    "MediaStreams": v1_streams,
+                    "MediaSources": [{
+                        "Id": m_key,
+                        "Container": "mp4",
+                        "Size": m_size,
+                        "RunTimeTicks": 10000000,
+                        "MediaStreams": v1_streams
+                    }]
+                },
+                "images": {},
+                "subs": { "2": c_srt },
+                "rating": { "Known": 13 },
+                "modified": null
+            },
+            {
+                "path": c_ep,
+                "root": c_shows,
+                "key": e_key,
+                "data": {
+                    "Id": e_key,
+                    "Name": "Drift S01E01",
+                    "Type": "Episode",
+                    "IsFolder": false,
+                    "ParentId": sn_key,
+                    "SeriesId": s_key,
+                    "SeriesName": "Drift",
+                    "SeasonId": sn_key,
+                    "IndexNumber": 1,
+                    "ParentIndexNumber": 1,
+                    "Overview": "",
+                    "Genres": [],
+                    "OfficialRating": "",
+                    "PrimaryImageAspectRatio": 0.6666666666666666,
+                    "ImageTags": {},
+                    "BackdropImageTags": [],
+                    "MediaStreams": [],
+                    "MediaSources": [{
+                        "Id": e_key,
+                        "Container": "mp4",
+                        "Size": e_size,
+                        "RunTimeTicks": 10000000,
+                        "MediaStreams": []
+                    }]
+                },
+                "images": {},
+                "subs": {},
+                "rating": "Missing",
+                "modified": null
+            }
+        ],
+        "probes": {
+            c_movie.to_string_lossy().into_owned(): {
+                "size": m_size,
+                "mtime": m_mtime,
+                "streams": [
+                    {"Type":"Video","Codec":"h264","Width":160,"Height":90},
+                    {"Type":"Audio","Codec":"aac","Channels":2}
+                ],
+                "ticks": 10000000,
+                "chapters": v1_chapters,
+                "version": 4
+            },
+            c_ep.to_string_lossy().into_owned(): {
+                "size": e_size,
+                "mtime": e_mtime,
+                "streams": [
+                    {"Type":"Video","Codec":"h264","Width":160,"Height":90},
+                    {"Type":"Audio","Codec":"aac","Channels":2}
+                ],
+                "ticks": 10000000,
+                "chapters": [],
+                "version": 4
+            }
+        },
+        "nfos": {
+            c_nfo.to_string_lossy().into_owned(): {
+                "size": n_size,
+                "mtime": n_mtime,
+                "fields": {
+                    "title": "Alpha Rising",
+                    "plot": "A climb.",
+                    "mpaa": "PG-13",
+                    "year": "2020",
+                    "premiered": "2020-05-01"
+                },
+                "genres": ["Drama"],
+                "streams": [],
+                "version": 3
+            }
+        }
+    });
+
+    let cfg = Config {
+        movies: vec![movies],
+        shows: vec![shows],
+        state: dir.path().join("state.json"),
+        origin: "https://tv.example.com".into(),
+        api_key: "k".repeat(64),
+        listen: "127.0.0.1:0".into(),
+        ..Default::default()
+    };
+    fs::write(
+        library::cache_path(&cfg.state),
+        serde_json::to_vec(&v1_cache).unwrap(),
+    )
+    .unwrap();
+
+    // First boot serves immediately from the version 1 cache before any scan runs.
+    let app = Server::new(cfg);
+    let get = |uri: &str| {
+        let app = app.clone();
+        let uri = uri.to_owned();
+        async move {
+            let req = Request::builder()
+                .uri(&uri)
+                .header("x-emby-token", &app.cfg.api_key)
+                .body(Body::empty())
+                .unwrap();
+            let res = handle(State(app), req).await;
+            assert_eq!(res.status(), 200);
+            let bytes = axum::body::to_bytes(res.into_body(), usize::MAX)
+                .await
+                .unwrap();
+            serde_json::from_slice::<V>(&bytes).unwrap()
+        }
+    };
+    let movies_res = get("/Items?IncludeItemTypes=Movie&Recursive=true").await;
+    assert_eq!(movies_res["TotalRecordCount"], 1);
+    let item = &movies_res["Items"][0];
+    assert_eq!(item["Name"], "Alpha Rising");
+    assert_eq!(item["Overview"], "A climb.");
+    assert_eq!(item["ProductionYear"], 2020);
+    assert_eq!(item["PremiereDate"], "2020-05-01T00:00:00.0000000Z");
+    assert_eq!(item["OfficialRating"], "PG-13");
+    assert_eq!(item["Genres"], json!(["Drama"]));
+    assert_eq!(item["Chapters"].as_array().unwrap().len(), 2);
+    assert!(
+        item["MediaStreams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|st| st["Type"] == "Subtitle" && st["Language"] == "eng")
+    );
+    let eps_res = get("/Items?IncludeItemTypes=Episode&Recursive=true").await;
+    assert_eq!(eps_res["TotalRecordCount"], 1);
+    assert_eq!(eps_res["Items"][0]["SeriesName"], "Drift");
+
+    // The first scan reuses cached probes and NFOs without re-opening unchanged files.
+    let (probes, nfos) = library::load_scan_caches(&app.cfg);
+    let prev = app.items.read().unwrap().clone();
+    let imported = library::Imported::load(&app.cfg.state);
+    let scan = library::scan(
+        &app.cfg.movies,
+        &app.cfg.shows,
+        &probes,
+        &nfos,
+        &prev,
+        &imported,
+    );
+    assert_eq!(scan.probed, 0);
+    assert_eq!(scan.nfo_read, 0);
+    library::save(&app.cfg, &scan).unwrap();
+
+    // Saving upgrades the cache to version 2, which loads cleanly on the next start.
+    let saved: V =
+        serde_json::from_slice(&fs::read(library::cache_path(&app.cfg.state)).unwrap()).unwrap();
+    assert_eq!(saved["version"], 2);
+    assert!(library::load_items(&app.cfg).iter().any(|i| i.key == m_key));
 }
 
 fn mp4_atom(kind: &[u8], body: &[u8]) -> Vec<u8> {

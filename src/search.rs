@@ -1,4 +1,5 @@
 // Ranked, typo-tolerant search over text folded once per scan or refresh.
+#[cfg(any(feature = "live-tv", test))]
 use serde_json::Value as V;
 
 // Lowercase, strip Latin diacritics, drop apostrophes, and turn every other
@@ -65,33 +66,53 @@ pub struct Entry {
     rank: u8,
 }
 impl Entry {
-    pub fn new(x: &V) -> Self {
-        let text = |k: &str| fold(x[k].as_str().unwrap_or(""));
-        let name = text("Name");
-        let mut extra = x["ProductionYear"]
-            .as_u64()
-            .map(|y| y.to_string())
-            .unwrap_or_default();
-        let genres = x["Genres"].as_array().into_iter().flatten();
-        for word in genres
-            .filter_map(V::as_str)
-            .map(fold)
-            .chain([text("SeriesName")])
-        {
-            extra.push(' ');
-            extra.push_str(&word)
+    pub fn from_parts<'a>(
+        name: &str,
+        kind: &str,
+        year: Option<u32>,
+        genres: impl Iterator<Item = &'a str>,
+        series_name: Option<&'a str>,
+        overview: &str,
+    ) -> Self {
+        let name = fold(name);
+        let mut extra = year.map(|y| y.to_string()).unwrap_or_default();
+        for word in genres.chain(series_name).map(fold) {
+            if !word.is_empty() {
+                if !extra.is_empty() {
+                    extra.push(' ');
+                }
+                extra.push_str(&word);
+            }
         }
         Self {
             compact: name.replace(' ', "").into(),
             name: name.into(),
-            extra: extra.trim().into(),
-            overview: text("Overview").into(),
-            rank: match x["Type"].as_str() {
-                Some("Movie" | "Series") => 0,
-                Some("CollectionFolder") => u8::MAX,
+            extra: extra.into(),
+            overview: fold(overview).into(),
+            rank: match kind {
+                "Movie" | "Series" => 0,
+                "CollectionFolder" => u8::MAX,
                 _ => 1,
             },
         }
+    }
+    #[cfg(any(feature = "live-tv", test))]
+    pub fn new(x: &V) -> Self {
+        let genres = x["Genres"]
+            .as_array()
+            .into_iter()
+            .flatten()
+            .filter_map(V::as_str);
+        Self::from_parts(
+            x["Name"].as_str().unwrap_or(""),
+            x["Type"].as_str().unwrap_or(""),
+            x["ProductionYear"]
+                .as_u64()
+                .and_then(|y| u32::try_from(y).ok()),
+            genres,
+            x["SeriesName"].as_str(),
+            x["Overview"].as_str().unwrap_or(""),
+        )
     }
     // The folded name, also used for A-Z jumps.
     pub fn name(&self) -> &str {

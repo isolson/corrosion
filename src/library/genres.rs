@@ -89,10 +89,9 @@ impl Rules {
     }
 
     fn pick(&self, item: &Item) -> Option<&str> {
-        let d = &item.data;
-        let name = d["Name"].as_str().unwrap_or_default();
+        let name = &*item.name;
         let (key, inferred) = title(name);
-        let year = d["ProductionYear"].as_u64().map(|v| v as u32).or(inferred);
+        let year = item.year.or(inferred);
         if let Some(entries) = self.titles.get(&(item.kind().into(), key)) {
             if let Some(y) = year {
                 if let Some(g) = entries.get(&y) {
@@ -102,15 +101,12 @@ impl Rules {
                 return entries.values().next().map(String::as_str);
             }
         }
-        let tags = d["Genres"]
-            .as_array()
-            .into_iter()
-            .flatten()
-            .filter_map(V::as_str)
-            .map(search::fold)
+        let tags = item
+            .genres
+            .iter()
+            .map(|g| search::fold(g))
             .collect::<Vec<_>>();
-        let fields = [name, d["Overview"].as_str().unwrap_or_default()]
-            .map(|field| format!(" {} ", search::fold(field)));
+        let fields = [name, &item.overview].map(|field| format!(" {} ", search::fold(field)));
         for rule in &self.rules {
             if rule.all.iter().all(|t| tags.contains(t))
                 && ((rule.any.is_empty() && rule.phrases.is_empty())
@@ -137,16 +133,13 @@ impl Rules {
         }
         for item in items
             .iter_mut()
-            .filter(|i| i.kind() == "Movie" && i.data["Genres"][0].is_null())
+            .filter(|i| i.kind() == "Movie" && i.genres.is_empty())
         {
             let Some(Some(old)) = known.get(&item.path.with_extension("")) else {
                 continue;
             };
-            let before = &old.data["ProductionYear"];
-            let now = &item.data["ProductionYear"];
-            if (before.is_null() || now.is_null() || before == now)
-                && title(old.data["Name"].as_str().unwrap_or_default()).0
-                    == title(item.data["Name"].as_str().unwrap_or_default()).0
+            if (old.year.is_none() || item.year.is_none() || old.year == item.year)
+                && title(&old.name).0 == title(&item.name).0
             {
                 item.genre_hint = if old
                     .path
@@ -156,10 +149,11 @@ impl Rules {
                 {
                     old.genre_hint.clone()
                 } else {
-                    old.data["Genres"][0]
-                        .as_str()
+                    old.genres
+                        .first()
+                        .map(AsRef::as_ref)
                         .filter(|g| *g != self.fallback)
-                        .map(str::to_owned)
+                        .map(Box::from)
                 };
             }
         }
@@ -188,7 +182,7 @@ impl Rules {
             .iter_mut()
             .filter(|i| matches!(i.kind(), "Season" | "Episode"))
         {
-            if let Some(g) = item.data["SeriesId"].as_str().and_then(|id| series.get(id)) {
+            if let Some(g) = item.series_id.as_deref().and_then(|id| series.get(id)) {
                 item.set_genre(g);
             }
         }
@@ -197,8 +191,9 @@ impl Rules {
 
 impl Item {
     fn set_genre(&mut self, g: &str) {
-        self.original_genres = Some((self.data["Genres"].take(), self.data["GenreItems"].take()));
-        self.data["Genres"] = json!([g]);
-        self.data["GenreItems"] = json!([{"Name":g,"Id":&hash(g)[..32]}]);
+        self.original_genres = Some(std::mem::replace(
+            &mut self.genres,
+            Box::new([SharedStr::from(g)]),
+        ));
     }
 }

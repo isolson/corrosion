@@ -234,13 +234,14 @@ struct Server {
     sessions: Mutex<Map<String, (Instant, V)>>,
     // Held for the whole of each scan. Scans never overlap.
     refresh: Arc<tokio::sync::Mutex<()>>,
-    probes: Mutex<library::Probes>,
-    nfos: Mutex<library::Nfos>,
     art: library::Art,
     subs: library::Subs,
     // Scans running now and the most ever running at once.
     #[cfg(test)]
     scans: [std::sync::atomic::AtomicUsize; 2],
+    // Tests hold this to keep a scan paused.
+    #[cfg(test)]
+    scan_gate: Mutex<()>,
 }
 impl Server {
     fn new(mut cfg: Config) -> App {
@@ -262,8 +263,8 @@ impl Server {
         if let Some(slots) = db.tuner_slots.filter(|n| (1..=16).contains(n)) {
             live.set_slots(slots)
         }
-        // Start from the persisted index. A scan brings it up to date.
-        let (mut items, probes, nfos) = library::load(&cfg);
+        // Start from the persisted index; probe and NFO caches stream only during scans.
+        let mut items = library::load_items(&cfg);
         if let Some(rules) = &cfg.genre_rules {
             rules.apply(&mut items);
         }
@@ -271,9 +272,7 @@ impl Server {
         Arc::new(Self {
             auth: auth::Auth::new(&cfg.origin, &extra_origins),
             items: RwLock::new(Arc::new(library::Catalog::new(items))),
-            artwork: library::Imported::load(&cfg.state).art,
-            probes: Mutex::new(probes),
-            nfos: Mutex::new(nfos),
+            artwork: library::artwork_root(&cfg.state),
             art: library::Art::new(&cfg.state),
             subs: library::Subs::new(&cfg.state),
             #[cfg(feature = "live-tv")]
@@ -284,18 +283,20 @@ impl Server {
             refresh: Default::default(),
             #[cfg(test)]
             scans: Default::default(),
+            #[cfg(test)]
+            scan_gate: Default::default(),
         })
     }
     // Blocking. Reprobe only new or changed files, then persist the index.
     fn scan_now(&self) {
         #[cfg(test)]
         let _count = tests::Count::new(&self.scans);
+        #[cfg(test)]
+        drop(self.scan_gate.lock().unwrap());
         let start = Instant::now();
-        // Clone, so a panicking scan leaves the warm cache in place.
-        let cache = self.probes.lock().unwrap().clone();
-        let nfos = self.nfos.lock().unwrap().clone();
-        let mut scan = {
-            let prev = self.items.read().unwrap();
+        let (cache, nfos) = library::load_scan_caches(&self.cfg);
+        let scan = {
+            let prev = self.items.read().unwrap().clone();
             let imported = library::Imported::load(&self.cfg.state);
             let (movies, shows) = (&self.cfg.movies, &self.cfg.shows);
             let mut scan = library::scan(movies, shows, &cache, &nfos, &prev, &imported);
@@ -304,20 +305,39 @@ impl Server {
             }
             scan
         };
-        let saved = library::save(&self.cfg, &scan).is_ok();
+        drop((cache, nfos));
+        let save_err = library::save(&self.cfg, &scan)
+            .err()
+            .map(|e| format!("{:?}", e.kind()));
+        let saved = save_err.is_none();
+        let library::Scan {
+            mut items,
+            probes,
+            nfos,
+            probed,
+            nfo_read,
+            unreadable,
+        } = scan;
+        // Free probe and NFO caches before building the new catalog.
+        drop((probes, nfos));
         if let Some(rules) = &self.cfg.genre_rules {
-            rules.apply(&mut scan.items);
+            rules.apply(&mut items);
         }
+        let item_count = items.len();
+        let next = Arc::new(library::Catalog::new(items));
+        let old = {
+            let mut cur = self.items.write().unwrap();
+            std::mem::replace(&mut *cur, next)
+        };
+        // Drop the replaced catalog outside the write lock so readers aren't blocked.
+        drop(old);
         eprintln!(
             "{}",
             json!({"time":chrono::Utc::now().to_rfc3339(),"event":"library_scan",
-                "items":scan.items.len(),"probed":scan.probed,"nfo_read":scan.nfo_read,
-                "cache_saved":saved,"unreadable_roots":scan.unreadable,
+                "items":item_count,"probed":probed,"nfo_read":nfo_read,
+                "cache_saved":saved,"cache_error":save_err,"unreadable_roots":unreadable,
                 "latency_ms":start.elapsed().as_millis()})
         );
-        *self.items.write().unwrap() = Arc::new(library::Catalog::new(scan.items));
-        *self.probes.lock().unwrap() = scan.probes;
-        *self.nfos.lock().unwrap() = scan.nfos;
     }
     // The scan owns the lock guard. A dropped caller cannot release it early.
     fn spawn_scan(

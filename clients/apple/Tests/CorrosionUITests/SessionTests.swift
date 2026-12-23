@@ -326,6 +326,73 @@ let me = "{\"Id\":\"u1\",\"Name\":\"house\",\"Policy\":{\"IsAdministrator\":fals
         #expect(t.calls.filter { $0.hasPrefix("POST /Sessions/Playing/Stopped") }.count == 2)
     }
 
+    @Test func surfRevealsFirstThenStepsAndSnapsOnCommit() async throws {
+        let t = ScriptedTransport()
+        t.respond("POST", "/LiveStreams/Close", status: 204, body: "")
+        t.respond("POST", "/Sessions/Playing", status: 204, body: "")
+        t.respond("POST", "/Sessions/Playing/Stopped", status: 204, body: "")
+        t.respond("POST", "/Items/c2/PlaybackInfo", body: """
+        {"PlaySessionId":"lease-2","MediaSources":[{"Id":"c2","LiveStreamId":"lease-2","Path":"/Videos/c2/live.m3u8?LiveStreamId=lease-2"}]}
+        """)
+        let (session, _, _) = makeSession(t)
+        let auth = try JSONDecoder().decode(AuthResult.self, from: Data("{\"AccessToken\":\"x\",\"User\":\(me)}".utf8))
+        session.complete(auth, server: server)
+        let account = try #require(session.account)
+        let c1 = Item(id: "c1", name: "One", type: .tvChannel, number: "1")
+        let c2 = Item(id: "c2", name: "Two", type: .tvChannel, number: "2")
+        let c3 = Item(id: "c3", name: "Three", type: .tvChannel, number: "3")
+        let model = LivePlayerModel(tune: LiveTune(channel: c1, leaseId: "lease-1", url: server, playSessionId: "lease-1"), channels: [c1, c2, c3], account: account)
+
+        model.surf(step: -1)
+        #expect(model.surfTarget?.id == "c1", "the first swipe only reveals the picker")
+        #expect(model.surfDirection == 0)
+        model.surf(step: -1)
+        #expect(model.surfTarget?.id == "c3", "up steps to the previous row and wraps")
+        #expect(model.surfDirection == -1)
+        model.surf(step: -1)
+        #expect(model.surfTarget?.id == "c2", "every swipe counts, however quick")
+        #expect(!t.calls.contains { $0.contains("PlaybackInfo") }, "nothing tunes until the picker snaps")
+
+        await model.commitSurf()
+        #expect(model.surfTarget == nil)
+        #expect(model.channel.id == "c2")
+        await model.stop()
+    }
+
+    @Test func surfRevealWithoutAStepNeverTunes() throws {
+        let account = try makeDelayedAccount(DelayedTransport(delay: .zero))
+        let c1 = Item(id: "c1", name: "One", type: .tvChannel, number: "1")
+        let c2 = Item(id: "c2", name: "Two", type: .tvChannel, number: "2")
+        let model = LivePlayerModel(tune: LiveTune(channel: c1, leaseId: "l1", url: server, playSessionId: nil), channels: [c1, c2], account: account)
+        model.surf(step: 1)
+        #expect(model.surfTarget?.id == "c1")
+        model.cancelSurf()
+        #expect(model.surfTarget == nil)
+        #expect(model.channel.id == "c1")
+    }
+
+    @Test func guideDrawerExpandsToFullGuideAndBack() throws {
+        let account = try makeDelayedAccount(DelayedTransport(delay: .zero))
+        let c1 = Item(id: "c1", name: "One", type: .tvChannel, number: "1")
+        let c2 = Item(id: "c2", name: "Two", type: .tvChannel, number: "2")
+        let model = LivePlayerModel(tune: LiveTune(channel: c1, leaseId: "l1", url: server, playSessionId: nil), channels: [c1, c2], account: account)
+        #expect(model.overlaysClosed)
+        model.guideOpen = true
+        model.drawerGroup = "Sports"
+        model.expandGuide()
+        let guide = try #require(model.fullGuide)
+        #expect(!model.guideOpen, "the full guide replaces the drawer")
+        #expect(!model.overlaysClosed)
+        #expect(guide.channels.map(\.id) == ["c1", "c2"])
+        #expect(guide.group == "Sports", "the drawer's category carries over")
+        #expect(guide.loaded)
+        guide.group = "News"
+        model.collapseGuide()
+        #expect(model.fullGuide == nil)
+        #expect(model.guideOpen, "Menu returns to the drawer")
+        #expect(model.drawerGroup == "News")
+    }
+
     @Test func gatewayFailureShowsChannelUnavailable() async throws {
         let t = ScriptedTransport()
         t.respond("POST", "/LiveStreams/Close", status: 204, body: "")
@@ -526,6 +593,35 @@ private func makeDelayedAccount(_ t: DelayedTransport, liveTv: Bool = true) thro
         await model.loadChannels()
         #expect(model.channels.isEmpty)
         #expect(!t.calls.contains(where: { $0.hasPrefix("GET /LiveTv/Channels") }))
+    }
+
+    @Test func genreShelvesKeepTheirOrderAfterPlayback() async throws {
+        let t = DelayedTransport(delay: .milliseconds(1))
+        let movies = (1...20).map { "{\"Id\":\"m\($0)\",\"Name\":\"Movie \($0)\",\"Type\":\"Movie\",\"Genres\":[\"Action\"]}" }
+        t.respond("GET", "/Items", body: "{\"Items\":[\(movies.joined(separator: ","))],\"TotalRecordCount\":20}")
+        let account = try makeDelayedAccount(t)
+        let model = HomeModel(tab: .movies, account: account)
+        await model.load()
+        let before = model.genres.map { $0.items.map(\.id) }
+        // Watch the first title in the Action row: it comes back in Up Next.
+        let watched = try #require(model.genres.first?.items.first)
+        t.respond("GET", "/UserItems/Resume", body: "{\"Items\":[{\"Id\":\"\(watched.id)\",\"Name\":\"\(watched.name)\",\"Type\":\"Movie\",\"Genres\":[\"Action\"]}]}")
+        await model.load()
+        #expect(model.upNext.map(\.id) == [watched.id])
+        #expect(model.genres.map { $0.items.map(\.id) } == before, "the watched title keeps its spot in its genre row")
+    }
+
+    @Test func searchCancelledByTypingShowsNoError() async throws {
+        let t = DelayedTransport(delay: .milliseconds(200))
+        let account = try makeDelayedAccount(t)
+        let model = SearchModel(account: account)
+        model.query = "news"
+        let typing = Task { await model.search() }
+        try await Task.sleep(for: .milliseconds(20))
+        typing.cancel()
+        await typing.value
+        #expect(model.error == nil, "a search cancelled by the next keystroke is not a failure")
+        #expect(!model.searched)
     }
 
     @Test func blurHashAndArtworkCachesCoalesceAndHitRam() async throws {

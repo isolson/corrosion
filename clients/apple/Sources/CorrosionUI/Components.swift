@@ -1,24 +1,27 @@
 import CorrosionKit
 import SwiftUI
 
-/// 2:3 poster with a stationary caption under it. Pushes Detail unless an action is given.
+/// 2:3 poster. Pushes Detail unless an action is given.
+/// Apple TV: a borderless lockup with the system highlight (lift, soft shadow, tilt); the focused poster shows its
+/// title inside the art. Elsewhere the caption sits under the art.
 struct PosterCard: View {
     var item: Item
     var client: CorrosionClient
     var action: (() -> Void)? = nil
+    @FocusState private var focused: Bool
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Group {
-                if let action {
-                    Button(action: action) { art }
-                } else {
-                    NavigationLink(value: Route.item(item)) { art }
-                }
-            }
-            .cardStyle()
-            .itemContextMenu(item)
+        #if os(tvOS)
+        link { art.overlay(alignment: .bottomLeading) { if focused { focusCaption } }.hoverEffect(.highlight) }
+            .buttonStyle(.borderless)
+            .focused($focused)
             .accessibilityLabel(item.name)
+        #else
+        VStack(alignment: .leading, spacing: 8) {
+            link { art }
+                .cardStyle()
+                .itemContextMenu(item)
+                .accessibilityLabel(item.name)
             VStack(alignment: .leading, spacing: 2) {
                 Text(item.name).themeFont(Theme.caption, weight: .semibold, relativeTo: .caption).foregroundStyle(Theme.text).lineLimit(1)
                 if let year = item.productionYear {
@@ -28,6 +31,16 @@ struct PosterCard: View {
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .frame(width: Theme.posterWidth, alignment: .leading)
         }
+        #endif
+    }
+
+    @ViewBuilder
+    private func link(@ViewBuilder _ label: () -> some View) -> some View {
+        if let action {
+            Button(action: action, label: label)
+        } else {
+            NavigationLink(value: Route.item(item), label: label)
+        }
     }
 
     private var art: some View {
@@ -35,9 +48,25 @@ struct PosterCard: View {
             .frame(width: Theme.posterWidth)
             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
     }
+
+    private var focusCaption: some View {
+        VStack(alignment: .leading, spacing: 2) {
+            Text(item.name).font(.system(size: Theme.caption, weight: .semibold)).lineLimit(2)
+            if let year = item.productionYear {
+                Text(String(year)).font(.system(size: Theme.caption - 2)).foregroundStyle(Theme.text2)
+            }
+        }
+        .foregroundStyle(Theme.text)
+        .padding(14)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(CardScrim())
+        .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: Theme.cardRadius, bottomTrailingRadius: Theme.cardRadius))
+        .transition(.opacity)
+    }
 }
 
-/// 16:9 card with a progress bar flush to the bottom edge of the art.
+/// 16:9 card. Apple TV: title, progress line and bar inside the art, lifted like a lockup.
+/// Elsewhere the bar sits flush to the bottom edge and the caption under the art.
 struct WideCard: View {
     var item: Item
     var client: CorrosionClient
@@ -46,15 +75,34 @@ struct WideCard: View {
     var action: () -> Void
 
     var body: some View {
+        #if os(tvOS)
+        Button(action: action) {
+            artwork.overlay(alignment: .bottomLeading) {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(item.displayTitle).font(.system(size: Theme.caption + 1, weight: .bold)).lineLimit(1)
+                    Text(item.type == .episode ? "\(item.upNextCaption) · \(item.name)" : item.upNextCaption)
+                        .font(.system(size: Theme.caption - 2, weight: .medium)).foregroundStyle(Theme.text2).lineLimit(1)
+                    if item.isInProgress { ProgressBar(fraction: item.progress).frame(width: 120).padding(.top, 4) }
+                }
+                .foregroundStyle(Theme.text)
+                .padding(16)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .background(CardScrim())
+            }
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+            .hoverEffect(.highlight)
+        }
+        .buttonStyle(.borderless)
+        .accessibilityLabel("\(item.displayTitle), \(item.upNextCaption)")
+        #else
         VStack(alignment: .leading, spacing: 8) {
             Button(action: action) {
                 ZStack(alignment: .bottom) {
-                    ArtworkImage(url: client.backdropURL(item, width: 640), blurHash: item.blurHash(kind: .backdrop), fallbackTitle: item.displayTitle, aspect: 16 / 9)
+                    artwork
                     if item.isInProgress {
                         ProgressBar(fraction: item.progress).padding(.horizontal, 8).padding(.bottom, 6)
                     }
                 }
-                .frame(width: Theme.wideWidth)
                 .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
             }
             .cardStyle()
@@ -68,6 +116,19 @@ struct WideCard: View {
             .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .frame(width: Theme.wideWidth, alignment: .leading)
         }
+        #endif
+    }
+
+    private var artwork: some View {
+        ArtworkImage(url: client.backdropURL(item, width: 640), blurHash: item.blurHash(kind: .backdrop), fallbackTitle: item.displayTitle, aspect: 16 / 9)
+            .frame(width: Theme.wideWidth)
+    }
+}
+
+/// Bottom-up darkening so text inside artwork stays legible.
+struct CardScrim: View {
+    var body: some View {
+        LinearGradient(colors: [.clear, .black.opacity(0.75)], startPoint: .top, endPoint: .bottom)
     }
 }
 
@@ -80,12 +141,24 @@ struct ShelfView<Card: View>: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
+            #if os(tvOS)
+            // Beside the title, in a full-width section: moving up from any card, or down from
+            // the shelf above, stops here instead of needing the card under the far right edge.
+            HStack(alignment: .center, spacing: 24) {
+                Text(title).font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
+                trailing
+                Spacer(minLength: 0)
+            }
+            .padding(.horizontal, Theme.safeInset)
+            .focusSection()
+            #else
             HStack(alignment: .firstTextBaseline) {
                 Text(title).themeFont(Theme.shelfTitle, weight: .semibold, relativeTo: .title2).foregroundStyle(Theme.text)
                 Spacer()
                 trailing
             }
             .padding(.horizontal, Theme.safeInset)
+            #endif
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: Theme.railGap) {
                     ForEach(items) { item in
@@ -155,6 +228,8 @@ struct HeroView: View {
         .background { backdrop }
         .clipped()
         .focused($focused)
+        // The full-width hero takes focus moving up from any card below, not only the cards under Play.
+        .focusSectionIfAvailable()
         .task(id: slides.map(\.id)) {
             index = 0
             guard slides.count > 1, !reduceMotion else { return }
@@ -375,6 +450,8 @@ struct LiveBadge: View {
         .foregroundStyle(Theme.text)
         .padding(.horizontal, 8).padding(.vertical, 4)
         .background(Color.red.opacity(0.18), in: Capsule())
+        // Dark backing keeps the label readable on a focused white row.
+        .background(Color.black.opacity(0.6), in: Capsule())
         .overlay(Capsule().stroke(Color.red.opacity(0.5), lineWidth: 1))
         .accessibilityLabel("Now playing")
     }
@@ -387,6 +464,8 @@ struct GuideFilterBar: View {
     @Binding var query: String
     @Binding var group: String?
     var groups: [String]
+    /// Keeps the pills inside a narrow panel instead of running past its edge.
+    var clipped = false
 
     /// False when the bar would render nothing, so callers skip its padding.
     static func hasContent(groups: [String]) -> Bool {
@@ -434,7 +513,8 @@ struct GuideFilterBar: View {
                     .focusSectionIfAvailable()
                 }
                 .scrollIndicators(.hidden)
-                .scrollClipDisabled()
+                .scrollClipDisabled(!clipped)
+                .contentMargins(.horizontal, clipped ? 12 : 0, for: .scrollContent)
                 .haptic(.selection, trigger: group)
                 .accessibilityLabel("Categories")
             }

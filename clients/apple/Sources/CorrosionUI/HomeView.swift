@@ -25,6 +25,9 @@ final class HomeModel {
     /// The day's seeded library sample for the genre shelves: the same 300 titles all day on every client.
     private var genrePool: (day: String, items: [Item])?
     private var loadGeneration = 0
+    /// What sat above the genre shelves when they were first built today. Kept for the day, so
+    /// watching a title (which puts it in Up Next) does not move it within its genre row on return.
+    private var genreFeatured: (day: String, items: [Item])?
 
     init(tab: LibraryTab, account: SessionModel.Account) {
         self.tab = tab
@@ -63,7 +66,8 @@ final class HomeModel {
             if let fresh = fetchedSample { genrePool = (day, HomeComposer.titles(fresh.items)) }
             var seen = Set<String>()
             let genreSource = ((genrePool?.items ?? []) + titles).filter { seen.insert($0.id).inserted }
-            genres = HomeComposer.genreShelves(genreSource, day: day, featured: hero + upNext + Array(titles.prefix(6)))
+            if genreFeatured?.day != day { genreFeatured = (day, hero + upNext + Array(titles.prefix(6))) }
+            genres = HomeComposer.genreShelves(genreSource, day: day, featured: genreFeatured?.items ?? [])
             failure = nil
             phase = .ready
             let accountKey = account.stored.accountKey

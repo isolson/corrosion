@@ -5,9 +5,13 @@ import SwiftUI
 /// The Apple TV guide: a muted live preview and the focused programme on top,
 /// channels down and half-hour slots across below. Moving past the right edge
 /// pages the window forward 30 minutes; moving past the left edge pages back, never before now.
+/// Inside the live player, `onPlay` tunes the player instead and the preview stays off,
+/// so the grid never takes a second lease.
 struct GuideGridView: View {
     var model: LiveModel
     var account: SessionModel.Account
+    var startChannelId: String?
+    var onPlay: ((Item) -> Void)?
     @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
     @Environment(\.scenePhase) private var scenePhase
@@ -22,9 +26,11 @@ struct GuideGridView: View {
     static let rowHeight: CGFloat = 88
     static let gap: CGFloat = 6
 
-    init(model: LiveModel, account: SessionModel.Account) {
+    init(model: LiveModel, account: SessionModel.Account, startChannelId: String? = nil, onPlay: ((Item) -> Void)? = nil) {
         self.model = model
         self.account = account
+        self.startChannelId = startChannelId
+        self.onPlay = onPlay
         _preview = State(initialValue: GuidePreview(account: account))
     }
 
@@ -68,6 +74,11 @@ struct GuideGridView: View {
                         .onChange(of: focused) { _, id in
                             if let row = rows.first(where: { id?.hasPrefix($0.id + "|") == true }) { proxy.scrollTo(row.id) }
                         }
+                        .onAppear {
+                            guard let id = startChannelId else { return }
+                            proxy.scrollTo(id, anchor: .center)
+                            Task { @MainActor in focused = "\(id)|channel" }
+                        }
                     }
                 }
             }
@@ -109,26 +120,30 @@ struct GuideGridView: View {
 
     private var header: some View {
         HStack(alignment: .top, spacing: 36) {
-            ZStack {
-                RoundedRectangle(cornerRadius: 16).fill(Color.black)
-                PlayerLayerView(player: preview.player)
-                if preview.tune == nil {
-                    if preview.failed {
-                        Text("Channel unavailable").font(.system(size: Theme.caption)).foregroundStyle(Theme.text2)
-                    } else if preview.tuning {
-                        ProgressView().tint(Theme.text2)
-                    } else if let channel = selection?.row.channel {
-                        ChannelLogo(channel: channel, client: account.client, size: 96)
-                    }
-                }
-            }
-            .frame(width: 480, height: 270)
-            .clipShape(RoundedRectangle(cornerRadius: 16))
-            .accessibilityLabel("Preview")
+            if onPlay == nil { previewBox }
             info.frame(maxWidth: .infinity, alignment: .leading)
         }
         .frame(height: 270)
         .padding(.top, 12)
+    }
+
+    private var previewBox: some View {
+        ZStack {
+            RoundedRectangle(cornerRadius: 16).fill(Color.black)
+            PlayerLayerView(player: preview.player)
+            if preview.tune == nil {
+                if preview.failed {
+                    Text("Channel unavailable").font(.system(size: Theme.caption)).foregroundStyle(Theme.text2)
+                } else if preview.tuning {
+                    ProgressView().tint(Theme.text2)
+                } else if let channel = selection?.row.channel {
+                    ChannelLogo(channel: channel, client: account.client, size: 96)
+                }
+            }
+        }
+        .frame(width: 480, height: 270)
+        .clipShape(RoundedRectangle(cornerRadius: 16))
+        .accessibilityLabel("Preview")
     }
 
     @ViewBuilder
@@ -252,10 +267,10 @@ struct GuideGridView: View {
             refocus(row: row.id, at: edge)
         case "channel":
             selection = (row, GuideGrid.cell(in: row, at: Date()))
-            preview.focus(row.channel)
+            if onPlay == nil { preview.focus(row.channel) }
         default:
             selection = (row, row.cells.first { $0.id == key })
-            preview.focus(row.channel)
+            if onPlay == nil { preview.focus(row.channel) }
         }
     }
 
@@ -277,6 +292,10 @@ struct GuideGridView: View {
 
     /// Full screen. The preview hands over its lease when it already shows this channel.
     private func play(_ channel: Item) async {
+        if let onPlay {
+            onPlay(channel)
+            return
+        }
         if preview.tune?.channel.id == channel.id, let tune = await preview.handOff() {
             playback.presentLive(tune, channels: model.channels, client: account.client)
             return

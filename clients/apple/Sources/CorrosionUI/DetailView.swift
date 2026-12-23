@@ -97,6 +97,10 @@ final class DetailModel {
 struct DetailView: View {
     var account: SessionModel.Account
     @State private var model: DetailModel
+    #if os(tvOS)
+    @FocusState private var seasonFocus: String?
+    @Namespace private var seasonScope
+    #endif
     @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
 
@@ -158,6 +162,8 @@ struct DetailView: View {
                 .clipped()
             lockup
         }
+        // Full width, so moving up from a card or season far to the right still reaches the actions.
+        .focusSectionIfAvailable()
     }
 
     private var lockup: some View {
@@ -239,11 +245,9 @@ struct DetailView: View {
         VStack(alignment: .leading, spacing: 16) {
             if model.seasons.count > 1 {
                 ScrollView(.horizontal) {
-                    HStack(spacing: 8) {
+                    HStack(spacing: seasonSpacing) {
                         ForEach(model.seasons) { season in
-                            Button(season.name) { model.selectedSeason = season }
-                                .buttonStyle(LetterStyle(selected: season.id == model.selectedSeason?.id))
-                                .accessibilityAddTraits(season.id == model.selectedSeason?.id ? .isSelected : [])
+                            seasonTab(season)
                         }
                     }
                     .padding(.horizontal, Theme.safeInset)
@@ -253,6 +257,13 @@ struct DetailView: View {
                 .scrollClipDisabled()
                 .focusSectionIfAvailable()
                 .haptic(.selection, trigger: model.selectedSeason?.id)
+                #if os(tvOS)
+                .focusScope(seasonScope)
+                // Focusing a season shows its episodes; no click needed.
+                .onChange(of: seasonFocus) { _, id in
+                    if let id, let season = model.seasons.first(where: { $0.id == id }) { model.selectedSeason = season }
+                }
+                #endif
             }
             let episodes = model.seasonEpisodes
             if model.loaded, episodes.isEmpty {
@@ -269,4 +280,59 @@ struct DetailView: View {
             }
         }
     }
+
+    private func seasonTab(_ season: Item) -> some View {
+        let selected = season.id == model.selectedSeason?.id
+        #if os(tvOS)
+        return Button(season.name) { model.selectedSeason = season }
+            .buttonStyle(SeasonTabStyle(selected: selected))
+            .focused($seasonFocus, equals: season.id)
+            // Moving up from the episodes returns to the season they belong to.
+            .prefersDefaultFocus(selected, in: seasonScope)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        #else
+        return Button(season.name) { model.selectedSeason = season }
+            .buttonStyle(LetterStyle(selected: selected, monospaced: false))
+            .accessibilityAddTraits(selected ? .isSelected : [])
+        #endif
+    }
+
+    private var seasonSpacing: CGFloat {
+        #if os(tvOS)
+        16
+        #else
+        8
+        #endif
+    }
 }
+
+#if os(tvOS)
+/// A season tab sized for the TV: white when focused, a glass pill when selected, plain text otherwise.
+struct SeasonTabStyle: ButtonStyle {
+    var selected: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        Styled(configuration: configuration, selected: selected)
+    }
+
+    struct Styled: View {
+        let configuration: Configuration
+        let selected: Bool
+        @Environment(\.isFocused) private var focused
+
+        var body: some View {
+            configuration.label
+                .font(.system(size: Theme.body, weight: selected || focused ? .bold : .semibold))
+                .foregroundStyle(focused ? Color.black : selected ? Theme.text : Theme.text2)
+                .padding(.horizontal, 28)
+                .frame(minHeight: 64)
+                .background(focused ? Color.white : selected ? Theme.glassStrong : Color.clear, in: Capsule())
+                .overlay(Capsule().stroke(selected && !focused ? Theme.rim : .clear, lineWidth: 1))
+                .scaleEffect(configuration.isPressed ? 0.96 : focused ? 1.08 : 1)
+                .shadow(color: .black.opacity(focused ? 0.35 : 0), radius: 12, y: 6)
+                .animation(.spring(response: 0.25), value: focused)
+                .animation(.spring(response: 0.3), value: selected)
+        }
+    }
+}
+#endif

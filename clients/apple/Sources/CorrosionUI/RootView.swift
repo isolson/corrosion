@@ -244,33 +244,36 @@ struct MainTabs: View {
     @Environment(SessionModel.self) private var session
     @Environment(NavigationRouter.self) private var router
 
+    @State private var settingsOpen = false
+
     var body: some View {
         @Bindable var router = router
         TabView(selection: $router.selectedTab) {
-            Tab("Movies", systemImage: "film", value: AppTab.movies) {
+            Tab(value: AppTab.movies) {
                 HomeView(tab: .movies, account: account)
+            } label: {
+                tabLabel("Movies", "film")
             }
-            Tab("Shows", systemImage: "tv", value: AppTab.shows) {
+            Tab(value: AppTab.shows) {
                 HomeView(tab: .shows, account: account)
+            } label: {
+                tabLabel("Shows", "tv")
             }
             if account.user.policy.enableLiveTvAccess {
                 Tab(value: AppTab.live) {
                     LiveGuideView(account: account)
                 } label: {
-                    // Monochrome: the hierarchical waves layer otherwise keeps a lighter tint when selected.
-                    Label {
-                        Text("Live TV")
-                    } icon: {
-                        Image(systemName: "antenna.radiowaves.left.and.right").symbolRenderingMode(.monochrome)
-                    }
+                    tabLabel("Live TV", "antenna.radiowaves.left.and.right")
                 }
             }
             Tab("Search", systemImage: "magnifyingglass", value: AppTab.search, role: .search) {
                 SearchView(account: account)
             }
+            #if !os(tvOS)
             Tab("Settings", systemImage: "person.crop.circle", value: AppTab.settings) {
                 SettingsView(account: account)
             }
+            #endif
         }
         .tabViewStyle(tabStyle)
         #if !os(tvOS)
@@ -290,6 +293,17 @@ struct MainTabs: View {
             .accessibilityHidden(true)
         }
         #endif
+        #if os(tvOS)
+        // Settings sits in the corner, so Search ends the tab bar and nothing swipes past it.
+        .overlay(alignment: .topTrailing) {
+            Button { settingsOpen = true } label: { Image(systemName: "gearshape") }
+                .glassPillStyle()
+                .accessibilityLabel("Settings")
+        }
+        .fullScreenCover(isPresented: $settingsOpen) {
+            SettingsView(account: account).background(Theme.canvas.ignoresSafeArea())
+        }
+        #endif
     }
 
     private var tabStyle: some TabViewStyle {
@@ -298,6 +312,16 @@ struct MainTabs: View {
         #else
         return .sidebarAdaptable
         #endif
+    }
+
+    /// Monochrome: a symbol's hierarchical layers (the tv stand, the antenna waves)
+    /// otherwise keep a lighter tint when the tab is selected.
+    private func tabLabel(_ title: String, _ symbol: String) -> some View {
+        Label {
+            Text(title)
+        } icon: {
+            Image(systemName: symbol).symbolRenderingMode(.monochrome)
+        }
     }
 }
 

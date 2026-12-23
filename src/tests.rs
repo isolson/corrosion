@@ -1513,4 +1513,29 @@ async fn large_lists_are_capped_and_show_routes_read_only_their_series() {
     let resume = s.get("/UserItems/Resume").await;
     assert_eq!(resume["TotalRecordCount"], 1);
     assert_eq!(resume["Items"][0]["Id"], mid);
+
+    // The most recently played item leads, whatever the library order.
+    let other = episode("Other S01E01").await;
+    let progress = |id: String| {
+        s.req("POST", "/Sessions/Playing/Progress")
+            .json(&json!({"ItemId":id,"PositionTicks":5}))
+    };
+    expect(progress(other.clone()), 204).await;
+    let order = |r: V| {
+        r["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|i| i["Id"].clone())
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(
+        order(s.get("/UserItems/Resume").await),
+        [json!(other), json!(mid)]
+    );
+    expect(progress(mid.clone()), 204).await;
+    assert_eq!(
+        order(s.get("/UserItems/Resume").await),
+        [json!(mid), json!(other)]
+    );
 }

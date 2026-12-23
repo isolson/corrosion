@@ -54,11 +54,11 @@ A session saved on one device appears on the person's other Apple devices throug
 
 | | Apple TV | iPhone and iPad | Mac |
 |---|---|---|---|
-| Navigation | Top tab bar, focus engine, `.card` buttons. Only the focused button is white and it lifts with a shadow; labels never wrap; Start Over, Watched and Favorite are round glyphs that open into labeled pills on focus | Bottom tabs on iPhone, sidebar on iPad | Sidebar window, hover physics |
+| Navigation | Top tab bar ending in Search, Settings behind a gear in the top-trailing corner. Borderless lockups with the system highlight; season tabs select on focus. Only the focused button is white and it lifts with a shadow; labels never wrap; Start Over, Watched and Favorite are round glyphs that open into labeled pills on focus | Bottom tabs on iPhone, sidebar on iPad | Sidebar window, hover physics |
 | VOD player | `AVPlayerViewController` with title and Info metadata and a Subtitles menu, full-screen cover | System `VideoPlayer`, Subtitles menu over it | System player in a sheet with Close |
 | Live TV guide | Time grid: channels down, 30-minute slots across, muted preview of the focused channel after 2 s | Channel cards | Channel cards |
 | Foldable iPhone | — | Clamshell (iOS 27.1+): video on the upper half; the lower half holds scrubber, transport, captions, audio, speed, AirPlay, chapters and episodes, or the Live TV channel list | — |
-| Live TV | Custom HUD: swipe up/down zaps, Right opens the channel strip, Play/Pause, Menu closes the strip or drawer, then the player | Swipe up/down zaps, swipe left opens the Guide | ↑/↓ zap, Space pauses, G guide, L last channel, Esc closes |
+| Live TV | Custom HUD: the first swipe or D-pad press up/down reveals a channel picker, later swipes step it and it tunes 1.2 s after the last one (click tunes at once), swipe left or right opens the Guide drawer, hold Select for the last channel, Play/Pause. In the drawer, Full guide or moving left past its edge expands the time grid. Menu steps back: picker, full guide to drawer, drawer, then the player | Swipe up/down zaps, swipe left opens the Guide | ↑/↓ zap, Space pauses, G guide, L last channel, Esc closes |
 
 ## Verification status
 

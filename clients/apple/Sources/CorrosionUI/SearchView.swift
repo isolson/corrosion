@@ -32,7 +32,8 @@ final class SearchModel {
             searched = true
             error = nil
         } catch {
-            guard mine == sequence else { return }
+            // A newer keystroke cancelled this search; its replacement reports the outcome.
+            guard mine == sequence, !Task.isCancelled else { return }
             groups = []
             searched = true
             self.error = "Couldn't search right now."

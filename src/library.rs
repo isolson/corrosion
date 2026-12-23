@@ -3005,24 +3005,25 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             }
         }
         (_, ["Items" | "UserItems", "Resume"]) => {
-            let mut at: Vec<usize> = if let Some(ref w) = watch_snapshot {
+            // Most recently played first, as Jellyfin does, so a title just watched leads Up Next.
+            // RFC 3339 UTC stamps sort as text; library order breaks ties.
+            let resumable = |w: &Map<String, V>| -> Vec<(String, usize)> {
                 w.iter()
                     .filter(|(_, s)| s["PlaybackPositionTicks"].as_u64().unwrap_or(0) > 0)
-                    .filter_map(|(k, _)| all.at(k))
-                    .collect()
-            } else {
-                let db = a.db.lock().unwrap();
-                db.users
-                    .get(uid)
-                    .ok_or(NO)?
-                    .watch
-                    .iter()
-                    .filter(|(_, s)| s["PlaybackPositionTicks"].as_u64().unwrap_or(0) > 0)
-                    .filter_map(|(k, _)| all.at(k))
+                    .filter_map(|(k, s)| {
+                        let played = s["LastPlayedDate"].as_str().unwrap_or_default();
+                        all.at(k).map(|i| (played.to_owned(), i))
+                    })
                     .collect()
             };
-            at.sort_unstable();
-            at.into_iter().map(|i| &all[i]).collect()
+            let mut at = if let Some(ref w) = watch_snapshot {
+                resumable(w)
+            } else {
+                let db = a.db.lock().unwrap();
+                resumable(&db.users.get(uid).ok_or(NO)?.watch)
+            };
+            at.sort_unstable_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+            at.into_iter().map(|(_, i)| &all[i]).collect()
         }
         _ if !item_id.is_empty() => all.at(item_id).map(|i| &all[i]).into_iter().collect(),
         _ if !ids_list.is_empty() => {

@@ -22,10 +22,19 @@ final class LivePlayerModel {
     var guideOpen = false {
         didSet { if !guideOpen { showHUD() } }
     }
-    /// The tvOS channel logo strip along the bottom.
-    var stripOpen = false {
-        didSet { if !stripOpen { showHUD() } }
+    /// The Guide drawer's category. It carries into the full guide and back.
+    var drawerGroup: String?
+    /// The full time grid, expanded from the Guide drawer on tvOS.
+    var fullGuide: LiveModel? {
+        didSet { if fullGuide == nil { showHUD() } }
     }
+    /// The tvOS surf picker: the channel a swipe points at, or nil when closed.
+    /// The first swipe only reveals it; later swipes step it and it snaps (tunes) once they stop.
+    private(set) var surfTarget: Item?
+    /// The last surf step: -1 up, 1 down, 0 for the reveal.
+    private(set) var surfDirection = 0
+    /// True when neither the drawer nor the full guide covers the stage.
+    var overlaysClosed: Bool { !guideOpen && fullGuide == nil }
     var error: String?
     var tuning = false
     var paused = false
@@ -58,6 +67,7 @@ final class LivePlayerModel {
     private var hideTask: Task<Void, Never>?
     private var bannerTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
+    private var surfTask: Task<Void, Never>?
     private var watchers: [Task<Void, Never>] = []
     /// The start report in flight, so Stopped never overtakes it.
     private var startReport: Task<Void, Never>?
@@ -393,9 +403,71 @@ final class LivePlayerModel {
         hideTask?.cancel()
         hideTask = Task { [weak self] in
             try? await Task.sleep(for: .seconds(3))
-            guard let self, !Task.isCancelled, !paused, !guideOpen, !stripOpen, error == nil else { return }
+            guard let self, !Task.isCancelled, !paused, overlaysClosed, surfTarget == nil, error == nil else { return }
             hudVisible = false
         }
+    }
+
+    /// How long the picker rests on a stepped channel before it tunes.
+    static let surfSettle: Duration = .milliseconds(1200)
+    /// How long a reveal with no step stays up.
+    static let surfReveal: Duration = .seconds(3)
+
+    /// A swipe up (-1) or down (1). Reveals the picker first; steps it after that.
+    func surf(step: Int) {
+        guard let target = surfTarget else {
+            surfTarget = pendingTarget ?? channel
+            surfDirection = 0
+            scheduleSurf(after: Self.surfReveal, commit: false)
+            showHUD()
+            return
+        }
+        surfTarget = GuideComposer.neighbor(of: target.id, in: channels, step: step) ?? target
+        surfDirection = step
+        scheduleSurf(after: Self.surfSettle, commit: true)
+        showHUD()
+    }
+
+    /// Tunes the picked channel now. Select calls this; the settle timer calls it too.
+    func commitSurf() async {
+        guard let target = surfTarget else { return }
+        cancelSurf()
+        await tune(to: target)
+    }
+
+    func cancelSurf() {
+        surfTask?.cancel()
+        surfTask = nil
+        surfTarget = nil
+        surfDirection = 0
+        showHUD()
+    }
+
+    private func scheduleSurf(after delay: Duration, commit: Bool) {
+        surfTask?.cancel()
+        surfTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard let self, !Task.isCancelled else { return }
+            if commit { await commitSurf() } else { cancelSurf() }
+        }
+    }
+
+    /// Swaps the Guide drawer for the full time grid, keeping the drawer's category.
+    func expandGuide() {
+        let guide = LiveModel(account: account)
+        guide.channels = channels
+        guide.rows = rows
+        guide.group = drawerGroup
+        guide.loaded = true
+        fullGuide = guide
+        guideOpen = false
+    }
+
+    /// Back from the full guide: the drawer again, on the category the grid ended on.
+    func collapseGuide() {
+        drawerGroup = fullGuide?.group
+        fullGuide = nil
+        guideOpen = true
     }
 
     private func flashBanner(_ channel: Item) {
@@ -422,6 +494,7 @@ final class LivePlayerModel {
         bannerTask?.cancel()
         artworkTask?.cancel()
         artworkTask = nil
+        surfTask?.cancel()
         nowPlaying.clear()
         audio.stop()
         #if os(iOS)
@@ -448,11 +521,10 @@ struct LivePlayerView: View {
     @Environment(\.scenePhase) private var scenePhase
     #endif
 
-    enum Focus: Hashable { case stage, drawer }
+    enum Focus: Hashable { case stage, drawer, expand }
     @FocusState private var focus: Focus?
-    @FocusState private var stripFocus: String?
+    @FocusState private var drawerFocus: String?
     @State private var drawerQuery = ""
-    @State private var drawerGroup: String?
     @State private var clamshell: Clamshell?
     @State private var teardownToken: UUID?
 
@@ -489,7 +561,7 @@ struct LivePlayerView: View {
             }
             .ignoresSafeArea()
             // The deck carries the HUD, the banner and the guide while folded.
-            if clamshell == nil, model.hudVisible || model.error != nil {
+            if clamshell == nil, (model.hudVisible || model.error != nil) && model.fullGuide == nil {
                 hud.transition(.opacity)
             }
             if clamshell == nil, let banner = model.banner, !model.hudVisible {
@@ -499,8 +571,11 @@ struct LivePlayerView: View {
                 guideDrawer.transition(.move(edge: .trailing))
             }
             #if os(tvOS)
-            if model.stripOpen {
-                channelStrip.transition(.move(edge: .bottom).combined(with: .opacity))
+            if let target = model.surfTarget {
+                surfPicker(target).transition(.move(edge: .leading).combined(with: .opacity))
+            }
+            if let guide = model.fullGuide {
+                fullGuide(guide).transition(.opacity)
             }
             #endif
             if let error = model.error {
@@ -509,7 +584,8 @@ struct LivePlayerView: View {
         }
         .animation(.easeInOut(duration: 0.25), value: model.hudVisible)
         .animation(.easeInOut(duration: 0.25), value: model.guideOpen)
-        .animation(.easeInOut(duration: 0.25), value: model.stripOpen)
+        .animation(.easeInOut(duration: 0.25), value: model.fullGuide == nil)
+        .animation(.easeInOut(duration: 0.25), value: model.surfTarget == nil)
         .animation(.easeInOut(duration: 0.2), value: model.banner)
         .haptic(.selection, trigger: model.channel.id)
         #if os(iOS)
@@ -555,20 +631,24 @@ struct LivePlayerView: View {
             .accessibilityHidden(true)
         }
         #endif
-        .onChange(of: model.stripOpen) { _, open in
+        .onChange(of: model.guideOpen) { _, open in
             if open {
-                // Land on the playing channel once the strip has scrolled to it.
-                Task { @MainActor in stripFocus = model.channel.id }
+                focus = .drawer
+                Task { @MainActor in drawerFocus = model.channel.id }
             } else {
-                focus = .stage
+                drawerQuery = ""
+                if model.fullGuide == nil {
+                    focus = .stage
+                    model.drawerGroup = nil
+                }
             }
         }
-        .onChange(of: model.guideOpen) { _, open in
-            focus = open ? .drawer : .stage
-            if !open {
-                drawerQuery = ""
-                drawerGroup = nil
-            }
+        .onChange(of: model.fullGuide == nil) { _, closed in
+            if closed, !model.guideOpen { focus = .stage }
+        }
+        .onChange(of: focus) { _, value in
+            // Moving left past the drawer's edge expands it into the full guide.
+            if value == .expand { model.expandGuide() }
         }
         .onDisappear {
             let token = teardownToken
@@ -616,11 +696,7 @@ struct LivePlayerView: View {
                 livePill
             }
             Spacer()
-            #if os(tvOS)
-            Text("Up or down to change channel · Right for channels · Select for the Guide · Left for the last channel")
-                .font(.system(size: Theme.caption, weight: .medium)).foregroundStyle(Theme.text2)
-                .padding(.horizontal, 20).padding(.vertical, 12).glass()
-            #else
+            #if !os(tvOS)
             HStack(spacing: 12) {
                 Button { Task { await model.zap(step: -1) } } label: { Image(systemName: "chevron.up") }.glassPillStyle().accessibilityLabel("Previous channel")
                 Button { Task { await model.zap(step: 1) } } label: { Image(systemName: "chevron.down") }.glassPillStyle().accessibilityLabel("Next channel")
@@ -699,13 +775,30 @@ struct LivePlayerView: View {
     private var guideDrawer: some View {
         let now = Date()
         let groups = GuideComposer.groups(in: model.rows)
-        let activeGroup = GuideComposer.selectedGroup(drawerGroup, in: groups)
+        let activeGroup = GuideComposer.selectedGroup(model.drawerGroup, in: groups)
         let visible = GuideComposer.filter(model.rows, group: activeGroup, query: drawerQuery)
-        return HStack {
+        return HStack(spacing: 0) {
             Spacer()
+            #if os(tvOS)
+            // Focus lands here when moving left off a row; it expands the full guide.
+            Color.white.opacity(0.001).frame(width: 2).frame(maxHeight: .infinity)
+                .focusable()
+                .focused($focus, equals: .expand)
+            #endif
             VStack(spacing: 0) {
+                #if os(tvOS)
+                HStack {
+                    Text("Guide").font(.system(size: Theme.shelfTitle, weight: .bold)).foregroundStyle(Theme.text)
+                    Spacer()
+                    Button { model.expandGuide() } label: {
+                        Label("Full guide", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .glassPillStyle()
+                }
+                .padding(.horizontal, 24).padding(.top, 20)
+                #endif
                 if GuideFilterBar.hasContent(groups: groups) {
-                    GuideFilterBar(query: $drawerQuery, group: $drawerGroup, groups: groups)
+                    GuideFilterBar(query: $drawerQuery, group: Bindable(model).drawerGroup, groups: groups, clipped: true)
                         .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
                 }
                 ScrollViewReader { proxy in
@@ -725,12 +818,14 @@ struct LivePlayerView: View {
                 }
             }
             .frame(width: drawerWidth)
+            .frame(maxHeight: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 24))
             .glass(RoundedRectangle(cornerRadius: 24))
             .padding(16)
             .focused($focus, equals: .drawer)
             .focusSectionIfAvailable()
         }
-        .onChange(of: groups) { drawerGroup = activeGroup }
+        .onChange(of: groups) { model.drawerGroup = activeGroup }
         #if os(tvOS) || os(macOS)
         .onExitCommand { model.guideOpen = false }
         #endif
@@ -743,27 +838,36 @@ struct LivePlayerView: View {
             model.guideOpen = false
             Task { await model.tune(to: row.channel) }
         } label: {
-            HStack(spacing: 12) {
-                ChannelLogo(channel: row.channel, client: account.client, size: 44)
-                VStack(alignment: .leading, spacing: 3) {
-                    HStack(alignment: .firstTextBaseline, spacing: 6) {
+            HStack(spacing: 14) {
+                ChannelLogo(channel: row.channel, client: account.client, size: drawerLogo)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
                         if let number = row.channel.number {
-                            Text(number).font(.system(size: Theme.caption, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.text3)
+                            Text(number).font(.system(size: Theme.caption, weight: .semibold, design: .monospaced)).foregroundStyle(.tertiary)
                         }
-                        Text(row.channel.name).font(.system(size: Theme.body, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                        Text(GuideGrid.displayName(row.channel.name)).font(.system(size: Theme.body, weight: .semibold)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if current { LiveBadge() }
                     }
-                    Text(row.now?.name ?? "No guide data").font(.system(size: Theme.caption)).foregroundStyle(Theme.text2).lineLimit(1)
-                    if row.now != nil { ProgressBar(fraction: row.progress(at: now), tint: Theme.accent) }
+                    Text(row.now?.name ?? "No guide data").font(.system(size: Theme.caption)).foregroundStyle(.secondary).lineLimit(1)
+                    ProgressBar(fraction: row.now == nil ? 0 : row.progress(at: now), tint: Theme.accent)
                 }
-                Spacer(minLength: 0)
-                if current { LiveBadge() }
             }
-            .padding(10)
+            .padding(12)
             .frame(maxWidth: .infinity, alignment: .leading)
+            #if !os(tvOS)
+            .foregroundStyle(Theme.text)
             .background(current ? Theme.glassStrong : .clear, in: RoundedRectangle(cornerRadius: 12))
             .overlay(RoundedRectangle(cornerRadius: 12).stroke(current ? Theme.rim : .clear, lineWidth: 1))
+            #endif
         }
+        #if os(tvOS)
+        // Flat rows like the full guide: white when focused, no lift past the panel edge.
+        .buttonStyle(GridCellStyle(live: current))
+        .focused($drawerFocus, equals: row.channel.id)
+        #else
         .cardStyle()
+        #endif
         .id(row.channel.id)
     }
 
@@ -772,7 +876,7 @@ struct LivePlayerView: View {
     private var liveDeck: some View {
         let now = Date()
         let groups = GuideComposer.groups(in: model.rows)
-        let activeGroup = GuideComposer.selectedGroup(drawerGroup, in: groups)
+        let activeGroup = GuideComposer.selectedGroup(model.drawerGroup, in: groups)
         let visible = GuideComposer.filter(model.rows, group: activeGroup, query: drawerQuery)
         return VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .center, spacing: 10) {
@@ -797,7 +901,7 @@ struct LivePlayerView: View {
             .scrollIndicators(.hidden)
             .scrollClipDisabled()
             if GuideFilterBar.hasContent(groups: groups) {
-                GuideFilterBar(query: $drawerQuery, group: $drawerGroup, groups: groups)
+                GuideFilterBar(query: $drawerQuery, group: Bindable(model).drawerGroup, groups: groups)
             }
             ScrollViewReader { proxy in
                 ScrollView {
@@ -819,68 +923,102 @@ struct LivePlayerView: View {
         .padding(.horizontal, Theme.safeInset)
         .padding(.top, 16)
         .background(Theme.canvas)
-        .onChange(of: groups) { drawerGroup = activeGroup }
+        .onChange(of: groups) { model.drawerGroup = activeGroup }
     }
     #endif
 
     #if os(tvOS)
-    /// Channel logos along the bottom: left and right browse, Select tunes, Menu closes.
-    private var channelStrip: some View {
-        VStack {
-            Spacer()
-            ScrollViewReader { proxy in
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 20) {
-                        ForEach(model.channels) { channel in
-                            Button {
-                                model.stripOpen = false
-                                Task { await model.tune(to: channel) }
-                            } label: {
-                                stripTile(channel)
-                            }
-                            .cardStyle()
-                            .focused($stripFocus, equals: channel.id)
-                            .id(channel.id)
-                        }
-                    }
-                    .padding(.horizontal, Theme.safeInset)
-                    .padding(.vertical, 28)
-                }
-                .scrollIndicators(.hidden)
-                .scrollClipDisabled()
-                .onAppear { proxy.scrollTo(model.channel.id, anchor: .center) }
+    /// The channel a swipe points at, between its neighbours. Rows slide as it steps,
+    /// and the arrow on the side it moved toward lights up.
+    private func surfPicker(_ target: Item) -> some View {
+        let window = surfWindow(around: target)
+        return VStack(alignment: .leading, spacing: 10) {
+            Image(systemName: "chevron.up")
+                .foregroundStyle(model.surfDirection < 0 ? Theme.text : Theme.text3)
+                .frame(maxWidth: .infinity)
+            ForEach(window, id: \.id) { channel in
+                surfRow(channel, selected: channel.id == target.id)
             }
-            .background(
-                LinearGradient(colors: [.clear, .black.opacity(0.85)], startPoint: .top, endPoint: .bottom)
-                    .ignoresSafeArea()
-                    .allowsHitTesting(false)
-            )
-            .focusSectionIfAvailable()
+            Image(systemName: "chevron.down")
+                .foregroundStyle(model.surfDirection > 0 ? Theme.text : Theme.text3)
+                .frame(maxWidth: .infinity)
         }
+        .font(.system(size: Theme.body, weight: .bold))
+        .padding(20)
+        .frame(width: 600)
+        .glass(RoundedRectangle(cornerRadius: 24))
+        .animation(.spring(duration: 0.3, bounce: 0.25), value: target.id)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
+        .padding(.leading, Theme.safeInset / 2)
+        .allowsHitTesting(false)
     }
 
-    private func stripTile(_ channel: Item) -> some View {
-        let current = channel.id == model.channel.id
-        return VStack(spacing: 8) {
-            ZStack(alignment: .topTrailing) {
-                ChannelLogo(channel: channel, client: account.client, size: 96)
-                if current { LiveBadge().offset(x: 18, y: -10) }
+    /// Previous, target and next, without repeats when the lineup is short.
+    private func surfWindow(around target: Item) -> [Item] {
+        var window: [Item] = []
+        for step in -1...1 {
+            if let channel = step == 0 ? target : GuideComposer.neighbor(of: target.id, in: model.channels, step: step),
+               !window.contains(where: { $0.id == channel.id }) {
+                window.append(channel)
             }
-            Text([channel.number, GuideGrid.displayName(channel.name)].compactMap { $0 }.joined(separator: " "))
-                .font(.system(size: Theme.caption, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
-            Text(model.row(for: channel.id)?.now?.name ?? " ")
-                .font(.system(size: Theme.caption - 2)).foregroundStyle(Theme.text2).lineLimit(1)
         }
-        .frame(width: 210)
-        .padding(.vertical, 14)
+        return window
+    }
+
+    private func surfRow(_ channel: Item, selected: Bool) -> some View {
+        let program = model.row(for: channel.id)?.now
+        return HStack(spacing: 14) {
+            ChannelLogo(channel: channel, client: account.client, size: selected ? 72 : 48)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(alignment: .firstTextBaseline, spacing: 8) {
+                    if let number = channel.number {
+                        Text(number).font(.system(size: Theme.caption, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.text3)
+                    }
+                    Text(GuideGrid.displayName(channel.name))
+                        .font(.system(size: selected ? Theme.body : Theme.caption, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                    Spacer(minLength: 0)
+                    if channel.id == model.channel.id { LiveBadge() }
+                }
+                Text(program?.name ?? "No guide data")
+                    .font(.system(size: Theme.caption)).foregroundStyle(Theme.text2).lineLimit(1)
+                if selected, let row = model.row(for: channel.id), row.now != nil {
+                    ProgressBar(fraction: row.progress(at: Date()), tint: Theme.accent)
+                }
+            }
+        }
+        .padding(12)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(selected ? Theme.glassStrong : .clear, in: RoundedRectangle(cornerRadius: 14))
+        .overlay(RoundedRectangle(cornerRadius: 14).stroke(selected ? Theme.rim : .clear, lineWidth: 1))
+        .opacity(selected ? 1 : 0.55)
+    }
+
+    /// The time grid over a dark scrim. The playing video continues behind it.
+    private func fullGuide(_ guide: LiveModel) -> some View {
+        ZStack {
+            Color.black.opacity(0.88).ignoresSafeArea()
+            GuideGridView(model: guide, account: account, startChannelId: model.channel.id) { channel in
+                model.fullGuide = nil
+                Task { await model.tune(to: channel) }
+            }
+            .focusSectionIfAvailable()
+        }
     }
     #endif
 
     private var drawerWidth: CGFloat {
         #if os(tvOS)
-        560
+        640
         #else
         360
+        #endif
+    }
+
+    private var drawerLogo: CGFloat {
+        #if os(tvOS)
+        64
+        #else
+        44
         #endif
     }
 
@@ -920,23 +1058,35 @@ struct StageInput: ViewModifier {
             .focusable()
             .focused(focus, equals: .stage)
             .onAppear { focus.wrappedValue = .stage }
+            // Siri Remote swipes and D-pad presses (clickpad ring, older remotes) both arrive here.
             .onMoveCommand { direction in
-                guard !model.guideOpen, !model.stripOpen else { return }
+                guard model.overlaysClosed else { return }
                 switch direction {
-                case .up: Task { await model.zap(step: -1) }
-                case .down: Task { await model.zap(step: 1) }
-                case .left: Task { await model.lastChannel() }
-                case .right: if model.error == nil { model.stripOpen = true }
+                case .up: model.surf(step: -1)
+                case .down: model.surf(step: 1)
+                case .left, .right:
+                    model.cancelSurf()
+                    if model.error == nil { model.guideOpen = true }
                 @unknown default: model.showHUD()
                 }
             }
             .onTapGesture {
-                if model.error == nil, !model.stripOpen { model.guideOpen.toggle() }
+                guard model.overlaysClosed else { return }
+                if model.surfTarget != nil {
+                    Task { await model.commitSurf() }
+                } else {
+                    model.showHUD()
+                }
+            }
+            .onLongPressGesture {
+                if model.overlaysClosed, model.surfTarget == nil { Task { await model.lastChannel() } }
             }
             .onPlayPauseCommand { model.togglePause() }
             .onExitCommand {
-                if model.stripOpen {
-                    model.stripOpen = false
+                if model.surfTarget != nil {
+                    model.cancelSurf()
+                } else if model.fullGuide != nil {
+                    model.collapseGuide()
                 } else if model.guideOpen {
                     model.guideOpen = false
                 } else {

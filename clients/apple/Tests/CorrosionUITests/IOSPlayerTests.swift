@@ -321,14 +321,19 @@ import Testing
         model.handleBackgroundState(isBackgrounded: true, grace: .milliseconds(25))
         try await Task.sleep(for: .milliseconds(60))
         #expect(model.suspendedForBackground == false)
-        #expect(t.calls.filter { $0.hasPrefix("POST /LiveStreams/Close") }.isEmpty)
+        #expect(t.snapshotCalls().filter { $0.hasPrefix("POST /LiveStreams/Close") }.isEmpty)
 
         // User closes PiP from Home Screen while still backgrounded: grace expires and lease closes.
         model.isPiPActive = false
         model.handleBackgroundState(isBackgrounded: true, grace: .milliseconds(25))
-        try await Task.sleep(for: .milliseconds(80))
+        // Suspension and the subsequent lease release run in separate main-actor tasks.
+        let deadline = ContinuousClock.now + .seconds(2)
+        while ContinuousClock.now < deadline,
+              !t.snapshotCalls().contains(where: { $0.hasPrefix("POST /LiveStreams/Close") }) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
         #expect(model.suspendedForBackground == true)
-        #expect(t.calls.filter { $0.hasPrefix("POST /LiveStreams/Close") }.count == 1)
+        #expect(t.snapshotCalls().filter { $0.hasPrefix("POST /LiveStreams/Close") }.count == 1)
         await model.stop()
     }
 

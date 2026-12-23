@@ -109,6 +109,8 @@ struct LibraryGridView: View {
                     EmptyRow(text: model.letter == "All" ? "No titles yet." : "No titles start with \(model.letter).")
                 } else {
                     LazyVGrid(columns: Self.columns, alignment: .leading, spacing: Theme.sectionGap / 2) {
+                        let prefetchIndex = max(0, model.items.count - 12)
+                        let prefetchId = model.items.indices.contains(prefetchIndex) ? model.items[prefetchIndex].id : nil
                         ForEach(model.items) { item in
                             NavigationLink(value: Route.item(item)) {
                                 VStack(alignment: .leading, spacing: 8) {
@@ -121,7 +123,9 @@ struct LibraryGridView: View {
                             .cardStyle()
                             .itemContextMenu(item)
                             .onAppear {
-                                if item.id == model.items.last?.id, model.hasMore { Task { await loadMoreCheckingAuth() } }
+                                if (item.id == prefetchId || item.id == model.items.last?.id), model.hasMore {
+                                    Task { await loadMoreCheckingAuth() }
+                                }
                             }
                         }
                     }

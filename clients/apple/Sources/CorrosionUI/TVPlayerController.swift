@@ -35,16 +35,23 @@ struct TVPlayerController: UIViewControllerRepresentable {
     @MainActor final class Coordinator {
         var model: PlayerModel
         weak var controller: AVPlayerViewController?
+        private var lastTracks: [SubtitleTrack]?
+        private var lastSelected: SubtitleTrack?
 
         init(model: PlayerModel) {
             self.model = model
         }
 
-        /// Off plus each external track, the selected one checked. Rebuilt after each choice.
+        /// Off plus each external track, the selected one checked. Rebuilt only when tracks or selection change.
         func refreshMenu() {
             guard let controller else { return }
-            controller.allowedSubtitleOptionLanguages = Self.systemLanguages(tracks: model.presentation.subtitles)
-            controller.transportBarCustomMenuItems = Self.menu(tracks: model.presentation.subtitles, selected: model.selectedSubtitle) { [weak self] track in
+            let tracks = model.presentation.subtitles
+            let selected = model.selectedSubtitle
+            if lastTracks == tracks, lastSelected == selected { return }
+            lastTracks = tracks
+            lastSelected = selected
+            controller.allowedSubtitleOptionLanguages = Self.systemLanguages(tracks: tracks)
+            controller.transportBarCustomMenuItems = Self.menu(tracks: tracks, selected: selected) { [weak self] track in
                 self?.model.select(track)
                 self?.refreshMenu()
             }

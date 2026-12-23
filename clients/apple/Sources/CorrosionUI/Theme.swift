@@ -125,8 +125,8 @@ extension View {
 }
 
 /// Frosted material. Liquid Glass on every supported system.
-struct GlassBackground: ViewModifier {
-    var shape: AnyShape
+struct GlassBackground<S: InsettableShape>: ViewModifier {
+    var shape: S
     var strong = false
 
     func body(content: Content) -> some View {
@@ -248,7 +248,7 @@ extension View {
     }
 
     func glass(_ shape: some InsettableShape = Capsule(), strong: Bool = false) -> some View {
-        modifier(GlassBackground(shape: AnyShape(shape), strong: strong))
+        modifier(GlassBackground(shape: shape, strong: strong))
     }
 
     /// Applies the platform's native focus and hover physics to a card button.
@@ -360,7 +360,7 @@ struct PillButtonStyle: ButtonStyle {
                     label.foregroundStyle(Theme.text).glass(strong: raised)
                 }
             }
-            .shadow(color: .black.opacity(couch && focused ? 0.5 : 0), radius: couch && focused ? 18 : 0, y: couch && focused ? 10 : 0)
+            .shadow(color: .black.opacity(couch && focused ? 0.5 : 0), radius: 18, y: 10)
             .overlay(Capsule().stroke(Color.white.opacity(!couch && focused ? 0.55 : 0), lineWidth: 2).padding(-3))
             .opacity(enabled ? 1 : 0.5)
             .scaleEffect(configuration.isPressed ? 0.94 : raised ? Self.lift : 1)

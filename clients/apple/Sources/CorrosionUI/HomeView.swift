@@ -57,19 +57,23 @@ final class HomeModel {
             let fetchedNextUp = await nextUp ?? []
             guard mine == loadGeneration, isStillActive?() ?? true else { return }
             let titles = HomeComposer.titles(page.items)
-            recent = titles
-            recentPreview = Array(titles.prefix(24))
-            total = page.totalRecordCount
+            let nextRecentPreview = Array(titles.prefix(24))
             let heroPool = HomeComposer.titles(fetchedPool?.items ?? titles)
-            hero = HomeComposer.heroSlides(pool: heroPool, latest: fetchedLatest, day: day)
-            upNext = HomeComposer.upNext(tab: tab, resume: fetchedResume, nextUp: fetchedNextUp)
+            let nextHero = HomeComposer.heroSlides(pool: heroPool, latest: fetchedLatest, day: day)
+            let nextUpNext = HomeComposer.upNext(tab: tab, resume: fetchedResume, nextUp: fetchedNextUp)
             if let fresh = fetchedSample { genrePool = (day, HomeComposer.titles(fresh.items)) }
             var seen = Set<String>()
             let genreSource = ((genrePool?.items ?? []) + titles).filter { seen.insert($0.id).inserted }
-            if genreFeatured?.day != day { genreFeatured = (day, hero + upNext + Array(titles.prefix(6))) }
-            genres = HomeComposer.genreShelves(genreSource, day: day, featured: genreFeatured?.items ?? [])
+            if genreFeatured?.day != day { genreFeatured = (day, nextHero + nextUpNext + Array(titles.prefix(6))) }
+            let nextGenres = HomeComposer.genreShelves(genreSource, day: day, featured: genreFeatured?.items ?? [])
+            if recent != titles { recent = titles }
+            if recentPreview != nextRecentPreview { recentPreview = nextRecentPreview }
+            if total != page.totalRecordCount { total = page.totalRecordCount }
+            if hero != nextHero { hero = nextHero }
+            if upNext != nextUpNext { upNext = nextUpNext }
+            if genres != nextGenres { genres = nextGenres }
             failure = nil
-            phase = .ready
+            if phase != .ready { phase = .ready }
             let accountKey = account.stored.accountKey
             UpNextSnapshotStore.update(tab: tab, items: upNext, accountKey: accountKey, defaults: widgetDefaults)
             #if canImport(WidgetKit) && os(iOS)
@@ -170,7 +174,7 @@ struct HomeView: View {
                 ErrorRow(text: message) { Task { await model.load() } }
             }
         case .ready:
-            VStack(alignment: .leading, spacing: Theme.sectionGap) {
+            LazyVStack(alignment: .leading, spacing: Theme.sectionGap) {
                 if !model.hero.isEmpty {
                     HeroView(slides: model.hero, client: account.client,
                              onPlay: { item in Task { await Navigation.play(item, account: account, session: session, playback: playback) } },
@@ -195,7 +199,7 @@ struct HomeView: View {
                     EmptyRow(text: account.user.policy.isAdministrator ? "No titles yet. Add a library on the server." : "No titles yet.")
                 } else {
                     ShelfView(title: "Recently Added", items: model.recentPreview,
-                              trailing: AnyView(seeAll)) { item in
+                              trailing: { seeAll }) { item in
                         PosterCard(item: item, client: account.client)
                     }
                     ForEach(model.genres) { shelf in

@@ -9,7 +9,11 @@ final class DetailModel {
     var episodes: [Item] = []
     var similar: [Item] = []
     var selectedSeason: Item? {
-        didSet { recomputeSeasonEpisodes() }
+        didSet {
+            if selectedSeason?.id != oldValue?.id {
+                recomputeSeasonEpisodes()
+            }
+        }
     }
     private(set) var seasonEpisodes: [Item] = []
     var loaded = false
@@ -21,13 +25,15 @@ final class DetailModel {
     }
 
     private func recomputeSeasonEpisodes() {
-        guard let season = selectedSeason else {
-            seasonEpisodes = EpisodeOrder.sorted(episodes)
-            return
+        let next: [Item]
+        if let season = selectedSeason {
+            next = EpisodeOrder.sorted(
+                episodes.filter { $0.parentId == season.id || ($0.parentIndexNumber != nil && $0.parentIndexNumber == season.indexNumber) }
+            )
+        } else {
+            next = EpisodeOrder.sorted(episodes)
         }
-        seasonEpisodes = EpisodeOrder.sorted(
-            episodes.filter { $0.parentId == season.id || ($0.parentIndexNumber != nil && $0.parentIndexNumber == season.indexNumber) }
-        )
+        if seasonEpisodes != next { seasonEpisodes = next }
     }
 
     func load() async {
@@ -42,26 +48,31 @@ final class DetailModel {
             async let fetchedEpisodes: [Item]? = likelySeries ? (try? await client.episodes(seriesId: id)) : nil
 
             let resolved = try await fetchedItem
-            item = resolved
+            if item != resolved { item = resolved }
             if resolved.type == .series {
+                let nextSeasons: [Item]
+                let nextEpisodes: [Item]
                 if let s = await fetchedSeasons, let e = await fetchedEpisodes {
-                    seasons = s.sorted { ($0.indexNumber ?? Int.max) < ($1.indexNumber ?? Int.max) }
-                    episodes = e
+                    nextSeasons = s.sorted { ($0.indexNumber ?? Int.max) < ($1.indexNumber ?? Int.max) }
+                    nextEpisodes = e
                 } else {
                     async let s = client.seasons(seriesId: id)
                     async let e = client.episodes(seriesId: id)
-                    seasons = try await s.sorted { ($0.indexNumber ?? Int.max) < ($1.indexNumber ?? Int.max) }
-                    episodes = try await e
+                    nextSeasons = try await s.sorted { ($0.indexNumber ?? Int.max) < ($1.indexNumber ?? Int.max) }
+                    nextEpisodes = try await e
                 }
+                if seasons != nextSeasons { seasons = nextSeasons }
+                if episodes != nextEpisodes { episodes = nextEpisodes }
                 if selectedSeason == nil { selectedSeason = seasons.first }
                 recomputeSeasonEpisodes()
             }
-            similar = await fetchedSimilar ?? []
-            error = nil
+            let nextSimilar = await fetchedSimilar ?? []
+            if similar != nextSimilar { similar = nextSimilar }
+            if error != nil { error = nil }
         } catch {
             self.error = (error as? CorrosionError)?.message ?? "Couldn't load this title."
         }
-        loaded = true
+        if !loaded { loaded = true }
     }
 
     func toggleWatched() async {
@@ -111,7 +122,7 @@ struct DetailView: View {
 
     var body: some View {
         ScrollView {
-            VStack(alignment: .leading, spacing: Theme.sectionGap) {
+            LazyVStack(alignment: .leading, spacing: Theme.sectionGap) {
                 hero
                 if let error = model.error {
                     ErrorRow(text: error) { Task { await model.load() } }
@@ -271,7 +282,10 @@ struct DetailView: View {
                 .focusScope(seasonScope)
                 // Focusing a season shows its episodes; no click needed.
                 .onChange(of: seasonFocus) { _, id in
-                    if let id, let season = model.seasons.first(where: { $0.id == id }) { model.selectedSeason = season }
+                    if let id, model.selectedSeason?.id != id,
+                       let season = model.seasons.first(where: { $0.id == id }) {
+                        model.selectedSeason = season
+                    }
                 }
                 #endif
             }

@@ -8,22 +8,46 @@ public struct GuideGridCell: Hashable, Identifiable, Sendable {
     public var end: Date
     /// The programme started before the window; the grid shows it cut at the left edge.
     public var continued: Bool
+    /// Pre-parsed programme boundaries and start-time label so tvOS focus moves never re-parse or re-format dates.
+    public var programStart: Date?
+    public var programEnd: Date?
+    public var startLabel: String?
+
+    public init(id: String, program: Item?, start: Date, end: Date, continued: Bool,
+                programStart: Date? = nil, programEnd: Date? = nil, startLabel: String? = nil) {
+        self.id = id
+        self.program = program
+        self.start = start
+        self.end = end
+        self.continued = continued
+        self.programStart = programStart
+        self.programEnd = programEnd
+        self.startLabel = startLabel
+    }
 
     public var minutes: Double { end.timeIntervalSince(start) / 60 }
 
     /// On now at `date`.
     public func isAiring(at date: Date) -> Bool {
         guard program != nil else { return false }
-        let programStart = Format.date(program?.startDate) ?? start
-        let programEnd = Format.date(program?.endDate) ?? end
-        return programStart <= date && date < programEnd
+        let s = programStart ?? Format.date(program?.startDate) ?? start
+        let e = programEnd ?? Format.date(program?.endDate) ?? end
+        return s <= date && date < e
     }
 }
 
 public struct GuideGridRow: Hashable, Identifiable, Sendable {
     public var id: String { channel.id }
     public var channel: Item
+    /// Precomputed channel display name (country prefix stripped once, not on every focus move).
+    public var displayName: String
     public var cells: [GuideGridCell]
+
+    public init(channel: Item, cells: [GuideGridCell], displayName: String? = nil) {
+        self.channel = channel
+        self.displayName = displayName ?? GuideGrid.displayName(channel.name)
+        self.cells = cells
+    }
 }
 
 /// The classic time grid: channels down, half-hour slots across.
@@ -67,11 +91,13 @@ public enum GuideGrid {
                 guard e > s else { continue }
                 gap(until: s)
                 cells.append(GuideGridCell(id: "\(channel.id)|\(entry.item.id)|\(Int(s.timeIntervalSince1970))", program: entry.item,
-                                      start: s, end: e, continued: entry.start < s))
+                                      start: s, end: e, continued: entry.start < s,
+                                      programStart: entry.start, programEnd: entry.end,
+                                      startLabel: Format.time(entry.start)))
                 cursor = e
             }
             gap(until: end)
-            return GuideGridRow(channel: channel, cells: cells)
+            return GuideGridRow(channel: channel, cells: cells, displayName: displayName(channel.name))
         }
     }
 

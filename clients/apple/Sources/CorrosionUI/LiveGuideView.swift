@@ -6,7 +6,12 @@ final class LiveModel {
     let account: SessionModel.Account
     var rows: [GuideRow] = [] {
         didSet {
-            if let group { self.group = GuideComposer.selectedGroup(group, in: groups) }
+            cachedGroups = GuideComposer.groups(in: rows)
+            if let group {
+                let resolved = GuideComposer.selectedGroup(group, in: cachedGroups)
+                if resolved != group { self.group = resolved }
+            }
+            invalidateFilterCache()
         }
     }
     var channels: [Item] = []
@@ -16,19 +21,42 @@ final class LiveModel {
     var now = Date()
     private var refreshGeneration = 0
     var refreshing = false
-    var query = ""
-    var group: String?
+    var query = "" {
+        didSet { if query != oldValue { invalidateFilterCache() } }
+    }
+    var group: String? {
+        didSet { if group != oldValue { invalidateFilterCache() } }
+    }
+
+    @ObservationIgnored private var cachedGroups: [String] = []
+    @ObservationIgnored private var filterEpoch = 0
+    @ObservationIgnored private var filteredCache: (epoch: Int, rows: [GuideRow])?
 
     init(account: SessionModel.Account) {
         self.account = account
     }
 
+    private func invalidateFilterCache() {
+        filterEpoch += 1
+        filteredCache = nil
+        gridCache = nil
+    }
+
     /// Category pills; empty when the playlist has fewer than two M3U groups.
-    var groups: [String] { GuideComposer.groups(in: rows) }
+    var groups: [String] {
+        _ = rows
+        return cachedGroups
+    }
 
     /// Rows after the category and text filter. A vanished group falls back to all.
     var filtered: [GuideRow] {
-        GuideComposer.filter(rows, group: group, query: query)
+        let currentRows = rows
+        let currentGroup = group
+        let currentQuery = query
+        if let filteredCache, filteredCache.epoch == filterEpoch { return filteredCache.rows }
+        let result = GuideComposer.filter(currentRows, group: currentGroup, query: currentQuery)
+        filteredCache = (filterEpoch, result)
+        return result
     }
 
     func clearFilter() {
@@ -48,7 +76,7 @@ final class LiveModel {
     @ObservationIgnored private var gridFetchedAt: Date?
     @ObservationIgnored private var gridLoading = false
     /// Written while views read it, so changes must not notify observers.
-    @ObservationIgnored private var gridCache: (key: String, rows: [GuideGridRow])?
+    @ObservationIgnored private var gridCache: (start: Date, end: Date, epoch: Int, rows: [GuideGridRow])?
 
     /// Fetches programmes so [start, end] is covered. Refetches after five minutes so late guide edits appear.
     func ensureGrid(from start: Date, to end: Date) async {
@@ -60,18 +88,21 @@ final class LiveModel {
         let from = min(start, GuideGrid.slotStart(Date()))
         let until = max(end, start.addingTimeInterval(6 * 3600))
         guard let list = try? await account.client.programs(overlapping: from, until: until) else { return }
-        gridPrograms = list
+        if gridPrograms != list { gridPrograms = list }
         gridRange = (from, until)
         gridFetchedAt = Date()
     }
 
     /// Grid rows for the filtered channels in [start, end], cached until the inputs change.
     func gridRows(from start: Date, to end: Date) -> [GuideGridRow] {
-        let channels = filtered.map(\.channel)
-        let key = "\(start.timeIntervalSince1970)|\(end.timeIntervalSince1970)|\(channels.map(\.id).joined(separator: ","))"
-        if let gridCache, gridCache.key == key { return gridCache.rows }
-        let rows = GuideGrid.rows(channels: channels, programs: gridPrograms, from: start, to: end)
-        gridCache = (key, rows)
+        // Read observed inputs so SwiftUI tracks changes to rows, filters, or programme data.
+        let programs = gridPrograms
+        let visible = filtered
+        if let gridCache, gridCache.start == start, gridCache.end == end, gridCache.epoch == filterEpoch {
+            return gridCache.rows
+        }
+        let rows = GuideGrid.rows(channels: visible.map(\.channel), programs: programs, from: start, to: end)
+        gridCache = (start, end, filterEpoch, rows)
         return rows
     }
 
@@ -95,10 +126,13 @@ final class LiveModel {
             }
             let upcoming = try await client.upcomingPrograms(from: Date(), limit: GuideComposer.upcomingLimit(channelCount: fetchedChannelList.count))
             guard mine == refreshGeneration else { return }
-            now = Date()
-            rows = GuideComposer.rows(channels: fetchedChannelList, airing: airingList, upcoming: upcoming, at: now)
-            channels = rows.map(\.channel)
-            error = nil
+            let nextNow = Date()
+            let nextRows = GuideComposer.rows(channels: fetchedChannelList, airing: airingList, upcoming: upcoming, at: nextNow)
+            let nextChannels = nextRows.map(\.channel)
+            now = nextNow
+            if rows != nextRows { rows = nextRows }
+            if channels != nextChannels { channels = nextChannels }
+            if error != nil { error = nil }
             failure = nil
         } catch {
             guard mine == refreshGeneration else { return }

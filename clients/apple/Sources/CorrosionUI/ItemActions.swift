@@ -56,7 +56,7 @@ enum ItemQuickActions {
     }
 }
 
-/// Attaches a native iOS/macOS long-press `.contextMenu` to any title card or episode row.
+/// Attaches a native `.contextMenu` to any title card or episode row.
 struct ItemContextMenuModifier: ViewModifier {
     var item: Item
     var onInfo: (() -> Void)? = nil

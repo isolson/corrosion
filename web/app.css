@@ -4087,6 +4087,23 @@ body[data-player] .nav-search {
   -webkit-backdrop-filter: var(--glass-blur);
   backdrop-filter: var(--glass-blur);
 }
+/* Short windows scroll the page under a sticky head. Rows scroll out of sight, and out of reach, at the stuck
+   head, not in the band above it; the mask also fills the rounded corners. The title and filter bar sit above
+   it until they scroll away. Taller windows scroll the rows in their own region (below). */
+.guide-head::before {
+  content: "";
+  position: absolute;
+  z-index: -1;
+  right: -100vw;
+  bottom: calc(100% - 14px);
+  left: -100vw;
+  height: calc(var(--nav) + 46px);
+  background: var(--canvas);
+}
+#live > :not(.live-body) {
+  position: relative;
+  z-index: 4;
+}
 .guide-info {
   display: grid;
   align-content: start;
@@ -4094,6 +4111,148 @@ body[data-player] .nav-search {
   height: 118px;
   padding: 14px 18px 0;
   overflow: hidden;
+}
+/* The muted live preview: only on big screens (the same query as `big` in live.js). */
+.guide-preview {
+  display: none;
+}
+@media (min-width: 1280px) and (min-height: 760px) {
+  .guide-top {
+    display: flex;
+    gap: 28px;
+    padding: 14px 18px;
+  }
+  .guide-preview {
+    position: relative;
+    display: block;
+    flex: none;
+    height: clamp(180px, 21vh, 270px);
+    aspect-ratio: 16 / 9;
+    overflow: hidden;
+    border-radius: 12px;
+    background: #000;
+    box-shadow: var(--rim);
+  }
+  .guide-preview video {
+    position: absolute;
+    inset: 0;
+    width: 100%;
+    height: 100%;
+    object-fit: contain;
+    opacity: 0;
+    transition: opacity 200ms ease;
+  }
+  .guide-preview[data-state="playing"] video {
+    opacity: 1;
+  }
+  .pv-face {
+    position: absolute;
+    inset: 0;
+    display: grid;
+    place-items: center;
+    color: var(--text-2);
+    font-size: var(--t-caption);
+    pointer-events: none;
+  }
+  .guide-preview[data-state="playing"] .pv-face {
+    display: none;
+  }
+  .pv-logo {
+    display: grid;
+    place-items: center;
+    width: 34%;
+    height: 34%;
+  }
+  .pv-logo img {
+    max-width: 100%;
+    max-height: 100%;
+    object-fit: contain;
+  }
+  .pv-logo.badge {
+    width: auto;
+    height: auto;
+    color: var(--text-2);
+    font: 700 40px/1 var(--font);
+    font-variant-numeric: tabular-nums;
+  }
+  .pv-spin {
+    width: 36px;
+    height: 36px;
+    border: 3px solid rgba(255, 255, 255, 0.2);
+    border-top-color: #fff;
+    border-radius: 50%;
+    animation: spin 900ms linear infinite;
+  }
+  .guide-top .guide-info {
+    flex: 1;
+    gap: 8px;
+    height: auto;
+    max-height: clamp(180px, 21vh, 270px);
+    padding: 6px 0 0;
+  }
+  .guide-top .gi-line {
+    font-size: 15px;
+  }
+  .guide-top .gi-line .num {
+    font-size: 14px;
+  }
+  .guide-top .gi-title {
+    display: -webkit-box;
+    font-size: clamp(24px, 1.6vw, 32px);
+    white-space: normal;
+    -webkit-box-orient: vertical;
+    -webkit-line-clamp: 2;
+  }
+  .guide-top .gi-when {
+    font-size: 15px;
+  }
+  .guide-top .gi-desc {
+    font-size: 16px;
+    -webkit-line-clamp: 3;
+  }
+}
+/* Guide grid with room to spare: the page stays put and only the rows scroll, in their own region under the
+   head, so a row can never draw or take a click above it. */
+@media (min-width: 891px) and (min-height: 600px) {
+  #live[data-view="timeline"] {
+    display: flex;
+    flex-direction: column;
+    height: 100vh;
+    height: 100dvh;
+    padding-top: calc(var(--nav) + 32px);
+    padding-bottom: 24px;
+  }
+  #live[data-view="timeline"] .live-head {
+    margin-bottom: 14px;
+  }
+  #live[data-view="timeline"] > .live-body,
+  #live[data-view="timeline"] .tl {
+    display: flex;
+    flex: 1;
+    flex-direction: column;
+    min-height: 0;
+  }
+  #live[data-view="timeline"] .guide-head {
+    position: relative;
+    top: auto;
+    flex: none;
+  }
+  #live[data-view="timeline"] .guide-head::before {
+    display: none;
+  }
+  #live[data-view="timeline"] .guide-list {
+    flex: 1;
+    align-content: start;
+    min-height: 0;
+    overflow-y: auto;
+    overscroll-behavior: contain;
+    border-radius: 0 0 14px 14px;
+    scrollbar-color: rgba(255, 255, 255, 0.25) transparent;
+  }
+  #live[data-view="timeline"] .tl .channel,
+  #live[data-view="timeline"] .blk {
+    scroll-margin: 0;
+  }
 }
 .gi-line {
   display: flex;

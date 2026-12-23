@@ -232,7 +232,47 @@ function context(item) {
   return [item.ProductionYear, item.OfficialRating].filter(Boolean).join(" · ");
 }
 
-export async function play(item) {
+// ---- live streams ----
+// One tuner lease for channel `item`: its LiveStreamId and the HLS path that serves it.
+export async function openLease(item) {
+  const info = await api("/Items/" + item.Id + "/PlaybackInfo", "POST", { DeviceProfile: deviceProfile() });
+  const source = info.MediaSources?.[0];
+  if (!source?.LiveStreamId || !source.Path) {
+    if (source?.LiveStreamId) closeLease(source.LiveStreamId);
+    throw Object.assign(Error(unsupported), { status: 415 });
+  }
+  return { lease: source.LiveStreamId, path: source.Path };
+}
+export const closeLease = (id) => api("/LiveStreams/Close?LiveStreamId=" + id, "POST").catch(() => {});
+// Plays live HLS `path` in `el`. hls.js first (error recovery, buffering control): Chromium reports partial
+// native HLS support. Safari/iOS/tvOS without MSE fall back to native HLS. Returns the hls.js instance, null
+// for native HLS, or false when the browser plays neither. `failed` runs on a fatal stream error.
+export function attachLive(el, path, failed) {
+  if (window.Hls?.isSupported()) {
+    // Live channels need no in-band text: hls.js would add a `data:,WEBVTT` placeholder <track>
+    // for ID3 metadata, WebVTT renditions or CEA-608/708 captions, and the `media-src 'self' blob:`
+    // CSP blocks it with one console error per tune. Playback is unaffected.
+    const x = new Hls({
+      liveSyncDurationCount: 2,
+      enableID3MetadataCues: false,
+      enableWebVTT: false,
+      enableCEA708Captions: false,
+      renderTextTracksNatively: false,
+    });
+    x.on(Hls.Events.ERROR, (_, data) => data.fatal && failed());
+    x.loadSource(path);
+    x.attachMedia(el);
+    return x;
+  }
+  if (!el.canPlayType("application/vnd.apple.mpegurl")) return false;
+  el.src = path;
+  el.onerror = failed;
+  return null;
+}
+
+// `handoff`: a lease the Live guide preview already opened on this channel ({ lease, path }). The player
+// takes it over instead of tuning a second time.
+export async function play(item, handoff = null) {
   const isLive = item.Type === "TvChannel";
   const zapping = isLive && live && "open" in player.dataset;
   // Claim the generation and the tuned channel before any await, so rapid zaps each build on the last.
@@ -247,11 +287,17 @@ export async function play(item) {
   reveal(item, isLive, context(item));
   // The tuner may be limited: wait for the old lease to go back, unless a newer tune took over.
   await released?.catch(() => {});
-  if (mine !== token) return;
+  if (mine !== token) {
+    if (handoff) closeLease(handoff.lease);
+    return;
+  }
   try {
-    const info = await api("/Items/" + item.Id + "/PlaybackInfo", "POST", {
-      DeviceProfile: deviceProfile(),
-    });
+    const info =
+      isLive && handoff
+        ? { MediaSources: [{ LiveStreamId: handoff.lease, Path: handoff.path }] }
+        : await api("/Items/" + item.Id + "/PlaybackInfo", "POST", {
+            DeviceProfile: deviceProfile(),
+          });
     const source = info.MediaSources?.[0];
     if (mine !== token) {
       // Zapped away before this answer came: hand the unused tuner lease back.
@@ -269,26 +315,9 @@ export async function play(item) {
         message("Channel unavailable right now.", true);
         stop();
       };
-      // hls.js first (error recovery, buffering control): Chromium reports partial native HLS support.
-      // Safari/iOS/tvOS without MSE fall back to native HLS.
-      if (window.Hls?.isSupported()) {
-        // Live channels need no in-band text: hls.js would add a `data:,WEBVTT` placeholder <track>
-        // for ID3 metadata, WebVTT renditions or CEA-608/708 captions, and the `media-src 'self' blob:`
-        // CSP blocks it with one console error per tune. Playback is unaffected.
-        hls = new Hls({
-          liveSyncDurationCount: 2,
-          enableID3MetadataCues: false,
-          enableWebVTT: false,
-          enableCEA708Captions: false,
-          renderTextTracksNatively: false,
-        });
-        hls.on(Hls.Events.ERROR, (_, data) => data.fatal && mine === token && channelFailed());
-        hls.loadSource(source.Path);
-        hls.attachMedia(video);
-      } else if (video.canPlayType("application/vnd.apple.mpegurl")) {
-        video.src = source.Path;
-        video.onerror = channelFailed;
-      } else return fail(unsupported);
+      const x = attachLive(video, source.Path, () => mine === token && channelFailed());
+      if (x === false) return fail(unsupported);
+      hls = x;
     } else {
       current = item.Id;
       // Every subtitle the server can deliver as WebVTT: sidecar files and embedded text tracks

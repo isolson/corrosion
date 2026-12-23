@@ -1,6 +1,6 @@
 import { $, api, message, on, session } from "./api.js";
 import { channelLogo, channelText, elapsed, errorState, h, icon, timeLeft } from "./ui.js";
-import { play, setLineup } from "./player.js";
+import { attachLive, closeLease, openLease, play, setLineup } from "./player.js";
 import { SLOT, cellAt, displayName, gridRows, isAiring, slotStart } from "./compose.js";
 
 // The Guide grid shows four or six half-hour slots and pages up to 6 h ahead of now. The guide behind it
@@ -12,6 +12,8 @@ const HOUR = 3600e3,
   VIEW_KEY = "corrosion.live.view";
 const wide = matchMedia("(min-width: 891px)");
 const roomy = matchMedia("(min-width: 1280px)");
+// The muted live preview needs room beside the programme details; app.css uses the same query.
+const big = matchMedia("(min-width: 1280px) and (min-height: 760px)");
 let programs = [],
   sched = new Map(),
   channels = [],
@@ -105,9 +107,10 @@ function nameLine(c, name = c.Name) {
 }
 // Absolute placement and fill widths go through the style object, never a style attribute.
 const place = (el, left, width) => Object.assign(el.style, { left: left.toFixed(3) + "%", width: width.toFixed(3) + "%" });
-// One channel is one button: a click or Enter tunes it, whatever the view.
+// One channel is one button: a click or Enter tunes it, whatever the view. A preview of the same channel
+// hands its open stream to the player; any other preview stops first.
 function open(c) {
-  return () => play({ ...c, __program: nowOn(c.Id)?.Name });
+  return async () => play({ ...c, __program: nowOn(c.Id)?.Name }, await takePreview(c));
 }
 // A faint play glyph that shows on hover or focus only: it takes no room and the row stays one target.
 const tune = () => h("span", { class: "tune", "aria-hidden": "true" }, icon("play"));
@@ -202,6 +205,8 @@ function showInfo(el) {
   const hit = cellOf.get(el);
   const id = hit ? hit.it.c.Id : el.dataset.id,
     t = hit ? hit.cell.start : nowIn();
+  const c = hit ? hit.it.c : channels.find((x) => x.Id === id);
+  if (c) focusPreview(c);
   if (info?.id === id && info.t === t) return;
   info = { id, t };
   paintInfo();
@@ -211,6 +216,7 @@ function paintInfo() {
   if (!box) return;
   const it = (info && items.find((x) => x.c.Id === info.id && !x.row.hidden)) || items.find((x) => !x.row.hidden);
   const cell = it?.cells && cellAt({ cells: it.cells }, it.c.Id === info?.id ? info.t : nowIn());
+  paintPreview(it?.c);
   if (!cell) return box.replaceChildren();
   const p = cell.program,
     airing = isAiring(cell, Date.now());
@@ -227,6 +233,155 @@ function paintInfo() {
     h("p", { class: "gi-desc", text: p?.Overview || "" }),
   );
 }
+
+// ---- live preview ----
+// Like the Apple TV and Android TV guides: once focus or the pointer rests on a channel for PREVIEW_DWELL, the
+// preview tunes it muted. It holds at most one lease: every tune closes the previous lease first, and a
+// superseded tune closes the lease it receives. Leaving the tab, hiding the page or opening the player stops it.
+const PREVIEW_DWELL = 2000;
+const pv = {
+  video: Object.assign(document.createElement("video"), { muted: true, defaultMuted: true, playsInline: true }),
+  // The channel the preview shows or is about to show; the last one asked for, to resume after a stop.
+  target: null,
+  last: null,
+  // The open stream: channel, lease, HLS path and the hls.js instance playing it.
+  id: null,
+  lease: null,
+  path: null,
+  hls: null,
+  state: "idle",
+  shown: null,
+  gen: 0,
+  timer: 0,
+  chain: Promise.resolve(),
+};
+pv.video.disablePictureInPicture = true;
+const previewOn = () =>
+  big.matches && mode() === "timeline" && !!els.body?.isConnected && !$("live").hidden && !document.hidden && !document.body.dataset.player;
+function focusPreview(c) {
+  if (!previewOn()) return;
+  pv.last = c;
+  if (c.Id === pv.target) return;
+  pv.target = c.Id;
+  clearTimeout(pv.timer);
+  // Back on the channel that is already playing: keep its stream.
+  if (c.Id !== pv.id) pv.timer = setTimeout(() => tunePreview(c), PREVIEW_DWELL);
+  if (pv.state === "failed") pv.state = "idle";
+  paintPreview();
+}
+function setPreview(state) {
+  pv.state = state;
+  paintPreview();
+}
+function tunePreview(c) {
+  const mine = ++pv.gen,
+    prior = pv.chain;
+  setPreview("tuning");
+  pv.chain = (async () => {
+    await prior;
+    if (mine !== pv.gen) return;
+    // Focus moved on while an earlier tune finished: skip this one and keep what plays.
+    if (pv.target !== c.Id) return setPreview(pv.id ? "playing" : "idle");
+    await releasePreview();
+    if (mine !== pv.gen) return;
+    let s;
+    try {
+      s = await openLease(c);
+    } catch {
+      if (mine === pv.gen) setPreview("failed");
+      return;
+    }
+    if (mine !== pv.gen) return closeLease(s.lease);
+    Object.assign(pv, { id: c.Id, lease: s.lease, path: s.path });
+    // The video joins the page only while it carries a stream.
+    els.body?.querySelector("[data-ui=guide-preview]")?.prepend(pv.video);
+    const v = pv.video,
+      failed = () => {
+        if (mine !== pv.gen) return;
+        releasePreview();
+        setPreview("failed");
+      };
+    v.onplaying = () => mine === pv.gen && setPreview("playing");
+    const x = attachLive(v, s.path, failed);
+    if (x === false) return failed();
+    pv.hls = x;
+    v.play().catch(() => {});
+  })();
+  return pv.chain;
+}
+// Detaches the stream and closes the lease the preview still owns.
+function releasePreview() {
+  const v = pv.video,
+    lease = pv.lease;
+  pv.hls?.destroy();
+  pv.hls = null;
+  v.onplaying = v.onerror = null;
+  v.pause();
+  v.removeAttribute("src");
+  v.load();
+  v.remove();
+  pv.lease = pv.path = pv.id = null;
+  return lease ? closeLease(lease) : Promise.resolve();
+}
+function stopPreview() {
+  clearTimeout(pv.timer);
+  pv.gen++;
+  pv.target = null;
+  pv.state = "idle";
+  const done = releasePreview();
+  paintPreview();
+  return done;
+}
+// Opening channel `c` full screen: the preview's open stream of `c` (a tune in flight finishes first), else
+// null once the preview's own lease is back.
+async function takePreview(c) {
+  clearTimeout(pv.timer);
+  if (pv.target === c.Id) await pv.chain;
+  if (pv.id === c.Id && pv.lease) {
+    const out = { lease: pv.lease, path: pv.path };
+    pv.lease = null;
+    stopPreview();
+    return out;
+  }
+  await stopPreview();
+  return null;
+}
+// Back on the guide (page shown again, player closed): preview the channel last asked for again.
+function resumePreview() {
+  if (pv.last && previewOn() && channels.some((c) => c.Id === pv.last.Id)) focusPreview(pv.last);
+}
+function previewBox() {
+  return h("div", { class: "guide-preview", "aria-hidden": "true", data: { ui: "guide-preview" } }, pv.id ? pv.video : null, h("div", { class: "pv-face" }));
+}
+// The stream when it plays; else a spinner while tuning, "Channel unavailable", or the channel's logo.
+function paintPreview(c = pv.shown) {
+  pv.shown = c;
+  const box = els.body?.querySelector("[data-ui=guide-preview]");
+  if (!box) return;
+  const id = pv.id || pv.target || c?.Id || "",
+    key = pv.state + "|" + id + "|" + (c?.Id || "");
+  box.dataset.state = pv.state;
+  box.dataset.id = id;
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.querySelector(".pv-face").replaceChildren(
+    pv.state === "failed"
+      ? h("span", { class: "pv-msg", data: { ui: "preview-unavailable" }, text: "Channel unavailable" })
+      : pv.state === "tuning"
+        ? h("span", { class: "pv-spin", data: { ui: "preview-spinner" } })
+        : pv.state === "idle" && c
+          ? channelLogo(c, "pv-logo", { ui: "preview-logo" })
+          : "",
+  );
+}
+new MutationObserver(() => $("live").hidden && stopPreview()).observe($("live"), { attributes: true, attributeFilter: ["hidden"] });
+new MutationObserver(() => (document.body.dataset.player ? stopPreview() : resumePreview())).observe(document.body, {
+  attributes: true,
+  attributeFilter: ["data-player"],
+});
+document.addEventListener("visibilitychange", () => (document.hidden ? stopPreview() : resumePreview()));
+big.addEventListener("change", () => (big.matches ? resumePreview() : stopPreview()));
+window.addEventListener("pagehide", () => pv.lease && navigator.sendBeacon("/LiveStreams/Close?LiveStreamId=" + pv.lease));
 
 // ---- grid keys ----
 // The block in a row that covers `t`, else the row's last block.
@@ -399,9 +554,12 @@ function renderRows() {
   });
   // The Guide grid moves focus itself (gridKeys); the card views use the shared D-pad list.
   const list = h("div", { class: "guide-list", data: m === "timeline" ? {} : { group: "v" } }, items.map((it) => it.row));
-  const head = h("div", { class: "guide-head" }, h("div", { class: "guide-info", data: { ui: "guide-info" } }), axis());
+  const top = h("div", { class: "guide-top" }, previewBox(), h("div", { class: "guide-info", data: { ui: "guide-info" } }));
+  const head = h("div", { class: "guide-head" }, top, axis());
+  // A playing preview's video moves into the new head in the same task, so a rebuild keeps it playing.
   els.body.replaceChildren(h("div", { class: "tl", data: { view: m } }, m === "timeline" ? head : null, list));
-  els.body.dataset.view = m;
+  els.body.dataset.view = $("live").dataset.view = m;
+  if (m !== "timeline") stopPreview();
   if (m === "timeline") paintTime();
   applyFilter();
 }
@@ -592,10 +750,12 @@ function paintLive(d, keep) {
     text: session.admin ? "No channels. Check the tuner on the server." : "No channels available.",
   });
   els.groups.hidden = !els.groups.children.length;
+  delete $("live").dataset.view;
   $("live").replaceChildren(
     head,
     ...(channels.length ? [bar, els.body, els.none] : [empty]),
   );
+  if (!channels.length) stopPreview();
   if (channels.length) {
     els.body.addEventListener("keydown", listKeys);
     // Focus and hover both show their programme above the grid.

@@ -1447,6 +1447,35 @@ async function liveGuide({ browser, origin, state }) {
     await page.click("#stop").catch(() => {});
     await page.waitForFunction(() => !document.body.dataset.player);
   };
+  // Rows scrolled past the Guide head vanish at it, never in the band above it or behind the nav, and take no
+  // clicks there: scroll the rows (their own region, or the page in a short window) to the end and hit-test
+  // everything above the first row. Hit tests wait out the tab transition.
+  const rowsStayUnderHead = async (page, label) => {
+    await page.waitForFunction(() => !document.documentElement.dataset.vt);
+    const r = await page.evaluate(() => {
+      const list = document.querySelector(".guide-list");
+      list.scrollTop = list.scrollHeight;
+      scrollTo(0, document.documentElement.scrollHeight);
+      const head = document.querySelector(".guide-head").getBoundingClientRect();
+      const first = document.querySelector('[data-ui="guide-row"]').getBoundingClientRect().top;
+      const hits = [];
+      for (let y = 2; y < head.bottom; y += 8)
+        for (let x = head.left + 4; x < head.right; x += 40)
+          if (document.elementFromPoint(x, y)?.closest(".guide-list")) hits.push([x, y]);
+      const out = { head: head.bottom, first, region: list.scrollTop > 0, page: scrollY, hits: hits.slice(0, 5) };
+      list.scrollTop = 0;
+      scrollTo(0, 0);
+      return out;
+    });
+    assert.ok(r.first < r.head - 64 && r.hits.length === 0, label + ": rows show above the Guide head " + JSON.stringify(r));
+    return r;
+  };
+  // Tuner leases held by every browser on the server.
+  const viewers = (context) => context.request.get(origin + "/LiveTv/Status").then((r) => r.json()).then((j) => j.Viewers.length);
+  const leasesSettle = async (context, n) => {
+    for (let i = 0; i < 50 && (await viewers(context)) !== n; i++) await new Promise((r) => setTimeout(r, 100));
+    assert.equal(await viewers(context), n, "tuner leases");
+  };
 
   // ---- 1920 x 1080: Guide grid, filter, groups, Grid toggle ----
   {
@@ -1466,13 +1495,18 @@ async function liveGuide({ browser, origin, state }) {
     assert.deepEqual(guides.map((q) => q.get("StartIndex")), Array.from({ length: Math.ceil(mock.guide.length / 50) }, (_, i) => String(i * 50)));
     assert.equal(guides[0].get("MinEndDate"), new Date(slot0).toISOString());
     assert.equal(guides[0].get("MaxStartDate"), new Date(slot0 + 6 * 36e5).toISOString());
+    // The preview, the programme and the axis stay put; the rows fill the rest of the screen and scroll alone.
     const geo = await page.evaluate(() => {
+      const list = document.querySelector(".guide-list").getBoundingClientRect();
       const r = [...document.querySelectorAll('[data-ui="guide-row"]')].map((b) => b.getBoundingClientRect());
-      return { h: r[0].height, fit: r.filter((x) => x.bottom <= innerHeight).length };
+      return { h: r[0].height, fit: r.filter((x) => x.bottom <= list.bottom + 0.5).length, bottom: list.bottom, page: document.documentElement.scrollHeight - innerHeight };
     });
     assert.ok(geo.h >= 62 && geo.h <= 66, "row is " + geo.h + " px tall");
-    assert.ok(geo.fit >= 9, "only " + geo.fit + " channels fit at 1080p");
+    assert.ok(geo.fit >= 8, "only " + geo.fit + " channels fit at 1080p");
+    assert.ok(geo.page <= 0 && geo.bottom > 1080 - 40, "the rows fill the screen and the page never scrolls " + JSON.stringify(geo));
     assert.ok((await overflow(page)) <= 0, "1920: horizontal overflow");
+    const under = await rowsStayUnderHead(page, "1920");
+    assert.ok(under.region && under.page === 0, "1920: the rows scroll in their own region " + JSON.stringify(under));
     // Every row covers the window edge to edge: programmes clipped, holes filled with "No information".
     const tracks = await page.evaluate(() =>
       [...document.querySelectorAll('[data-ui="guide-row"] .track')].map((t) => {
@@ -1790,6 +1824,168 @@ async function liveGuide({ browser, origin, state }) {
     await page.waitForFunction(() => !document.fullscreenElement);
     assert.ok(await page.locator("#live").isVisible(), "the guide shows after Back from full screen");
     assert.deepEqual(errors, []);
+    // Leaving the tab hands back any preview lease before the context goes.
+    await page.click('[data-tab="Movie"]');
+    await leasesSettle(context, 0);
+    await context.close();
+  }
+
+  // ---- 1920 x 1080: the muted live preview follows focus and hover, and holds at most one lease ----
+  {
+    const { page, context, errors } = await open({ width: 1920, height: 1080 });
+    const tunes = [],
+      closes = [];
+    page.on("request", (r) => {
+      if (r.url().includes("/PlaybackInfo")) tunes.push({ id: r.url().match(/Items\/(\w+)\//)[1], at: Date.now() });
+      if (r.url().includes("/LiveStreams/Close")) closes.push({ lease: new URL(r.url()).searchParams.get("LiveStreamId"), at: Date.now() });
+    });
+    const box = page.locator('[data-ui="guide-preview"]');
+    const pv = () => box.evaluate((b) => ({ state: b.dataset.state, id: b.dataset.id }));
+    const showing = (id) =>
+      page.waitForFunction(
+        (id) => {
+          const b = document.querySelector('[data-ui="guide-preview"]'),
+            v = b.querySelector("video");
+          return b.dataset.state === "playing" && b.dataset.id === id && v.muted && !v.paused && v.readyState >= 2;
+        },
+        id,
+        { timeout: 10000 },
+      );
+    const [espn, cnn, hbo, cartoon] = mock.lineup.map((c) => c.Id);
+    const onNow = (i) => page.locator('[data-ui="guide-row"]').nth(i).locator(".blk.on");
+    // The same top as Apple TV: a 16:9 preview beside the programme, the axis below, rows filling the rest.
+    const top = await page.evaluate(() => {
+      const r = (s) => document.querySelector(s).getBoundingClientRect();
+      const p = r('[data-ui="guide-preview"]'),
+        i = r('[data-ui="guide-info"]'),
+        a = r(".axis");
+      return { ratio: p.width / p.height, h: p.height, beside: i.left >= p.right && i.top < p.bottom, below: a.top >= p.bottom };
+    });
+    assert.ok(Math.abs(top.ratio - 16 / 9) < 0.02 && top.h >= 180 && top.beside && top.below, "preview layout " + JSON.stringify(top));
+    // Nothing tunes before focus or the pointer asks for a channel; the box shows the first channel's logo.
+    assert.equal((await pv()).state, "idle");
+    assert.equal(await box.locator('[data-ui="preview-logo"]').count(), 1);
+    await page.waitForTimeout(2300);
+    assert.equal(tunes.length, 0, "the preview tuned without focus or hover");
+    // Hover: one tune after the 2 s dwell, muted, beside that channel's programme.
+    const hovered = Date.now();
+    await onNow(1).hover();
+    await page.waitForTimeout(1200);
+    assert.equal(tunes.length, 0, "tuned before the dwell");
+    await showing(cnn);
+    assert.equal(tunes.length, 1);
+    assert.equal(tunes[0].id, cnn);
+    assert.ok(tunes[0].at - hovered >= 1900, "dwell " + (tunes[0].at - hovered) + " ms");
+    assert.equal(await page.locator('[data-ui="guide-info"] .gi-channel').textContent(), "CNN");
+    await leasesSettle(context, 1);
+    // Moving on before the dwell ends tunes nothing; resting on a channel follows focus.
+    for (const i of [4, 5, 6]) {
+      await onNow(i).hover();
+      await page.waitForTimeout(250);
+    }
+    assert.equal(tunes.length, 1, "a passing pointer tuned");
+    await page.mouse.move(5, 1075);
+    await onNow(0).focus();
+    await showing(espn);
+    assert.equal(tunes.length, 2);
+    const closedBefore = closes.length;
+    assert.ok(closes.length >= 1 && closes.at(-1).at <= tunes[1].at, "the old lease closes before the next tune");
+    await leasesSettle(context, 1);
+    // A channel that cannot tune says so, and still holds no lease.
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await page.evaluate(() => document.activeElement.closest("[data-ui=guide-row]").dataset.id), cartoon);
+    await page.waitForFunction(() => document.querySelector('[data-ui="guide-preview"]').dataset.state === "failed", null, { timeout: 10000 });
+    assert.equal(await box.locator('[data-ui="preview-unavailable"]').textContent(), "Channel unavailable");
+    assert.ok(closes.length > closedBefore, "ESPN's lease closed");
+    await leasesSettle(context, 0);
+    // Opening the previewed channel hands its lease to the player: no second tune, one lease.
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await page.evaluate(() => document.activeElement.closest("[data-ui=guide-row]").dataset.id), hbo);
+    await showing(hbo);
+    const before = tunes.length,
+      closed = closes.length;
+    await page.keyboard.press("Enter");
+    await playing(page);
+    assert.equal(await page.locator("#player .now-title").textContent(), "HBO");
+    assert.equal(tunes.length, before, "the player tuned a second time");
+    assert.equal(closes.length, closed, "the handed-over lease was closed");
+    assert.equal((await pv()).state, "idle");
+    await leasesSettle(context, 1);
+    // Back on the guide, the preview picks the channel up again after the dwell.
+    await stop(page);
+    await showing(hbo);
+    await leasesSettle(context, 1);
+    // Opening another channel stops the preview first: its lease closes before the player tunes.
+    const n = tunes.length;
+    await page.locator('[data-ui="guide-row"]').nth(1).locator('[data-ui="channel"]').click();
+    await playing(page);
+    assert.equal(await page.locator("#player .now-title").textContent(), "CNN");
+    assert.equal(tunes.length, n + 1);
+    assert.ok(closes.at(-1).at <= tunes.at(-1).at, "the preview lease closes before the player tunes");
+    await leasesSettle(context, 1);
+    await stop(page);
+    await page.mouse.move(5, 1075);
+    await onNow(1).focus();
+    await showing(cnn);
+    // A hidden page stops the preview; showing it again resumes it.
+    const hide = (hidden) =>
+      page.evaluate((hidden) => {
+        Object.defineProperty(document, "hidden", { configurable: true, get: () => hidden });
+        document.dispatchEvent(new Event("visibilitychange"));
+      }, hidden);
+    await hide(true);
+    assert.equal((await pv()).state, "idle");
+    await leasesSettle(context, 0);
+    await hide(false);
+    await showing(cnn);
+    // The Grid view drops the preview; so does leaving the tab.
+    await page.click('[data-ui="live-view"][data-view="grid"]');
+    await leasesSettle(context, 0);
+    await page.click('[data-ui="live-view"][data-view="timeline"]');
+    await onNow(1).hover();
+    await showing(cnn);
+    await page.click('[data-tab="Movie"]');
+    await leasesSettle(context, 0);
+    assert.equal(await page.locator('[data-ui="guide-preview"] video').count(), 0, "the preview video still holds the stream");
+    // The focused row stays visible as the keys walk the grid; the top never moves.
+    await page.click('[data-tab="Live"]');
+    await page.locator("#live").waitFor();
+    await page.waitForFunction(() => !document.documentElement.dataset.vt);
+    await onNow(0).focus();
+    const headTop = await page.locator(".guide-head").evaluate((e) => e.getBoundingClientRect().top);
+    const inView = () =>
+      page.evaluate(() => {
+        const a = document.activeElement.getBoundingClientRect(),
+          l = document.querySelector(".guide-list").getBoundingClientRect();
+        return a.top >= l.top - 0.5 && a.bottom <= l.bottom + 0.5;
+      });
+    for (let i = 0; i < 15; i++) {
+      await page.keyboard.press("ArrowDown");
+      assert.ok(await inView(), "focus left the rows' region after " + (i + 1) + " Down");
+    }
+    assert.equal(await page.evaluate(() => document.activeElement.closest("[data-ui=guide-row]").dataset.id), mock.lineup[15].Id);
+    assert.ok((await page.locator(".guide-list").evaluate((l) => l.scrollTop)) > 0);
+    await page.keyboard.press("PageUp");
+    assert.ok(await inView());
+    await page.keyboard.press("PageUp");
+    assert.ok(await inView());
+    assert.equal(await page.evaluate(() => scrollY), 0, "the page scrolled");
+    assert.equal(await page.locator(".guide-head").evaluate((e) => e.getBoundingClientRect().top), headTop, "the head moved");
+    await page.click('[data-tab="Movie"]');
+    await leasesSettle(context, 0);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
+
+  // ---- 1100 x 560: a short window scrolls the page under the sticky head, with no preview ----
+  {
+    const { page, context, errors } = await open({ width: 1100, height: 560 });
+    assert.ok(await page.locator('[data-ui="guide-preview"]').isHidden());
+    const under = await rowsStayUnderHead(page, "1100x560");
+    assert.ok(!under.region && under.page > 0, "1100x560: the page scrolls " + JSON.stringify(under));
+    assert.deepEqual(errors, []);
     await context.close();
   }
 
@@ -1815,6 +2011,16 @@ async function liveGuide({ browser, origin, state }) {
     await page.clock.fastForward("04:00");
     await settle(before + pages);
     assert.equal(guides.length, before + pages, "the guide reloads after 5 minutes, page by page");
+    // No room for the live preview: the programme shows without video, and resting on a channel tunes nothing.
+    let tunes = 0;
+    page.on("request", (r) => r.url().includes("/PlaybackInfo") && tunes++);
+    assert.ok(await page.locator('[data-ui="guide-info-title"]').isVisible());
+    assert.ok(await page.locator('[data-ui="guide-preview"]').isHidden(), "891: the preview shows");
+    await page.locator('[data-ui="guide-row"]').nth(1).locator(".blk.on").hover();
+    await page.locator('[data-ui="guide-row"]').nth(1).locator(".blk.on").focus();
+    await page.clock.fastForward("00:05");
+    await page.waitForTimeout(200);
+    assert.equal(tunes, 0, "891: the preview tuned");
     assert.deepEqual(errors, []);
     await context.close();
   }

@@ -203,6 +203,17 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(db["devices"]["total"], 3)
         self.assertEqual(db["activity_window"]["by_type"]["VideoPlayback"], 1)
 
+    def test_unrecognized_snapshots(self):
+        self.db.touch()
+        self.assertIn("Jellyfin", self.cli("--db", self.db, fail=True))
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                CREATE TABLE Users(Id, PrivateUser);
+                CREATE TABLE Devices(Id);
+                CREATE TABLE ActivityLogs(PrivateToken);
+            """)
+        self.assertIn("Jellyfin", self.cli("--db", self.db, fail=True))
+
     def test_snapshot_read_only_and_wal_refusal(self):
         self.snapshot()
         self.root.chmod(0o555)
@@ -239,6 +250,17 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(logs["live_tv"], dict(video_encode=1, audio_encode_only=0, copy_remux=1, unknown=0))
         self.assertEqual(report["signals"], dict(vod_video_transcodes=1,
                          vod_audio_only_transcodes=1, live_tv_transcodes=1, unknown_logs=1))
+
+    def test_filtered_video_with_copied_audio(self):
+        mapping = ("  Stream #0:0 (h264) -> scale:default\n"
+                   "  scale:default -> Stream #0:0 ({})\n"
+                   "  Stream #0:1 -> #0:1 (copy)\n")
+        self.log("Transcode.1", mapping.format("mpeg4"))
+        self.log("Transcode.2", mapping.format("PrivateType"))
+        report = self.cli("--logs", self.root)
+        self.assertEqual(report["logs"]["vod"], dict(
+            video_encode=1, audio_encode_only=0, copy_remux=0, unknown=1))
+        self.assertEqual(report["signals"], dict(vod_video_transcodes=1, unknown_logs=1))
 
     def test_empty_logs(self):
         report = self.cli("--logs", self.root)

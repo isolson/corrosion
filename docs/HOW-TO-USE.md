@@ -21,7 +21,7 @@ mkdir -p /audit
 sudo -u jellyfin sqlite3 /var/lib/jellyfin/data/jellyfin.db ".backup '/audit/jellyfin.db'"
 ```
 
-Full library auditing and `import` require Jellyfin 10.11+ (`jellyfin.db` with `BaseItems` and `UserData`). Jellyfin 10.10 and earlier split those tables into `library.db`; `scripts/audit.py` reports `schema: "legacy_split"` and still audits accounts, devices and 30-day activity logs.
+Full library auditing and `import` require Jellyfin 10.11+ (`jellyfin.db` with `BaseItems` and `UserData`). Jellyfin 10.10 and earlier split those tables into `library.db`; `scripts/audit.py` reports `schema: "legacy_split"` and still audits accounts, devices and 30-day activity logs. The audit checks the columns of `Users`, `Devices` and `ActivityLogs` before reporting a split schema. Empty or unrecognized snapshots fail without printing a path.
 
 Run [scripts/audit.py](../scripts/audit.py) locally with Python 3 and `ffprobe`. It refuses a non-empty `-wal`, opens the snapshot in immutable read-only mode (no `-shm` written), fails closed if `--logs` is unreadable, walks the full media tree for extensions/symlinks/sidecars, and prints **compact, strictly redacted JSON counts** — never filenames, paths, usernames, device names, URLs, item IDs or raw log lines. Pass `--expect-root` for each media root you plan to configure in `server.json` to catch Docker or mount path mismatches before import. Preserve log modification times when copying `/audit/logs`, and check Jellyfin's log retention (a host keeping fewer than 30 days of logs will undercount transcodes).
 

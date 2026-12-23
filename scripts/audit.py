@@ -178,6 +178,13 @@ def audit_db(path, roots, days, since, now):
             return {row[1].lower() for row in db.execute(f"PRAGMA table_info({table})")}
 
         unified = {"baseitems", "userdata"} <= tables
+        if not unified and not (
+            {"users", "devices", "activitylogs"} <= tables
+            and {"id", "lastactivitydate"} <= columns("Users")
+            and {"appname", "datelastactivity"} <= columns("Devices")
+            and {"type", "datecreated"} <= columns("ActivityLogs")
+        ):
+            sys.exit("Unrecognized Jellyfin database snapshot.")
         window = (since.isoformat(), now.isoformat())
         recent = "BETWEEN julianday(?) AND julianday(?)"
         users = dict(total=0, active_in_window=0, with_rating_cap=0, admins=0,
@@ -270,6 +277,7 @@ VIDEO = set("h264 hevc av1 vp8 vp9 mpeg1video mpeg2video mpeg4 vc1 wmv3 mjpeg pr
 AUDIO = set("aac ac3 eac3 dts truehd mp2 mp3 opus vorbis flac alac pcm_s16le pcm_s24le wmav2".split())
 STREAM = re.compile(r"\s*Stream #(\d+:\d+).*?: (Video|Audio):")
 MAPPING = re.compile(r"\s*Stream #(\d+:\d+).*? -> #\d+:\d+\s*\((.*)\)")
+FILTER_OUTPUT = re.compile(r"\s*\S+ -> Stream #\d+:\d+\s*\((.*)\)")
 LIVE = re.compile(
     r'\blive[ _]?tv\b|[?&]livestreamid=|(?:udp|rtsp|rtp)://|'
     r'"(?:IsInfiniteStream|IsLiveStream|IsLiveTv)"\s*:\s*true|'
@@ -285,25 +293,32 @@ def classify_log(path):
             if LIVE.search(line):
                 live = True
             mapping = MAPPING.match(line)
-            if not mapping:
+            if mapping:
+                detail = mapping[2].lower()
+                if detail == "copy":
+                    modes.add("copy_remux")
+                    continue
+                if " -> " not in detail:
+                    modes.add("unknown")
+                    continue
+                source, target = detail.split(" -> ", 1)
+                kind = inputs.get(mapping[1])
+            elif filtered := FILTER_OUTPUT.match(line):
+                source, target = "", filtered[1].lower()
+                kind = None
+            else:
                 stream = STREAM.match(line)
                 if stream and " -> " not in line:
                     inputs[stream[1]] = stream[2]
                 continue
-            detail = mapping[2].lower()
-            if detail == "copy":
-                modes.add("copy_remux")
-            elif " -> " in detail:
-                source, target = detail.split(" -> ", 1)
-                codecs = {part.split()[0] for part in (source, target) if part.strip()}
-                kind = inputs.get(mapping[1])
-                if kind == "Video" or codecs & VIDEO or target.startswith(("libx26", "libvpx")):
-                    modes.add("video_encode")
-                elif kind == "Audio" or codecs & AUDIO:
-                    modes.add("audio_encode_only")
-                else:
-                    modes.add("unknown")
-    mode = next((m for m in ("video_encode", "audio_encode_only", "unknown", "copy_remux")
+            codecs = {part.split()[0] for part in (source, target) if part.strip()}
+            if kind == "Video" or codecs & VIDEO or target.startswith(("libx26", "libvpx")):
+                modes.add("video_encode")
+            elif kind == "Audio" or codecs & AUDIO:
+                modes.add("audio_encode_only")
+            else:
+                modes.add("unknown")
+    mode = next((m for m in ("video_encode", "unknown", "audio_encode_only", "copy_remux")
                  if m in modes), "unknown")
     return "live_tv" if live else "vod", mode
 

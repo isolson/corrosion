@@ -13,7 +13,7 @@ The command prints the character count of each `text` block in order. The last c
 
 | Field | Limit | Count |
 |---|---:|---:|
-| Name | 30 | 9 |
+| Name | 30 | 20 |
 | Subtitle | 30 | 26 |
 | Promotional text | 170 | 139 |
 | Keywords | 100 | 93 |
@@ -24,8 +24,10 @@ The command prints the character count of each `text` block in order. The last c
 Name:
 
 ```text
-Corrosion
+Corrosion Television
 ```
+
+The name under the app icon stays `Corrosion` (`CFBundleDisplayName` in `project.yml`).
 
 Subtitle:
 

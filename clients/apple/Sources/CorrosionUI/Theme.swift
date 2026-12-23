@@ -210,6 +210,11 @@ extension View {
     func actionPillStyle() -> some View {
         remoteStyle(PillButtonStyle(prominent: false, iconUntilFocused: true))
     }
+
+    /// Round translucent button that shows only the icon. The title stays the accessibility label.
+    func glassIconStyle() -> some View {
+        remoteStyle(PillButtonStyle(prominent: false, iconOnly: true))
+    }
 }
 
 /// Scale, lift and shadow on hover, focus and press. § 5 of the spec.
@@ -239,15 +244,17 @@ struct CardButtonStyle: ButtonStyle {
 struct PillButtonStyle: ButtonStyle {
     var prominent: Bool
     var iconUntilFocused = false
+    var iconOnly = false
 
     func makeBody(configuration: Configuration) -> some View {
-        Styled(configuration: configuration, prominent: prominent, iconUntilFocused: iconUntilFocused)
+        Styled(configuration: configuration, prominent: prominent, iconUntilFocused: iconUntilFocused, iconOnly: iconOnly)
     }
 
     struct Styled: View {
         let configuration: Configuration
         let prominent: Bool
         let iconUntilFocused: Bool
+        let iconOnly: Bool
         @State private var hovered = false
         @Environment(\.isFocused) private var focused
         @Environment(\.isEnabled) private var enabled
@@ -270,7 +277,7 @@ struct PillButtonStyle: ButtonStyle {
             let raised = hovered || focused
             // From the couch the focused button alone is white, Play included.
             let filled = couch ? focused : prominent
-            let compact = couch && iconUntilFocused && !focused
+            let compact = iconOnly || (couch && iconUntilFocused && !focused)
             let label = configuration.label
                 .themeFont(Theme.body + 2, weight: .semibold, relativeTo: .headline)
                 // A label never breaks mid-word; the row gives it the width it needs.

@@ -29,13 +29,14 @@ Files that don't fit get fixed once, not on every play. A remux at idle priority
 - **Embedded Web UI.** An Apple TV–style interface ships inside the binary: a featured title, poster rows, Up Next, typo-tolerant search, an A–Z jump row for the D-pad and BlurHash placeholders while posters load. Live TV is a time-grid guide (an on-now list on phones) with category pills taken from the M3U `group-title`, and Search on the Live TV tab searches the guide in place. On a big screen, the guide plays a muted live preview of the focused channel, as on Apple TV. On a Surface Duo or an Android foldable, the player uses the Clamshell and Tent postures, with video on the upper screen and controls and the channel list on the lower one.
 - **Live TV without FFmpeg.** The optional `live-tv` island adds M3U tuners, prioritized XMLTV guides and channel mapping. Viewers on the same channel share one upstream connection and a bounded in-memory buffer. Sources must be MPEG-TS or unencrypted HLS with TS segments.
 - **Passkeys first, with parental controls.** The first administrator signs in with a passkey, never a password, using a one-time setup code. TVs pair with a six-digit Quick Connect code or a revocable app password; the optional `oidc` island adds single sign-on. Rating caps hide unrated titles, hold through playback and block Live TV with `403`. The administrator's user lookup stays usable past 1,000 accounts.
-- **Non-destructive Jellyfin import.** The optional `jellyfin-import` island reads a consistent snapshot of `jellyfin.db` once and copies users, rating caps, played state, favorites and resume positions. A separate, repeatable command imports artwork and metadata. Jellyfin itself is never touched.
+- **Non-destructive Jellyfin import.** The optional `jellyfin-import` island reads a consistent Jellyfin 10.11+ `jellyfin.db` snapshot once and copies users, rating caps, played state, favorites and resume positions by exact media path. A separate, repeatable command imports artwork and metadata. Jellyfin itself is never touched.
 
 ## Trade-offs
 
 - **Check TV apps and browsers separately.** Many browsers play H.264 and AAC in MP4 but not HEVC, MKV or Dolby audio. A remux can change the container, but it can't add a decoder the device doesn't have.
 - **Optional automatic library updates.** [Schedule scans and choose one genre per title](docs/HOW-TO-USE.md#automatic-scans-and-genre-rules) without changing source files.
 - **Bring your own metadata.** Corrosion reads `.nfo` files and sidecar artwork; it doesn't scrape TMDB or TVDB. Generate them with tinyMediaManager, Radarr or Sonarr, or import them from Jellyfin.
+- **US ratings and shared VOD libraries.** Parental caps recognize US MPAA and TV ratings only; non-US and missing ratings stay hidden from capped accounts. Corrosion has no per-folder library isolation, Collections/BoxSets or Live TV DVR.
 - **Passkeys need an HTTPS hostname.** WebAuthn rejects a bare LAN IP. The setup guide covers [zero-open-port HTTPS on a private LAN](docs/HOW-TO-USE.md#https-on-a-private-lan-zero-open-ports).
 - **Live TV is MPEG-TS or unencrypted HLS with TS segments.** Any account with a rating cap is blocked from Live TV entirely.
 - **It's a subset of the Jellyfin API.** Test your app version on one device before you move the household.
@@ -74,48 +75,59 @@ Hand this prompt to a coding agent with a local checkout and it will audit your 
 1. Explain this limit first. Corrosion never transcodes VOD video or audio
    and never remuxes on the fly. Each device must decode the stored file.
    Plan a one-time off-peak remux at idle priority if needed. Keep Jellyfin
-   for runtime conversion. Which TV apps and browsers do we use? Do we run
-   Jellyfin or start from scratch?
+   for runtime conversion. Ask which TV apps and browsers we use, and whether
+   we run Jellyfin (which version) or start from scratch.
 
 2. Read FEATURES.md and docs/HOW-TO-USE.md. Get approval before inspection.
+   Ask only for redacted counts. Never request filenames, paths, usernames,
+   raw logs, URLs, IDs or secrets.
 
-   With Jellyfin, audit a read-only WAL-checkpointed jellyfin.db snapshot,
-   30 days of FFmpeg.*.log files and media codecs. Without host access, give me
-   the exact read-only SQLite, log and ffprobe commands from the guide.
-   I will run them locally. Ask only for redacted counts. Never request
-   filenames, paths, raw logs, URLs, IDs or secrets.
+   With Jellyfin, have me run `python3 scripts/audit.py` locally against a
+   read-only WAL-checkpointed `jellyfin.db` snapshot (`--db`, plus
+   `--expect-root` for each configured media root to check Docker/host path
+   matching), 30 days of `FFmpeg.*.log` files (`--logs`), and media roots
+   (`--media`, using `--max-files` first on a busy NAS). Share only its
+   redacted JSON output.
 
-   Without Jellyfin, flag three requirements before the audit.
-   - Generate local .nfo files with <mpaa> and sidecar artwork using
-     tinyMediaManager, Radarr or Sonarr. Corrosion does not scrape metadata.
-     Rating caps hide unrated titles and block Live TV (403).
+   Without Jellyfin, flag three requirements before the audit, then have me
+   run `python3 scripts/audit.py --media ...`:
+   - Generate local `.nfo` files with US `<mpaa>` ratings and sidecar artwork
+     using tinyMediaManager, Radarr or Sonarr. Corrosion does not scrape
+     metadata. Rating caps hide unrated/non-US titles and block Live TV (403).
    - Local browser sign-in uses passkeys. WebAuthn needs an HTTPS hostname,
-     never a bare LAN IP. Offer Tailscale HTTPS (*.ts.net), a domain with
+     never a bare LAN IP. Offer Tailscale HTTPS (`*.ts.net`), a domain with
      DNS-01 TLS via Caddy/nginx on the LAN, or local DNS with a trusted CA.
-   - Use the embedded Web UI or a Jellyfin-compatible TV app such as
-     Swiftfin, Infuse or Neptune.
+   - For v0.1.0, use the embedded Web UI or a Jellyfin-compatible TV app such
+     as Swiftfin, Infuse or Neptune (the first-party Apple/Android apps are
+     preview).
 
-   Give me the standalone ffprobe command that prints no filenames.
-   Estimate direct play and NoCompatibleStream percentages per device.
-   Mark unknowns. Check subtitles, routes, Live TV and sign-in separately.
+3. Deliver a structured evaluation before changing anything:
+   - Compare 30-day FFmpeg encode/copy counts against the 30-day
+     `VideoPlayback` denominator (separating VOD from Live TV).
+   - Estimate direct-play and `NoCompatibleStream` shares per device. Flag
+     `hev1` MP4s, 10-bit H.264, bitmap subtitles, unprobed `.avi`/`.ts`
+     containers, unindexed extensions and symlinks. Mark unknowns clearly.
+   - Check every triggered flag in `signals` against the rubric in
+     docs/HOW-TO-USE.md (legacy 10.10 split DB, per-folder/tag restrictions,
+     non-US/unrated titles with capped accounts, path mismatches, extra
+     admins, BoxSets, DVR/music).
+   - Give one clear verdict: Migrate, Remux first, Run side-by-side, or
+     Stay on Jellyfin — and wait for my go-ahead before building or remuxing.
 
-   For mismatches, plan a dry run of remux-direct-play.sh on staged copies
-   under nice and ionice. Copy video (-c:v copy), tag HEVC (-tag:v hvc1),
-   use -movflags +faststart within the size limit, keep or convert surround
-   to E-AC-3 as needed and ensure AAC 2.0 at 192 kbps. Embedded text subtitles
-   play as is. PGS needs OCR or replacement. Archive originals. Never delete
-   before verification.
-3. For small in-scope Rust fixes, follow CONTRIBUTING.md. Start with a failing
-   synthetic test, patch and run the feature matrix. List larger gaps and
-   fallbacks.
-
-4. Start with --no-default-features. Add live-tv or oidc only as needed.
-   Use jellyfin-import only for an approved one-time snapshot import.
-
-5. Get separate approval for live changes. Use private state and read-only
-   media in either setup. Leave Jellyfin running if present. Use a separate
-   port and origin. Test one device. Report the build command, results, gaps
-   and rollback steps.
+4. Only after approval:
+   - For remuxable mismatches, plan a dry run of `remux-direct-play.sh` on
+     staged copies under `nice` and `ionice` (`-c:v copy`, `-tag:v hvc1`,
+     `-movflags +faststart` within limit, E-AC-3 + AAC 2.0 192 kbps).
+     Embedded text subtitles play as is; PGS needs OCR or replacement.
+     Archive originals; never delete before verification.
+   - For small in-scope Rust fixes, follow CONTRIBUTING.md: failing synthetic
+     test first, minimal patch, full feature matrix.
+   - Start with `--no-default-features`; add `live-tv` or `oidc` only as
+     needed, and `jellyfin-import` only for a one-time Jellyfin 10.11+ import
+     (passing `METADATA_DIR` when importing from a moved snapshot).
+   - Get separate approval for live changes. Use private state, read-only
+     media, a separate port and origin, and keep Jellyfin running. Test one
+     device, inspect `requests.jsonl`, and report results, gaps and rollback.
 ```
 
 </details>

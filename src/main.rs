@@ -770,6 +770,16 @@ fn telemetry(r: &Call) -> V {
         .collect::<Vec<_>>()
         .join("/");
     let label = |k| match r.field(k) {
+        client @ ("Swiftfin"
+        | "Infuse"
+        | "Jellyfin Media Player"
+        | "Jellyfin Web"
+        | "Findroid"
+        | "Streamyfin")
+            if k == "Client" =>
+        {
+            client
+        }
         "Roku"
         | "Jellyfin Roku"
         | "Android TV"

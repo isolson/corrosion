@@ -106,8 +106,47 @@ pub(crate) fn tracks(f: &File, start: u64, end: u64) -> Vec<(V, u64, u64)> {
     traks
         .into_iter()
         .filter(|&(a, b)| track_id(f, a, b).is_none_or(|id| !chapter_ids.contains(&id)))
-        .filter_map(|(a, b)| Some((track(f, a, b)?, a, b)))
+        .filter_map(|(a, b)| {
+            let mut s = track(f, a, b)?;
+            if s["Type"] == "Audio" {
+                mp4_udta(f, a, b, &mut s);
+                // FFmpeg can store the only track label after the 24-byte hdlr header.
+                if s["Title"].is_null()
+                    && let Some((start, end)) = find(f, a, b, &[b"mdia", b"hdlr"])
+                    && end - start > 24
+                    && let Some(name) = read(f, start + 24, end - start - 24)
+                {
+                    set_audio_title(&mut s, &name);
+                }
+            }
+            Some((s, a, b))
+        })
         .collect()
+}
+// udta/name holds the track title as plain text. udta/kind holds a DASH role.
+fn mp4_udta(f: &File, from: u64, to: u64, s: &mut V) {
+    let Some((a, b)) = find(f, from, to, &[b"udta"]) else {
+        return;
+    };
+    for (kind, a, b) in boxes(f, a, b) {
+        let Some(text) = read(f, a, b - a) else {
+            continue;
+        };
+        match &kind {
+            b"name" => set_audio_title(s, &text),
+            b"kind" if text.split(|c| *c == 0).any(|v| v == b"commentary") => {
+                s["IsCommentary"] = json!(true)
+            }
+            _ => {}
+        }
+    }
+}
+fn set_audio_title(s: &mut V, text: &[u8]) {
+    let title = String::from_utf8_lossy(text);
+    let title = title.trim_matches('\0').trim();
+    if !title.is_empty() {
+        s["Title"] = json!(title);
+    }
 }
 // tkhd track_ID: after version, flags and two timestamps of 4 or 8 bytes.
 fn track_id(f: &File, from: u64, to: u64) -> Option<u64> {
@@ -323,6 +362,9 @@ fn esds(b: &[u8]) -> Option<(&'static str, u64)> {
         0x69 | 0x6B => return Some(("mp3", 0)),
         0xA5 => return Some(("ac3", 0)),
         0xA6 => return Some(("eac3", 0)),
+        // DTS core, DTS-HD High Resolution, DTS-HD Master Audio and DTS Express.
+        0xA9..=0xAC => return Some(("dts", 0)),
+        0xAD => return Some(("opus", 0)),
         _ => "aac",
     };
     i += 13;
@@ -413,14 +455,22 @@ pub fn mkv(f: &File, len: u64) -> Option<Tracks> {
         let size = video.map(|v| (uint(v, 0xB0).unwrap_or(0), uint(v, 0xBA).unwrap_or(0)));
         let channels = audio.map(|a| uint(a, 0x9F).unwrap_or(1));
         let mut s = stream(kind, &codec, size, channels);
+        let text = |id| {
+            ebml(entry).find(|e| e.0 == id).map(|e| {
+                String::from_utf8_lossy(e.1)
+                    .trim_end_matches('\0')
+                    .to_owned()
+            })
+        };
+        if kind == "Audio" {
+            if let Some(title) = text(0x536E) {
+                s["Title"] = json!(title)
+            }
+            if uint(entry, 0x55AF) == Some(1) {
+                s["IsCommentary"] = json!(true)
+            }
+        }
         if kind == "Subtitle" {
-            let text = |id| {
-                ebml(entry).find(|e| e.0 == id).map(|e| {
-                    String::from_utf8_lossy(e.1)
-                        .trim_end_matches('\0')
-                        .to_owned()
-                })
-            };
             // Matroska defaults: English, default on, forced off.
             s["Language"] = json!(text(0x22B59C).or(text(0x22B59D)).unwrap_or("eng".into()));
             if let Some(title) = text(0x536E) {

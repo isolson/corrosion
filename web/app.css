@@ -2322,6 +2322,12 @@ select:focus {
   box-shadow: none;
   cursor: default;
 }
+#stage {
+  transition: opacity 0.2s;
+}
+#stage[aria-busy] {
+  opacity: 0.5;
+}
 #pairSubmit[aria-busy] {
   opacity: 0.7;
 }

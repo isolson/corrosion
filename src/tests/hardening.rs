@@ -879,3 +879,52 @@ async fn transparent_artwork_keeps_alpha_in_every_format() {
         assert_eq!(res.headers()["content-type"], "image/jpeg");
     }
 }
+
+// Small reads cost a thread hop each and capped a stream near 3 Gbps.
+#[tokio::test]
+async fn files_stream_in_large_chunks_with_exact_ranges() {
+    use futures_util::StreamExt;
+    let s = Site::new(json!({})).await;
+    let k = s.movie().await["Id"].as_str().unwrap().to_owned();
+    let data: Vec<u8> = (0..700_000u32).map(|n| (n % 251) as u8).collect();
+    fs::write(s._dir.path().join("Movies/film.mkv"), &data).unwrap();
+    let path = format!("/Videos/{k}/stream");
+    let req = Request::builder()
+        .uri(&path)
+        .header("x-emby-token", &s.app.cfg.api_key)
+        .body(Body::empty())
+        .unwrap();
+    let res = handle(State(s.app.clone()), req).await;
+    assert_eq!(res.status(), 200);
+    let chunks = res.into_body().into_data_stream();
+    let chunks: Vec<_> = chunks.map(|c| c.unwrap()).collect().await;
+    assert!(chunks[0].len() >= 128 << 10, "{}", chunks[0].len());
+    assert!(chunks.concat() == data);
+    // A range across a chunk boundary.
+    let res = s.req("GET", &path).header("range", "bytes=262000-530000");
+    let body = expect(res, 206).await.bytes().await.unwrap();
+    assert!(body == data[262_000..=530_000]);
+}
+
+// Jellyfin clients size posters with fillWidth and fillHeight.
+#[tokio::test]
+async fn fill_size_resizes_artwork() {
+    let s = Site::new(json!({})).await;
+    let k = s.movie().await["Id"].as_str().unwrap().to_owned();
+    // The source is 16 x 8.
+    for (query, want) in [
+        ("fillWidth=8", (8, 4)),
+        ("fillHeight=2", (4, 2)),
+        ("fillWidth=8&fillHeight=2", (8, 4)),
+        ("fillWidth=99&fillHeight=99", (16, 8)),
+    ] {
+        let path = format!("/Items/{k}/Images/Primary?{query}");
+        let body = expect(s.req("GET", &path), 200)
+            .await
+            .bytes()
+            .await
+            .unwrap();
+        let img = image::load_from_memory(&body).unwrap();
+        assert_eq!((img.width(), img.height()), want, "{query}");
+    }
+}

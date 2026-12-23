@@ -47,3 +47,7 @@ reqwest = { version = "0.12", default-features = false, features = ["json", "str
 p256 = { version = "0.13", features = ["ecdsa"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 tempfile = "3"
+
+# Keep large artwork resizes within the test client's five-second timeout.
+[profile.test.package.image]
+opt-level = 2

@@ -21,7 +21,19 @@ No detailed review is promised. Automated review and merge run only on the opera
 2. Make the smallest change that covers the behavior. Keep unrelated refactors separate.
 3. Run the matrix below. Include both success and failure cases.
 4. Update the scope matrix and [setup guide](docs/HOW-TO-USE.md) if behavior or configuration changes.
-5. Open a PR against `main`. Describe the gap, fix, tests, affected builds, migration risks and rollback. Leave the merge to the operator.
+5. Open a PR against `main`. Title it `<Area>: <imperative change>`, for example `Web: Keep tabs responsive while the library loads`. Fill every section of the PR template. Leave the merge to the operator.
+
+## Write the PR
+
+| Section | Content |
+|---|---|
+| Prompt | A safe summary of the request. Never paste raw private text, chat logs or names. |
+| Goal | The success condition. One sentence. |
+| Impact | What a user sees differently. If nothing, write `Internal` and the reason. |
+| Gap | Affected client and observed problem. Link the [FEATURES.md](FEATURES.md) row. |
+| Fix | What changed and why. |
+| Tests | New and changed tests, and the matrix runs. |
+| Affected builds, migration risk, rollback | Features and targets touched. Data or config migration. How to revert. |
 
 ## Keep the boundaries clear
 

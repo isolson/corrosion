@@ -92,7 +92,8 @@ pub struct Probe {
 // Bump when probe output changes. 1: subtitle language, flags and text kind.
 // 2: chapters, and a QuickTime chapter track is no longer a subtitle stream.
 // 3: Dolby Vision MP4 sample entries and range.
-const PROBE_VERSION: u32 = 3;
+// 4: DTS and Opus in mp4a entries, audio titles and the commentary flag.
+const PROBE_VERSION: u32 = 4;
 pub type Probes = Map<PathBuf, Probe>;
 // Return the probe and whether the file was opened to get it.
 fn probe(root: &Path, p: &Path, meta: &fs::Metadata, cache: &Probes) -> (Probe, bool) {
@@ -806,7 +807,7 @@ fn build(
                 .div_ceil(u128::from(ticks))
                 .min(u128::from(u64::MAX)) as u64
         });
-        let audio = streams.iter().find(|s| s["Type"] == "Audio");
+        let audio = main_audio(&streams).next();
         let source = json!({
             "Id": k,
             // The file name only, never a server path.
@@ -864,6 +865,18 @@ fn build(
         modified: media.and_then(|m| m.0.modified().ok()),
         search: Default::default(),
     }
+}
+// Audio streams that may play by default: commentary only when nothing else exists.
+fn main_audio(streams: &[V]) -> impl Iterator<Item = &V> {
+    let commentary = |s: &V| {
+        s["IsCommentary"] == true
+            || s["Title"]
+                .as_str()
+                .is_some_and(|t| t.to_lowercase().contains("commentary"))
+    };
+    let audio = || streams.iter().filter(|s| s["Type"] == "Audio");
+    let all = audio().all(commentary);
+    audio().filter(move |s| all || !commentary(s))
 }
 // Title or language, then Forced, then codec: "Commentary - Forced - SUBRIP".
 fn subtitle_title(s: &V) -> String {
@@ -1496,16 +1509,20 @@ fn negotiate(item: &V, r: &Call) -> Option<V> {
             })
     };
     // A requested audio stream must fit. Otherwise take the first that fits,
-    // so a client that cannot play track 0 still plays a later track.
+    // so a client that cannot play track 0 still plays a later track. Commentary
+    // never stands in for a film track the client cannot play.
     let audio = match requested("audiostreamindex")? {
         Some(n) => Some(of("Audio").find(|s| s["Index"] == n).filter(|s| fits(s))?),
         None if of("Audio").next().is_none() => playable("").then_some(None)?,
-        None => Some(of("Audio").find(|s| fits(s))?),
+        None => Some(main_audio(streams).find(|s| fits(s))?),
     };
     let idx = audio.map(|s| s["Index"].clone());
     source["DefaultAudioStreamIndex"] = json!(idx);
     Some(source)
 }
+// Bytes per file read. The 4 KiB default cost a thread hop per read and capped
+// one stream near 3 Gbps; larger than this only adds memory per stream.
+const CHUNK: usize = 256 << 10;
 async fn stream(it: &Item, r: &Call) -> Result {
     let mut file = tokio::fs::File::from_std(open(&it.root, &it.path)?);
     let meta = file.metadata().await.map_err(|_| ERR)?;
@@ -1572,7 +1589,10 @@ async fn stream(it: &Item, r: &Call) -> Result {
     }
     Ok(response
         .header("content-length", count)
-        .body(Body::from_stream(ReaderStream::new(file.take(count))))
+        .body(Body::from_stream(ReaderStream::with_capacity(
+            file.take(count),
+            CHUNK,
+        )))
         .unwrap())
 }
 // Artwork work is bounded: a few decodes at once, output never larger than the
@@ -2128,7 +2148,10 @@ impl Art {
             let mime = mime_guess::from_path(path).first_or_octet_stream();
             return Ok((
                 [("content-type", mime.to_string())],
-                Body::from_stream(ReaderStream::new(tokio::fs::File::from_std(file))),
+                Body::from_stream(ReaderStream::with_capacity(
+                    tokio::fs::File::from_std(file),
+                    CHUNK,
+                )),
             )
                 .into_response());
         }
@@ -2199,8 +2222,12 @@ impl Art {
 async fn image(a: &App, r: &Call, item: &Item, label: &str) -> Result {
     let file = item.images.get(label).ok_or(MISS)?.clone();
     let checked = open(image_root(&item.root, &a.artwork, &file), &file)?;
-    let w = r.num("width").or(r.num("maxwidth"));
-    let h = r.num("height").or(r.num("maxheight"));
+    // Jellyfin's fill size may exceed one side of the box, so one side is enough.
+    let w = r.num("width").or(r.num("maxwidth")).or(r.num("fillwidth"));
+    let h = r
+        .num("height")
+        .or(r.num("maxheight"))
+        .or(r.num("fillheight").filter(|_| w.is_none()));
     let fmt = r.get("format").to_lowercase();
     let mut res = if w.is_none() && h.is_none() && fmt.is_empty() {
         (
@@ -2210,7 +2237,10 @@ async fn image(a: &App, r: &Call, item: &Item, label: &str) -> Result {
                     .first_or_octet_stream()
                     .to_string(),
             )],
-            Body::from_stream(ReaderStream::new(tokio::fs::File::from_std(checked))),
+            Body::from_stream(ReaderStream::with_capacity(
+                tokio::fs::File::from_std(checked),
+                CHUNK,
+            )),
         )
             .into_response()
     } else {

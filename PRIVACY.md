@@ -1,18 +1,17 @@
-# Corrosion Privacy Policy
+# Privacy invariants and data lifecycle
 
-Corrosion is self-hosted software. The developer runs no central servers and receives no personal data from your use of Corrosion.
-It collects no analytics or telemetry and includes no third-party advertising or tracking SDKs.
+## Architecture invariants
 
-## Where your data goes
+- Self-hosted only. Do not add central servers, analytics, telemetry export, advertising, or third-party tracking SDKs.
+- The web app uses its own server. Apple and Android clients use the Corrosion or Jellyfin server selected at sign-in.
 
-The embedded web app connects only to the Corrosion server that serves it.
-The Apple and Android apps connect only to the server you choose at sign-in: a Corrosion server or a Jellyfin server.
-Use a server you trust. Its administrator controls access to your data.
+## Data boundaries
 
-- Your server stores your media, watch history, playback positions, account records and server logs on your own hardware.
-- Your devices store your sign-in credentials. The apps send device details and playback progress to your server.
-- If you use single sign-on, your browser contacts the identity provider your administrator selected.
-- If Live TV is enabled, your server contacts the sources you configured for channels, guide data and logos.
+- **Server host:** Stores media, watch history, resume positions, account records, and sanitized request logs locally only.
+- **Client devices:** Store auth credentials locally; send device metadata and playback progress to the server.
+- **Optional external egress:** Browser contacts configured OIDC IdP when SSO is enabled; server contacts configured Live TV playlist, EPG, and logo URLs when `live-tv` is enabled.
+- **Apple sync:** iCloud Keychain may sync sign-in sessions; iCloud KVS may sync recent server URLs and last usernames (under Apple terms).
+- **Android TV backup:** Android Auto Backup may back up recent server URLs and usernames; encrypted sessions remain local and excluded from backup.
 
 ## On your Apple devices
 
@@ -22,30 +21,19 @@ Use a server you trust. Its administrator controls access to your data.
 - Sign-out or a change of account clears the widget data and the Spotlight entries.
 - Handoff sends the open title's name, ID, server and playback position to your other Apple devices through Apple.
 
-## Device sync and backup
+## Data removal and reset procedures
 
-Apple devices can sync sign-in sessions through your iCloud Keychain.
-The iCloud Key-Value Store can sync recent server addresses and the last username used on each server.
-Apple's privacy terms apply to both services.
+- **Clear client session:** App `Settings → Sign out`; browser sign out + clear site data.
+- **Clear saved servers:** Sign out on Apple devices. Clear app storage on Android TV. Check OS sync and backups separately.
+- **Revoke device remotely:** `Account → Connect a TV → Connected devices` (or `DELETE /account/devices/{id}`).
+- **Delete non-admin account:** `Admin → Users` (or `DELETE /account/users/{id}`).
+- **Full server reset (destroys all accounts and watch history; preserves media, indexes, logs, backups):**
+  1. Stop `corrosion` on host via SSH.
+  2. Delete configured `state.json`.
+  3. Restart server and re-run admin passkey setup.
+  4. Delete `state.json.library`, `state.json.meta`, `thumb-cache`, `subtitle-cache`, `artwork`, logs, or backups separately if requested.
 
-Android TV can back up recent server addresses and usernames through Android Auto Backup.
-The encrypted sign-in session stays on the device and is excluded from backups.
+## Reporting
 
-The developer cannot access your iCloud data or Android backups.
-
-## How to remove data
-
-1. To remove the active session from the app, choose **Settings → Sign out**. In the web app, sign out and clear the site data.
-2. On Apple devices, sign-out also removes that server and its user name from the saved list. On Android TV, sign-out keeps the saved servers: clear the app's storage to remove them. Check your device settings for synced data and backups.
-3. In the web app, open **Account → Connect a TV → Connected devices** and remove the session or app password to revoke its access.
-4. To delete a non-administrator account and its watch history, ask the administrator to remove it under **Account → Users**.
-
-**A server reset removes accounts and watch history for every user.** Only the administrator can perform it.
-Stop the server, delete its configured state file (usually `state.json`), restart, and set up the administrator account again.
-The reset leaves media files, library indexes, logs and backups in place. Delete those separately if you need to.
-
-## Contact
-
-Ask general privacy questions in [GitHub Issues](https://github.com/isolson/corrosion/issues).
-Issues are public and anyone can read them, so leave out personal data and credentials.
-Report security or privacy vulnerabilities through [Private Vulnerability Reporting](https://github.com/isolson/corrosion/security/advisories/new).
+- General privacy questions: [GitHub Issues](https://github.com/isolson/corrosion/issues) (strip all personal data and credentials).
+- Security/privacy vulnerabilities: [Private Vulnerability Reporting](https://github.com/isolson/corrosion/security/advisories/new).

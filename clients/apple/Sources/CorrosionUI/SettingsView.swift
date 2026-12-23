@@ -105,6 +105,25 @@ struct SettingsView: View {
                             Label("Refresh library", systemImage: "arrow.clockwise")
                         }
                         .disabled(refreshing)
+                        if account.user.policy.enableLiveTvAccess {
+                            // The big-screen guide has no admin controls; channels refresh here.
+                            Button {
+                                refreshing = true
+                                Task {
+                                    do {
+                                        try await account.client.refreshLiveTv()
+                                        NotificationCenter.default.post(name: LiveModel.channelsRefreshed, object: nil)
+                                        session.toast = Toast("Channels refreshed.")
+                                    } catch {
+                                        session.report(error)
+                                    }
+                                    refreshing = false
+                                }
+                            } label: {
+                                Label("Refresh channels", systemImage: "antenna.radiowaves.left.and.right")
+                            }
+                            .disabled(refreshing)
+                        }
                     }
                 }
                 Section("About") {

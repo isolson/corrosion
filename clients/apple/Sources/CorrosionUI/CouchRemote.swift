@@ -34,6 +34,9 @@ final class CouchRemote {
     var page = Page.movies
     var homeID = UUID()
     var active = false
+    /// True while the window is in Couch Mode (fullscreen, or the setting outside fullscreen), even while
+    /// the pointer is briefly released. Screens pick their big-screen layout from this, not from `active`.
+    var couchLayout = false
     var selection: UUID?
     var keyboard = false
     var key = 0
@@ -44,7 +47,11 @@ final class CouchRemote {
     var externalTVStatus: ExternalTVStatus?
     @ObservationIgnored var pop: (() -> Bool)?
     @ObservationIgnored var clearFilter: (() -> Bool)?
+    /// Back while typing clears a non-empty term before it closes the keyboard (the Live TV guide search).
+    @ObservationIgnored var clearFieldOnBack = false
     @ObservationIgnored var player: ((RemoteAction) -> Bool)?
+    /// Runs when a press finds no target in its direction, such as moving left past the Guide drawer.
+    @ObservationIgnored var edge: ((RemoteAction) -> Bool)?
     @ObservationIgnored var unobstructed: () -> Bool = { false }
     @ObservationIgnored var field: Binding<String>?
     @ObservationIgnored var browsingField: Binding<String>?
@@ -135,6 +142,7 @@ final class CouchRemote {
         if page != destination || reset {
             pop = nil
             clearFilter = nil
+            clearFieldOnBack = false
             field = nil
             browsingField = nil
             selection = nil
@@ -246,7 +254,14 @@ final class CouchRemote {
             postDistributed(ExternalDisplayNotification.volumeGesture, direction)
             return
         }
-        if action == .back && (keyboard || listening) { cancelInput(); return }
+        if action == .back && (keyboard || listening) {
+            if clearFieldOnBack, let field, !field.wrappedValue.isEmpty {
+                field.wrappedValue = ""
+                return
+            }
+            cancelInput()
+            return
+        }
         if keyboard, [.left, .right, .up, .down, .select].contains(action) { type(action); return }
         if action == .home || action == .back { playback?.cancelPresentation() }
         if action == .home {
@@ -320,6 +335,8 @@ final class CouchRemote {
     private func move(_ direction: RemoteAction) {
         let choices = available
         guard let from = current(in: choices) else { return }
+        // A target that knows its own neighbours (a guide grid cell) moves first.
+        if from.steer?(direction) == true { return }
         let origin = from.rect
         let vertical = direction == .up || direction == .down
         func score(_ target: FocusTarget) -> CGFloat {
@@ -335,6 +352,8 @@ final class CouchRemote {
         }
         if let next = choices.min(by: { score($0) < score($1) }), score(next).isFinite {
             next.choose()
+        } else if edge?(direction) == true {
+            return
         } else if !vertical && from.layerIndex == 10 {
             // Up/down are reserved for zapping. Wrap between the two HUD rows.
             let ordered = choices.sorted {
@@ -352,6 +371,8 @@ extension EnvironmentValues {
     @Entry var couch: CouchRemote? = nil
     @Entry var remoteLayer = 0
     @Entry var remotePriority = 0
+    /// True on content inside a `remoteTarget` while the remote has it selected in Couch Mode.
+    @Entry var remoteSelected = false
 }
 
 /// Measure in window coordinates at the time of the swipe, after scrolling.
@@ -364,6 +385,7 @@ final class FocusTarget: NSView {
     var enabled = true
     var layerIndex = 0
     var priority = 0
+    var steer: (@MainActor (RemoteAction) -> Bool)?
     var rect: CGRect { convert(bounds, to: nil) }
     override func hitTest(_ point: NSPoint) -> NSView? { nil }
     func choose() {
@@ -381,6 +403,7 @@ private struct TargetView: NSViewRepresentable {
     let target: FocusTarget
     let activate: () -> Void
     let focus: () -> Void
+    var steer: (@MainActor (RemoteAction) -> Bool)? = nil
     func makeNSView(context: Context) -> FocusTarget { target }
     static func dismantleNSView(_ view: FocusTarget, coordinator: ()) {
         let remote = view.remote
@@ -390,6 +413,7 @@ private struct TargetView: NSViewRepresentable {
         }
         view.trigger = {}
         view.focus = {}
+        view.steer = nil
     }
 
     func updateNSView(_ view: FocusTarget, context: Context) {
@@ -401,6 +425,7 @@ private struct TargetView: NSViewRepresentable {
         view.priority = env.remotePriority
         view.trigger = activate
         view.focus = focus
+        view.steer = steer
     }
 }
 
@@ -431,6 +456,35 @@ private struct RemoteButton<S: ButtonStyle>: View {
                         .allowsHitTesting(false)
                 }
             }
+    }
+}
+
+/// A Couch Mode target for a view that draws its own highlight from `\.remoteSelected`.
+/// `claim` makes it the remote's selection, for focus moved by the screen itself.
+struct RemoteTarget: ViewModifier {
+    var claim: Bool
+    var activate: () -> Void
+    var focus: () -> Void
+    var steer: (@MainActor (RemoteAction) -> Bool)?
+    @Environment(\.couch) private var remote
+    @State private var target = FocusTarget()
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.remoteSelected, remote?.active == true && remote?.selection == target.id)
+            .background(TargetView(target: target, activate: activate, focus: focus, steer: steer))
+            .onChange(of: claim, initial: true) { _, claim in
+                guard claim, let remote else { return }
+                target.remote = remote
+                target.choose()
+            }
+    }
+}
+
+extension View {
+    func remoteTarget(claim: Bool = false, activate: @escaping () -> Void, focus: @escaping () -> Void,
+                      steer: (@MainActor (RemoteAction) -> Bool)? = nil) -> some View {
+        modifier(RemoteTarget(claim: claim, activate: activate, focus: focus, steer: steer))
     }
 }
 #endif

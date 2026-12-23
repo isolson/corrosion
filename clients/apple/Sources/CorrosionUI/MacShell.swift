@@ -57,6 +57,7 @@ struct MacShell: View {
             remote.exiting = false
             if playback.screen == nil {
                 remote.player = nil
+                remote.edge = nil
                 remote.field = remote.browsingField
                 remote.unobstructed = { false }
             }
@@ -67,6 +68,7 @@ struct MacShell: View {
             remote.stopObservingExternalDisplay()
             remote.suspend()
             remote.player = nil
+            remote.edge = nil
             remote.pop = nil
             remote.clearFilter = nil
             remote.unobstructed = { false }

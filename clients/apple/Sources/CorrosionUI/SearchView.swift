@@ -107,9 +107,11 @@ struct SearchView: View {
         #else
         .searchable(text: $model.query, prompt: "Movies, shows, genres, channels")
         #endif
-        .task(id: model.query) {
+        .task(id: model.query) { [term = model.query] in
             try? await Task.sleep(for: .milliseconds(180))
-            guard !Task.isCancelled else { return }
+            // Search only the term this task was started for. A busy main thread can wake an older task
+            // before SwiftUI cancels it; the task for the newer term does that search.
+            guard !Task.isCancelled, term == model.query else { return }
             await model.search()
         }
         .task { await model.loadChannels() }

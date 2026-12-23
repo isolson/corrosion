@@ -32,6 +32,12 @@ final class LiveModel {
     @ObservationIgnored private var filterEpoch = 0
     @ObservationIgnored private var filteredCache: (epoch: Int, rows: [GuideRow])?
 
+    /// The big-screen guide's search field is open, even with an empty term.
+    var searching = false
+
+    /// Posted after an administrator refreshes the channels from Settings.
+    static let channelsRefreshed = Notification.Name("io.github.isolson.corrosion.liveChannelsRefreshed")
+
     init(account: SessionModel.Account) {
         self.account = account
     }
@@ -62,6 +68,27 @@ final class LiveModel {
     func clearFilter() {
         query = ""
         group = nil
+        searching = false
+    }
+
+    /// One Back or Escape in the search: clears the term first, then closes the field. False when neither applies.
+    @discardableResult
+    func clearSearch() -> Bool {
+        if !query.isEmpty {
+            query = ""
+            return true
+        }
+        guard searching else { return false }
+        searching = false
+        return true
+    }
+
+    /// One Back on the Live TV page: the search as above, then the category.
+    func backStep() -> Bool {
+        if clearSearch() { return true }
+        guard group != nil else { return false }
+        group = nil
+        return true
     }
 
     // MARK: Time grid
@@ -147,15 +174,20 @@ final class LiveModel {
         defer { refreshing = false }
         do {
             try await account.client.refreshLiveTv()
-            channels = []
-            gridFetchedAt = nil
-            gridEpoch += 1
-            failure = nil
-            await refresh()
+            await reloadChannels()
         } catch {
             self.error = (error as? CorrosionError)?.message ?? "Couldn't refresh channels."
             self.failure = error
         }
+    }
+
+    /// Reloads channels and the grid after the server refreshed them.
+    func reloadChannels() async {
+        channels = []
+        gridFetchedAt = nil
+        gridEpoch += 1
+        failure = nil
+        await refresh()
     }
 }
 
@@ -174,14 +206,31 @@ struct LiveGuideView: View {
         _model = State(initialValue: LiveModel(account: account))
     }
 
+    /// True on the big screen: always on Apple TV, and in Mac Couch Mode.
+    private var couch: Bool {
+        #if os(tvOS)
+        true
+        #elseif os(macOS)
+        remote?.couchLayout == true
+        #else
+        false
+        #endif
+    }
+
+    /// The big screen gets the Apple TV time grid with its preview once channels load.
+    /// Pointer and touch layouts, and the loading, empty and error states, keep the channel cards.
+    static func showsGrid(couch: Bool, loaded: Bool, hasChannels: Bool) -> Bool {
+        couch && loaded && hasChannels
+    }
+
     /// As many columns as fit: three on tvOS and a wide Mac, two on iPad, one on iPhone.
     private var columns: [GridItem] { [GridItem(.adaptive(minimum: Theme.guideCardMin), spacing: 12)] }
 
     var body: some View {
         NavigationStack {
             Group {
-                #if os(tvOS)
-                if model.loaded, !model.rows.isEmpty {
+                #if os(tvOS) || os(macOS)
+                if Self.showsGrid(couch: couch, loaded: model.loaded, hasChannels: !model.rows.isEmpty) {
                     GuideGridView(model: model, account: account)
                 } else {
                     cards
@@ -196,13 +245,19 @@ struct LiveGuideView: View {
         #if os(macOS)
         .onAppear {
             remote?.attach($model.query)
+            weak let couchRemote = remote
             remote?.clearFilter = {
+                // The couch guide steps back through the search, then the category; the cards clear both at once.
+                if couchRemote?.couchLayout == true { return model.backStep() }
                 guard !model.query.isEmpty || model.group != nil else { return false }
                 model.clearFilter()
                 return true
             }
         }
         #endif
+        .onReceive(NotificationCenter.default.publisher(for: LiveModel.channelsRefreshed)) { _ in
+            Task { await model.reloadChannels() }
+        }
         .task(id: scenePhase) {
             guard scenePhase != .background else { return }
             while !Task.isCancelled {
@@ -216,7 +271,7 @@ struct LiveGuideView: View {
         }
     }
 
-    /// The channel cards: loading, empty and error states everywhere, and the guide on iPhone, iPad and Mac.
+    /// The channel cards: loading, empty and error states everywhere, and the guide on iPhone, iPad and a Mac window.
     private var cards: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {

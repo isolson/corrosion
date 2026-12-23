@@ -108,3 +108,22 @@ import Testing
         #expect(closes(t).isEmpty)
     }
 }
+
+/// The big-screen guide's search, on Apple TV and in Mac Couch Mode: Back clears the term, then closes the field,
+/// then clears the category, then leaves.
+@Suite @MainActor struct GuideSearchTests {
+    @Test func backClearsTheTermThenClosesTheFieldThenTheCategory() throws {
+        let (session, _, _) = makeSession(ScriptedTransport())
+        let auth = try JSONDecoder().decode(AuthResult.self, from: Data("{\"AccessToken\":\"x\",\"User\":\(me)}".utf8))
+        session.complete(auth, server: URL(string: "http://127.0.0.1:9")!)
+        let model = LiveModel(account: try #require(session.account))
+        model.searching = true
+        model.query = "news"
+        model.group = "Sports"
+        #expect(model.backStep() && model.query.isEmpty && model.searching, "first Back clears the term, the field stays")
+        #expect(model.backStep() && !model.searching, "second Back closes the field")
+        #expect(model.group == "Sports", "the category survives the search")
+        #expect(model.backStep() && model.group == nil, "then Back clears the category")
+        #expect(!model.backStep(), "then Back leaves Live TV")
+    }
+}

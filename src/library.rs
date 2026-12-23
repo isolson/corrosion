@@ -91,7 +91,8 @@ pub struct Probe {
 }
 // Bump when probe output changes. 1: subtitle language, flags and text kind.
 // 2: chapters, and a QuickTime chapter track is no longer a subtitle stream.
-const PROBE_VERSION: u32 = 2;
+// 3: Dolby Vision MP4 sample entries and range.
+const PROBE_VERSION: u32 = 3;
 pub type Probes = Map<PathBuf, Probe>;
 // Return the probe and whether the file was opened to get it.
 fn probe(root: &Path, p: &Path, meta: &fs::Metadata, cache: &Probes) -> (Probe, bool) {
@@ -1313,8 +1314,45 @@ fn negotiate(item: &V, r: &Call) -> Option<V> {
     let accepts = |list: &str, v: &str| {
         list.is_empty() || list.split(',').any(|x| x.trim().eq_ignore_ascii_case(v))
     };
+    // Dolby Vision without a compatible base layer needs a client that names a
+    // Dolby Vision codec, or VideoRangeType DOVI in a codec profile condition.
+    let range = video
+        .and_then(|v| v["VideoRangeType"].as_str())
+        .unwrap_or("");
+    let dv_only = range == "DOVI";
+    let dv_names: &[&str] = match vc.as_str() {
+        "hevc" => &["dvh1", "dvhe"],
+        "h264" => &["dva1", "dvav"],
+        _ => &[],
+    };
+    let query_profile =
+        r.q.get("deviceprofile")
+            .and_then(|v| serde_json::from_str::<V>(v).ok());
+    let profiles = [prop(b, "deviceprofile"), query_profile.as_ref()];
+    let dovi_condition = profiles
+        .iter()
+        .flatten()
+        .filter_map(|v| prop(v, "codecprofiles")?.as_array())
+        .flatten()
+        .filter_map(|c| prop(c, "conditions")?.as_array())
+        .flatten()
+        .any(|c| {
+            let text = |k| prop(c, k).and_then(V::as_str).unwrap_or("");
+            text("property").eq_ignore_ascii_case("VideoRangeType")
+                && matches!(text("condition"), "Equals" | "EqualsAny")
+                && text("value")
+                    .split('|')
+                    .any(|v| v.trim().eq_ignore_ascii_case("DOVI"))
+        });
+    let video_ok = |list: &str| {
+        let dv = range.starts_with("DOVI") && dv_names.iter().any(|n| accepts(list, n));
+        if dv_only && !list.is_empty() && !dovi_condition {
+            return dv;
+        }
+        dv || accepts(list, &vc)
+    };
     let container = source["Container"].as_str()?;
-    if !accepts(r.get("container"), container) || !accepts(r.get("videocodec"), &vc) {
+    if !accepts(r.get("container"), container) || !video_ok(r.get("videocodec")) {
         return None;
     }
     for (q, field) in [("maxwidth", "Width"), ("maxheight", "Height")] {
@@ -1336,10 +1374,7 @@ fn negotiate(item: &V, r: &Call) -> Option<V> {
     }
     // A sloppy client may send a malformed or empty profile. Only a
     // DirectPlayProfiles list constrains direct play.
-    let query_profile =
-        r.q.get("deviceprofile")
-            .and_then(|v| serde_json::from_str::<V>(v).ok());
-    let lists = [prop(b, "deviceprofile"), query_profile.as_ref()]
+    let lists = profiles
         .into_iter()
         .flatten()
         .filter_map(|v| prop(v, "directplayprofiles")?.as_array())
@@ -1357,7 +1392,8 @@ fn negotiate(item: &V, r: &Call) -> Option<V> {
                     p.is_object()
                         && matches("type", "Video")
                         && matches("container", container)
-                        && matches("videocodec", &vc)
+                        && prop(p, "videocodec")
+                            .is_none_or(|s| s.is_null() || s.as_str().is_some_and(video_ok))
                         && matches("audiocodec", ac)
                 })
             })

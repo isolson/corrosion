@@ -142,6 +142,7 @@ class AuditTest(unittest.TestCase):
                     (1,2,'pgs',NULL,NULL,NULL,NULL),(1,2,'dvd_subtitle',NULL,NULL,NULL,NULL),
                     (2,1,'vc1',NULL,NULL,NULL,NULL),
                     (3,'Video','HEVC','hev1',NULL,NULL,5),
+                    (3,2,'pgs',NULL,NULL,NULL,NULL),(3,2,'subrip',NULL,NULL,NULL,NULL),
                     (4,'Video','hevc','PrivateType',NULL,NULL,NULL),
                     (8,'Video','av1',NULL,NULL,NULL,NULL),
                     (8,'Audio','PrivateToken',NULL,NULL,6,NULL);
@@ -153,9 +154,10 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(db["streams"], dict(
             files_with_streams=4, video_codecs=dict(h264=1, hevc=2, av1=1),
             audio_codecs=dict(aac=1, other=1), h264_10bit=1, has_aac_stereo=1,
-            hevc_tags=dict(hev1=1, other=1), dv_profile_5=1, bitmap_subtitle_files=1))
+            hevc_tags=dict(hev1=1, other=1), dv_profile_5=1,
+            bitmap_subtitle_files=2, bitmap_only_subtitle_files=1))
         for key in ("audio_items", "dvr_recordings", "hev1_tags", "av1_or_vc1",
-                    "h264_10bit", "bitmap_subtitles"):
+                    "h264_10bit", "bitmap_only_subtitles"):
             self.assertEqual(result["signals"][key], 1)
 
     def test_partial_stream_schema(self):
@@ -172,7 +174,8 @@ class AuditTest(unittest.TestCase):
             INSERT INTO MediaStreamInfos VALUES (1,'h264'),(1,'ac3');
         """)
         self.assertEqual(report["streams"], dict(files_with_streams=1, video_codecs={"h264": 1},
-                                                audio_codecs={"ac3": 1}, bitmap_subtitle_files=0))
+                                                audio_codecs={"ac3": 1}, bitmap_subtitle_files=0,
+                                                bitmap_only_subtitle_files=0))
         report = update("""
             ALTER TABLE MediaStreamInfos ADD COLUMN BitDepth DEFAULT 10;
             ALTER TABLE MediaStreamInfos ADD COLUMN VideoRangeType DEFAULT 'DOVI';
@@ -354,7 +357,7 @@ echo '{"streams":[{"codec_type":"video","codec_name":"'"$codec"'","pix_fmt":"yuv
             audio_codecs=dict(aac=2), has_aac_stereo=2, h264_10bit=1,
             embedded_subtitles=dict(text_files=0, bitmap_files=2, bitmap_only_files=2)))
         self.assertEqual(report["signals"], dict(unindexed_video=2, unprobed_containers=4,
-                         symlinks_skipped=2, h264_10bit=1, bitmap_subtitles=2))
+                         symlinks_skipped=2, h264_10bit=1, bitmap_only_subtitles=2))
         (movies / "z.ass").touch()
         (shows / "z.sub").touch()
         all_files = self.cli(*args, "--max-files", "0", env=env)

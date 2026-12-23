@@ -106,7 +106,8 @@ def stream_summary(db, fields):
     result = dict(files_with_streams=0)
     codecs = "codec" in fields
     if codecs:
-        result.update(video_codecs=Counter(), audio_codecs=Counter(), bitmap_subtitle_files=0)
+        result.update(video_codecs=Counter(), audio_codecs=Counter(),
+                      bitmap_subtitle_files=0, bitmap_only_subtitle_files=0)
         if "codectag" in fields:
             result["hevc_tags"] = Counter()
         if fields & {"pixelformat", "bitdepth"}:
@@ -119,6 +120,8 @@ def stream_summary(db, fields):
     for _, tracks in groupby(rows, key=lambda row: row[0]):
         result["files_with_streams"] += 1
         video, audio, tags, flags = set(), set(), set(), set()
+        has_text_sub = False
+        has_bitmap_sub = False
         for _, kind, codec, tag, fmt, depth, channels, dv, video_range in tracks:
             codec = str(codec).lower()
             kind = str(kind).lower()
@@ -138,8 +141,14 @@ def stream_summary(db, fields):
                 audio.add(codec if codec in AUDIO else "other")
                 if codec == "aac" and str(channels) == "2":
                     flags.add("has_aac_stereo")
+            elif codec in TEXT or codec in {"srt", "vtt", "tx3g"}:
+                has_text_sub = True
             elif codec in BITMAP or codec in {"pgs", "pgssub", "dvdsub", "dvbsub"}:
-                flags.add("bitmap_subtitle_files")
+                has_bitmap_sub = True
+        if has_bitmap_sub:
+            flags.add("bitmap_subtitle_files")
+            if not has_text_sub:
+                flags.add("bitmap_only_subtitle_files")
         if codecs:
             result["video_codecs"].update(video)
             result["audio_codecs"].update(audio)
@@ -494,7 +503,7 @@ def signals(report):
         "non_vtt_srt_sidecars": sum(n for ext, n in media.get("sidecar_subtitles", {}).items()
                                     if ext not in ("srt", "vtt")),
         "probe_failures": media.get("probe_failed"),
-        "bitmap_subtitles": streams.get("bitmap_subtitle_files", subs.get("bitmap_files")),
+        "bitmap_only_subtitles": streams.get("bitmap_only_subtitle_files") or subs.get("bitmap_only_files"),
         "hev1_tags": tags.get("hev1") or summary.get("video_tags", {}).get("hev1"),
         "h264_10bit": streams.get("h264_10bit", summary.get("h264_10bit")),
         "av1_or_vc1": video.get("av1", 0) + video.get("vc1", 0),

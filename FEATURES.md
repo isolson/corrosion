@@ -94,7 +94,7 @@ Baseline expectations for evaluating common Jellyfin clients. Hardware, OS versi
 
 | Client family | Typical direct-play baseline | Sign-in | Watch-outs |
 |---|---|---|---|
-| Embedded Web UI (Chrome / Firefox) | MP4 (`h264`, `aac` 2.0); limited HEVC/Dolby depending on OS decoders | Passkey or OIDC (HTTPS hostname required) | Add a stereo AAC track for Dolby-only files; `hev1` MP4s fail on Safari/WebKit. |
+| Embedded Web UI (Chrome / Edge / Firefox) | MP4 (`h264`, `hvc1` HEVC when OS/hardware decoder is present, `aac` 2.0); limited Dolby audio | Passkey or OIDC (HTTPS hostname required) | Add a stereo AAC track for Dolby-only files; HEVC depends on OS/GPU decoder (no software fallback). |
 | Embedded Web UI (Safari / Apple) | MP4 (`h264`, `hvc1` HEVC, Dolby Vision MP4 with compatible base, `aac`/`ac3`/`eac3`) | Passkey or OIDC | Rejects MKV and `hev1` HEVC tags. |
 | Apple TV / iOS third-party (Swiftfin, Infuse, Neptune) | Infuse and VLC-based players decode MKV/DTS/PGS natively; AVFoundation-based players need MP4 (`hvc1` HEVC/H.264) + AAC/AC-3/E-AC-3 | Quick Connect (Swiftfin, Neptune) or app password (Infuse, older builds) | Test subtitle rendering and Live TV on the exact app version. |
 | Jellyfin Android TV / Findroid / Streamyfin | Wide container/codec support (MP4/MKV, H.264/HEVC, AAC/AC-3/E-AC-3, often DTS/Opus passthrough) | Quick Connect or app password | Narrow hardware codecs vary by TV stick; verify 10-bit H.264 and PGS. |

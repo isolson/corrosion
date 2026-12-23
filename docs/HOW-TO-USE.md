@@ -146,7 +146,7 @@ Map non-zero `signals` from `scripts/audit.py` in context (weigh counts against 
 | `vod_video_transcodes` / `live_tv_transcodes` / `av1_or_vc1` / `h264_10bit` | Runtime video encoding or codecs many TVs reject. | Correlate device and file; upgrade the player or stay on Jellyfin for those clients. |
 | `vod_audio_only_transcodes` / `hev1_tags` / `unprobed_containers` | Container, audio or tag mismatch (or `.avi`/`.ts` lacking `.nfo` streams). | Plan an off-peak dry run of `remux-direct-play.sh` on staged copies. |
 | `symlinks_skipped` / `unindexed_video` / `probe_failures` | Symlinks (`O_NOFOLLOW`), `.wmv`/`.mpg`/`.m2ts`/`.iso` files and corrupt files are skipped or unprobed. | Replace symlinks with real mounts/hardlinks, remux unindexed files, or check bad files. |
-| `bitmap_subtitles` / `non_vtt_srt_sidecars` | Sidecar `.srt`/`.vtt` and embedded text subs work as is; PGS/VobSub have no `DeliveryUrl` and sidecar `.ass`/`.ssa` are skipped. | Use OCR or `.srt`/`.vtt` replacements, or a native player (such as Infuse) that decodes embedded PGS directly. |
+| `bitmap_only_subtitles` / `non_vtt_srt_sidecars` | Sidecar `.srt`/`.vtt` and embedded text subs work as is; files with only PGS/VobSub have no `DeliveryUrl` and sidecar `.ass`/`.ssa` are skipped. | Add `.srt`/`.vtt` replacements (or OCR) only for files that lack a text subtitle track and need captions. |
 | `boxsets` / `audio_items` / `dvr_recordings` | Collections, music libraries and Live TV DVR recordings stay out of Corrosion. | Confirm whether household relies on them or handles music elsewhere (e.g. Navidrome). |
 
 Use one row per observed behavior to track remaining unknowns against [FEATURES.md](../FEATURES.md). Mark each requirement supported, blocked or unknown.

@@ -309,7 +309,7 @@ struct SignInView: View {
 
     private var header: some View {
         VStack(spacing: 10) {
-            Image(systemName: "play.square.fill").font(.system(size: 64)).foregroundStyle(Theme.accent)
+            BrandMark().frame(width: 72, height: 72)
                 .accessibilityHidden(true)
             Text(model.probe?.serverName ?? "Corrosion")
                 .themeFont(Theme.heroTitle * 0.6, weight: .bold, relativeTo: .title).foregroundStyle(Theme.text)

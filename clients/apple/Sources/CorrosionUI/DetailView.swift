@@ -212,7 +212,7 @@ struct DetailView: View {
                 } label: {
                     Label("Start Over", systemImage: "arrow.counterclockwise")
                 }
-                .glassPillStyle()
+                .actionPillStyle()
             }
             if model.item.type != .series {
                 Button {
@@ -220,7 +220,7 @@ struct DetailView: View {
                 } label: {
                     Label(model.item.played ? "Watched" : "Mark as Watched", systemImage: model.item.played ? "checkmark.circle.fill" : "checkmark.circle")
                 }
-                .glassPillStyle()
+                .actionPillStyle()
                 .haptic(.impactSoft, trigger: model.item.played)
             }
             Button {
@@ -228,7 +228,7 @@ struct DetailView: View {
             } label: {
                 Label("Favorite", systemImage: model.item.isFavorite ? "heart.fill" : "heart")
             }
-            .glassPillStyle()
+            .actionPillStyle()
             .haptic(.impactSoft, trigger: model.item.isFavorite)
         }
         .padding(.top, 6)

@@ -13,7 +13,7 @@ let package = Package(
     ],
     targets: [
         .target(name: "CorrosionKit"),
-        .target(name: "CorrosionUI", dependencies: ["CorrosionKit"]),
+        .target(name: "CorrosionUI", dependencies: ["CorrosionKit"], resources: [.process("Resources")]),
         .executableTarget(name: "CorrosionMac", dependencies: ["CorrosionUI"], path: "Apps", exclude: ["iOS", "tvOS", "Widget", "macOS/Assets.xcassets", "Shared/PrivacyInfo.xcprivacy"], sources: ["macOS", "Shared"]),
         .testTarget(name: "CorrosionKitTests", dependencies: ["CorrosionKit"]),
         .testTarget(name: "CorrosionUITests", dependencies: ["CorrosionUI", "CorrosionKit"]),

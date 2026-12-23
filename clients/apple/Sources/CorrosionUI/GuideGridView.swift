@@ -251,6 +251,24 @@ struct GuideGridView: View {
             id: Self.searchID
         ) { openKeyboard() }
         .accessibilityLabel("Search Live TV")
+        .overlay(alignment: .trailing) {
+            // As on the web: a × inside the field while it holds a term. It clears the term and keeps the field open.
+            if !model.query.isEmpty {
+                Button {
+                    model.query = ""
+                    model.searching = true
+                } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .font(.system(size: Theme.body + 2))
+                        .foregroundStyle(Theme.text2)
+                        .padding(.horizontal, 12)
+                        .frame(maxHeight: .infinity)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("Clear search")
+            }
+        }
         #endif
     }
 
@@ -693,6 +711,8 @@ struct SearchFieldLabel: View {
         Label(listening ? "Listening…" : term.isEmpty ? "Search channels and shows" : term, systemImage: "magnifyingglass")
             .foregroundStyle(term.isEmpty && !listening ? Theme.text2 : Theme.text)
             .frame(minWidth: 280, alignment: .leading)
+            // Room for the × that sits over the trailing end while there is a term.
+            .padding(.trailing, term.isEmpty ? 0 : 28)
             .onChange(of: selected) { _, now in selectionChanged(now) }
     }
 }

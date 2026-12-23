@@ -234,6 +234,64 @@ import Testing
         }
     }
 
+    /// A pointer click at `point` in window coordinates.
+    func click(_ window: NSWindow, at point: CGPoint) {
+        for type in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            if let event = NSEvent.mouseEvent(with: type, location: point, modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                              windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 1, pressure: 1) {
+                window.sendEvent(event)
+            }
+        }
+    }
+
+    /// The search field: the leftmost pill under the programme info.
+    func searchField(_ remote: CouchRemote) -> FocusTarget? {
+        headerTargets(remote).min { $0.rect.minX < $1.rect.minX }
+    }
+
+    @Test func clearButtonShowsOnlyWithATermAndKeepsTheFieldOpen() async throws {
+        let f = try fixture()
+        let remote = CouchRemote()
+        remote.active = true
+        remote.couchLayout = true
+        remote.page = .live
+        let window = host(LiveGuideView(account: f.account), remote: remote, session: f.session, playback: PlaybackCoordinator())
+        defer { window.contentView = nil }
+        try await waitUntil(window) { loaded(remote) }
+        remote.focusDefault()
+
+        // Open the field with a term, then Done on the couch keyboard: the field stays because it holds a term.
+        try await press(remote, .search, window: window)
+        remote.field?.wrappedValue = "Channel 2"
+        remote.cancelInput()
+        try await waitUntil(window) { gridTargets(remote).count == 5 && headerTargets(remote).count == 4 }
+        #expect(headerTargets(remote).count == 4, "the field shows its term")
+        #expect(!remote.keyboard)
+
+        // The trailing end of the field holds the ×: a click there clears the term and keeps the field open.
+        _ = NSApplication.shared
+        // SwiftUI handles pointer clicks only in an ordered-in window.
+        window.makeKeyAndOrderFront(nil)
+        defer { window.orderOut(nil) }
+        try await Task.sleep(for: .milliseconds(200))
+        window.contentView?.layoutSubtreeIfNeeded()
+        let field = try #require(searchField(remote)).rect
+        click(window, at: CGPoint(x: field.maxX - 14, y: field.midY))
+        try await waitUntil(window) { gridTargets(remote).count == Self.loadedTargets }
+        #expect(remote.field?.wrappedValue == "", "the × clears the term")
+        #expect(gridTargets(remote).count == Self.loadedTargets, "every channel is back")
+        #expect(!remote.keyboard, "the × does not open the keyboard")
+        try await Task.sleep(for: .milliseconds(100))
+        window.contentView?.layoutSubtreeIfNeeded()
+        #expect(headerTargets(remote).count == 4, "the cleared field stays open")
+
+        // With no term there is no ×: the same spot is the field itself, which opens the keyboard.
+        let empty = try #require(searchField(remote)).rect
+        click(window, at: CGPoint(x: empty.maxX - 14, y: empty.midY))
+        try await waitUntil(window) { remote.keyboard }
+        #expect(remote.keyboard, "without a term the field's end opens the keyboard, not a ×")
+    }
+
     @Test func searchOpensInThePillsRowAndFiltersInPlace() async throws {
         let f = try fixture()
         let remote = CouchRemote()

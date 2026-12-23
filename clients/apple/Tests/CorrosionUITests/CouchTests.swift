@@ -84,15 +84,25 @@ private func gesture(_ fingers: Int, x: Double = 0, y: Double = 0, duration: Dou
         let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
         window.contentView = host
         defer { window.contentView = nil }
+        // Wait on conditions, not wall-clock sleeps, so a busy host only makes the test slower.
+        func waitUntil(_ condition: () -> Bool) async throws {
+            for _ in 0..<500 where !condition() {
+                host.layoutSubtreeIfNeeded()
+                try await Task.sleep(for: .milliseconds(10))
+            }
+        }
+        func hints() -> [String] { transport.snapshotCalls().filter { $0.hasPrefix("GET /Search/Hints") } }
         host.layoutSubtreeIfNeeded()
-        try await Task.sleep(for: .milliseconds(120))
+        try await waitUntil { speech.stream != nil }
         let output = try #require(speech.stream)
         output.yield("Blade")
-        try await Task.sleep(for: .milliseconds(350))
+        try await waitUntil { hints().count == 1 }
+        #expect(hints() == ["GET /Search/Hints?Limit=36&SearchTerm=Blade"], "the first transcript searches once")
         output.yield("Blade Runner")
         output.finish()
-        try await Task.sleep(for: .milliseconds(350))
-        let requests = transport.calls.filter { $0.hasPrefix("GET /Search/Hints") }
+        try await waitUntil { hints().count == 2 && !remote.listening }
+        try await waitUntil { remote.targets.allObjects.contains { $0.priority == 2 && $0.id == remote.selection } }
+        let requests = hints()
         #expect(requests.count == 2)
         #expect(requests.last?.contains("SearchTerm=Blade%20Runner") == true)
         #expect(remote.targets.allObjects.contains { $0.priority == 2 && $0.id == remote.selection })

@@ -1506,6 +1506,9 @@ fn negotiate(item: &V, r: &Call) -> Option<V> {
     source["DefaultAudioStreamIndex"] = json!(idx);
     Some(source)
 }
+// Bytes per file read. The 4 KiB default cost a thread hop per read and capped
+// one stream near 3 Gbps; larger than this only adds memory per stream.
+const CHUNK: usize = 256 << 10;
 async fn stream(it: &Item, r: &Call) -> Result {
     let mut file = tokio::fs::File::from_std(open(&it.root, &it.path)?);
     let meta = file.metadata().await.map_err(|_| ERR)?;
@@ -1572,7 +1575,10 @@ async fn stream(it: &Item, r: &Call) -> Result {
     }
     Ok(response
         .header("content-length", count)
-        .body(Body::from_stream(ReaderStream::new(file.take(count))))
+        .body(Body::from_stream(ReaderStream::with_capacity(
+            file.take(count),
+            CHUNK,
+        )))
         .unwrap())
 }
 // Artwork work is bounded: a few decodes at once, output never larger than the
@@ -2128,7 +2134,10 @@ impl Art {
             let mime = mime_guess::from_path(path).first_or_octet_stream();
             return Ok((
                 [("content-type", mime.to_string())],
-                Body::from_stream(ReaderStream::new(tokio::fs::File::from_std(file))),
+                Body::from_stream(ReaderStream::with_capacity(
+                    tokio::fs::File::from_std(file),
+                    CHUNK,
+                )),
             )
                 .into_response());
         }
@@ -2199,8 +2208,12 @@ impl Art {
 async fn image(a: &App, r: &Call, item: &Item, label: &str) -> Result {
     let file = item.images.get(label).ok_or(MISS)?.clone();
     let checked = open(image_root(&item.root, &a.artwork, &file), &file)?;
-    let w = r.num("width").or(r.num("maxwidth"));
-    let h = r.num("height").or(r.num("maxheight"));
+    // Jellyfin's fill size may exceed one side of the box, so one side is enough.
+    let w = r.num("width").or(r.num("maxwidth")).or(r.num("fillwidth"));
+    let h = r
+        .num("height")
+        .or(r.num("maxheight"))
+        .or(r.num("fillheight").filter(|_| w.is_none()));
     let fmt = r.get("format").to_lowercase();
     let mut res = if w.is_none() && h.is_none() && fmt.is_empty() {
         (
@@ -2210,7 +2223,10 @@ async fn image(a: &App, r: &Call, item: &Item, label: &str) -> Result {
                     .first_or_octet_stream()
                     .to_string(),
             )],
-            Body::from_stream(ReaderStream::new(tokio::fs::File::from_std(checked))),
+            Body::from_stream(ReaderStream::with_capacity(
+                tokio::fs::File::from_std(checked),
+                CHUNK,
+            )),
         )
             .into_response()
     } else {

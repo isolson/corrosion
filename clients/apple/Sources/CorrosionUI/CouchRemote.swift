@@ -32,6 +32,7 @@ enum ExternalDisplayNotification {
 final class CouchRemote {
     enum Page: String, CaseIterable { case movies = "Movies", shows = "Shows", live = "Live TV", search = "Search", settings = "Settings" }
     var page = Page.movies
+    var visited: Set<Page> = [.movies]
     var homeID = UUID()
     var active = false
     /// True while the window is in Couch Mode (fullscreen, or the setting outside fullscreen), even while
@@ -147,7 +148,12 @@ final class CouchRemote {
             browsingField = nil
             selection = nil
             page = destination
-            if reset { homeID = UUID() }
+            if reset {
+                visited = [destination]
+                homeID = UUID()
+            } else {
+                visited.insert(destination)
+            }
         }
     }
 

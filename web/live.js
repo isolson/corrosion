@@ -14,6 +14,7 @@ const roomy = matchMedia("(min-width: 1280px)");
 // The muted live preview needs room beside the programme details; app.css uses the same query.
 const big = matchMedia("(min-width: 1280px) and (min-height: 760px)");
 let programs = [],
+  airingByChannel = new Map(),
   sched = new Map(),
   channels = [],
   items = [],
@@ -45,6 +46,11 @@ const winEnd = () => winStart() + slots() * SLOT;
 // ---- schedule ----
 function index(airing, guide) {
   programs = airing;
+  const byAiring = new Map();
+  for (const p of airing) {
+    if (p.ChannelId && !byAiring.has(p.ChannelId)) byAiring.set(p.ChannelId, p);
+  }
+  airingByChannel = byAiring;
   const seen = new Set(),
     by = new Map();
   for (const p of [...guide, ...airing]) {
@@ -59,7 +65,7 @@ function index(airing, guide) {
 const nowOn = (id) => {
   const t = Date.now();
   return (
-    programs.find((x) => x.ChannelId === id) ||
+    airingByChannel.get(id) ||
     sched.get(id)?.find((p) => ms(p.StartDate) <= t && ms(p.EndDate) > t)
   );
 };
@@ -70,12 +76,12 @@ const nextOn = (id) => {
 };
 const iso = (t) => encodeURIComponent(new Date(t).toISOString());
 // Every programme on any channel that overlaps the next 6 h, fetched page by page.
-async function guideWindow() {
+async function guideWindow(signal) {
   const from = slotStart(Date.now());
   const url = "/LiveTv/Programs?MinEndDate=" + iso(from) + "&MaxStartDate=" + iso(from + AHEAD) + "&Limit=" + PAGE_SIZE + "&StartIndex=";
   const out = [];
   for (;;) {
-    const r = await api(url + out.length);
+    const r = await api(url + out.length, "GET", undefined, {}, signal);
     const page = r.Items || [];
     out.push(...page);
     if (!page.length || out.length >= (r.TotalRecordCount ?? 0)) break;
@@ -83,9 +89,12 @@ async function guideWindow() {
   guideAt = Date.now();
   return out;
 }
-export async function liveData() {
-  const [chan, airing] = await Promise.all([api("/LiveTv/Channels"), api("/LiveTv/Programs?IsAiring=true")]);
-  const guide = await guideWindow().catch(() => []);
+export async function liveData(signal) {
+  const [chan, airing, guide] = await Promise.all([
+    api("/LiveTv/Channels", "GET", undefined, {}, signal),
+    api("/LiveTv/Programs?IsAiring=true", "GET", undefined, {}, signal),
+    guideWindow(signal).catch(() => []),
+  ]);
   return { channels: chan.Items, programs: airing.Items, guide };
 }
 // The player zaps through, and its Guide drawer lists, the same channels and programmes.
@@ -555,10 +564,10 @@ function axis() {
     h("div", { class: "ticks" }, ...Array.from({ length: slots() }, (_, i) => h("span", { text: clock(t0 + i * SLOT) }))),
   );
 }
-function paintTime() {
-  keepFocus(paintTimeNow);
+function paintTime(rebuildAxis = true) {
+  keepFocus(() => paintTimeNow(rebuildAxis));
 }
-function paintTimeNow() {
+function paintTimeNow(rebuildAxis = true) {
   const tl = els.body.querySelector(".tl");
   if (!tl) return;
   offset = Math.min(offset, Math.max(0, maxOffset()));
@@ -567,7 +576,7 @@ function paintTimeNow() {
   tl.style.setProperty("--now", pct.toFixed(2));
   tl.style.setProperty("--slots", slots());
   tl.toggleAttribute("data-past", pct < 0 || pct > 100);
-  tl.querySelector(".axis").replaceWith(axis());
+  if (rebuildAxis) tl.querySelector(".axis").replaceWith(axis());
   for (const it of items) fill(it);
   paintInfo();
 }
@@ -582,7 +591,7 @@ function renderRows() {
     const row = m === "timeline" ? gridRow(c) : cardRow(c);
     if (m !== "timeline") on(row, open(c));
     const it = { c, row, text: "" };
-    fill(it);
+    if (m !== "timeline") fill(it);
     return it;
   });
   // The Guide grid moves focus itself (gridKeys); the card views use the shared D-pad list.
@@ -597,7 +606,7 @@ function renderRows() {
   els.body.replaceChildren(h("div", { class: "tl", data: { view: m } }, m === "timeline" ? head : null, list));
   els.body.dataset.view = $("live").dataset.view = m;
   if (m !== "timeline") stopPreview();
-  if (m === "timeline") paintTime();
+  if (m === "timeline") paintTimeNow(false);
   applyFilter();
 }
 function paint() {

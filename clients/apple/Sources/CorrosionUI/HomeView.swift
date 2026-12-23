@@ -91,13 +91,20 @@ final class HomeModel {
     var failure: Error?
 }
 
+private struct HomeLoadTrigger: Equatable {
+    var active: Bool
+    var generation: Int
+}
+
 struct HomeView: View {
     var tab: LibraryTab
     var account: SessionModel.Account
     @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
     @Environment(NavigationRouter.self) private var router
+    @Environment(\.isTabActive) private var isTabActive
     @State private var model: HomeModel
+    @State private var loadedGeneration: Int?
     #if os(macOS)
     @Environment(\.couch) private var remote
     #endif
@@ -127,9 +134,11 @@ struct HomeView: View {
             .hideNavigationBar()
         }
         #if os(macOS)
-        .modifier(RemoteNavigation(path: $path))
+        .modifier(RemoteNavigation(path: $path, page: tab == .movies ? .movies : .shows))
         #endif
-        .task(id: playback.generation) {
+        .task(id: HomeLoadTrigger(active: isTabActive, generation: playback.generation)) {
+            guard isTabActive, loadedGeneration != playback.generation else { return }
+            loadedGeneration = playback.generation
             await reload()
         }
         .onAppear {

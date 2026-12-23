@@ -252,6 +252,11 @@ extension ShelfView where Trailing == EmptyView {
     }
 }
 
+private struct HeroTaskKey: Equatable {
+    var ids: [String]
+    var active: Bool
+}
+
 /// Full-bleed artwork with a two-layer scrim and the title lockup bottom-left.
 struct HeroView: View {
     var slides: [Item]
@@ -263,13 +268,14 @@ struct HeroView: View {
     @State private var hovered = false
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isTabActive) private var isTabActive
     @Environment(PlaybackCoordinator.self) private var playback
     #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
 
-    private var paused: Bool { hovered || focused || playback.screen != nil }
+    private var paused: Bool { !isTabActive || hovered || focused || playback.screen != nil }
 
     private var current: Item? { slides.indices.contains(index) ? slides[index] : nil }
 
@@ -306,9 +312,12 @@ struct HeroView: View {
         .focused($focused)
         // The full-width hero takes focus moving up from any card below, not only the cards under Play.
         .focusSectionIfAvailable()
-        .task(id: slides.map(\.id)) {
+        .onChange(of: slides.map(\.id)) { _, _ in
             index = 0
-            guard slides.count > 1, !reduceMotion else { return }
+        }
+        .task(id: HeroTaskKey(ids: slides.map(\.id), active: isTabActive)) {
+            if !slides.indices.contains(index) { index = 0 }
+            guard isTabActive, slides.count > 1, !reduceMotion else { return }
             while !Task.isCancelled {
                 let nextIndex = (index + 1) % slides.count
                 let nextSlide = slides[nextIndex]

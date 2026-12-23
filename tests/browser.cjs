@@ -2403,6 +2403,7 @@ async function test() {
     await page.waitForFunction(
       () => document.querySelector("video").currentTime > 0,
     );
+    assert.ok(await page.locator("#player .now-logo").isHidden(), "VOD player hides .now-logo");
     // Advancing playback clears a spinner left from a stall that never fired "playing".
     await page.evaluate(() => (document.getElementById("player").dataset.loading = ""));
     await page.waitForFunction(() => !("loading" in document.getElementById("player").dataset));

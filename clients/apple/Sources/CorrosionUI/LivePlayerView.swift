@@ -578,10 +578,12 @@ struct LivePlayerView: View {
                     #endif
                     .transition(.move(edge: .trailing))
             }
-            #if os(tvOS)
+            #if !os(iOS)
             if let target = model.surfTarget {
                 surfPicker(target).transition(.move(edge: .leading).combined(with: .opacity))
             }
+            #endif
+            #if os(tvOS)
             if let guide = model.fullGuide {
                 fullGuide(guide).transition(.opacity)
             }
@@ -618,7 +620,7 @@ struct LivePlayerView: View {
         .modifier(MacPlayback(player: model.player))
         .onAppear {
             remote?.player = handleRemote
-            remote?.unobstructed = { !model.hudVisible && !model.guideOpen && model.error == nil }
+            remote?.unobstructed = { !model.hudVisible && !model.guideOpen && model.surfTarget == nil && model.error == nil }
         }
         #endif
         .task {
@@ -639,8 +641,8 @@ struct LivePlayerView: View {
             // Hardware keyboard shortcuts for iPadOS and macOS Live TV.
             VStack {
                 Button("Play/Pause") { model.togglePause() }.keyboardShortcut(.space, modifiers: [])
-                Button("Previous Channel") { Task { await model.zap(step: -1) } }.keyboardShortcut(.upArrow, modifiers: [])
-                Button("Next Channel") { Task { await model.zap(step: 1) } }.keyboardShortcut(.downArrow, modifiers: [])
+                Button("Previous Channel") { channelKey(-1) }.keyboardShortcut(.upArrow, modifiers: [])
+                Button("Next Channel") { channelKey(1) }.keyboardShortcut(.downArrow, modifiers: [])
                 Button("Toggle Mute") { model.player.isMuted.toggle() }.keyboardShortcut("m", modifiers: [])
                 Button("Close Live TV") { close() }.keyboardShortcut(.escape, modifiers: [])
             }
@@ -690,10 +692,24 @@ struct LivePlayerView: View {
         .modifier(StageInput(model: model, focus: $focus, close: close, stageBottom: clamshell?.band.minY))
     }
 
+    #if !os(tvOS)
+    /// Up or Down on a hardware keyboard. The Mac steps the surf picker as Apple TV does; iPad zaps at once.
+    private func channelKey(_ step: Int) {
+        #if os(macOS)
+        guard !model.guideOpen else { return }
+        model.surf(step: step)
+        #else
+        Task { await model.zap(step: step) }
+        #endif
+    }
+    #endif
+
     #if os(macOS)
     private func handleRemote(_ action: RemoteAction) -> Bool {
         guard let remote else { return false }
         switch action {
+        case .back where model.surfTarget != nil: model.cancelSurf()
+        case .select where model.surfTarget != nil: Task { await model.commitSurf() }
         case .back where model.guideOpen:
             if !drawerQuery.isEmpty || model.drawerGroup != nil { drawerQuery = ""; model.drawerGroup = nil }
             else { model.guideOpen = false }
@@ -710,9 +726,10 @@ struct LivePlayerView: View {
             guard !model.guideOpen, model.error == nil else { return false }
             Task { await model.channelCommand(action) }
         case .left, .right:
-            guard !model.guideOpen else { return false }
-            model.showHUD()
-            return false
+            // As on Apple TV, a sideways swipe opens the Guide drawer.
+            guard !model.guideOpen, model.error == nil else { return false }
+            model.cancelSurf()
+            model.guideOpen = true
         case .select where !model.hudVisible && !model.guideOpen && model.error == nil: model.togglePause()
         default: return false
         }
@@ -988,7 +1005,7 @@ struct LivePlayerView: View {
     }
     #endif
 
-    #if os(tvOS)
+    #if !os(iOS)
     /// The channel a swipe points at, between its neighbours. Rows slide as it steps,
     /// and the arrow on the side it moved toward lights up.
     private func surfPicker(_ target: Item) -> some View {
@@ -1006,7 +1023,7 @@ struct LivePlayerView: View {
         }
         .font(.system(size: Theme.body, weight: .bold))
         .padding(20)
-        .frame(width: 600)
+        .frame(width: surfWidth)
         .glass(RoundedRectangle(cornerRadius: 24))
         .animation(.spring(duration: 0.3, bounce: 0.25), value: target.id)
         .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .leading)
@@ -1029,7 +1046,7 @@ struct LivePlayerView: View {
     private func surfRow(_ channel: Item, selected: Bool) -> some View {
         let program = model.row(for: channel.id)?.now
         return HStack(spacing: 14) {
-            ChannelLogo(channel: channel, client: account.client, size: selected ? 72 : 48)
+            ChannelLogo(channel: channel, client: account.client, size: selected ? surfLogo : surfLogo * 2 / 3)
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline, spacing: 8) {
                     if let number = channel.number {
@@ -1054,6 +1071,24 @@ struct LivePlayerView: View {
         .opacity(selected ? 1 : 0.55)
     }
 
+    private var surfWidth: CGFloat {
+        #if os(tvOS)
+        600
+        #else
+        400
+        #endif
+    }
+
+    private var surfLogo: CGFloat {
+        #if os(tvOS)
+        72
+        #else
+        52
+        #endif
+    }
+    #endif
+
+    #if os(tvOS)
     /// The time grid over a dark scrim. The playing video continues behind it.
     private func fullGuide(_ guide: LiveModel) -> some View {
         ZStack {
@@ -1111,6 +1146,12 @@ struct StageInput: ViewModifier {
         action()
         return .handled
     }
+
+    private func openGuide() {
+        guard model.error == nil else { return }
+        model.cancelSurf()
+        model.guideOpen = true
+    }
     #endif
 
     func body(content: Content) -> some View {
@@ -1159,15 +1200,24 @@ struct StageInput: ViewModifier {
             .focusable()
             .focused(focus, equals: .stage)
             .onAppear { focus.wrappedValue = .stage }
-            .onKeyPress(.upArrow) { playerShortcut { Task { await model.zap(step: -1) } } }
-            .onKeyPress(.downArrow) { playerShortcut { Task { await model.zap(step: 1) } } }
+            // Up and Down drive the surf picker as on Apple TV: the first press reveals it, later ones
+            // step it, and it tunes 1.2 s after the last press or at once on Return.
+            .onKeyPress(.upArrow) { playerShortcut { model.surf(step: -1) } }
+            .onKeyPress(.downArrow) { playerShortcut { model.surf(step: 1) } }
+            .onKeyPress(.return) {
+                guard model.surfTarget != nil else { return .ignored }
+                Task { await model.commitSurf() }
+                return .handled
+            }
+            .onKeyPress(.leftArrow) { playerShortcut { openGuide() } }
+            .onKeyPress(.rightArrow) { playerShortcut { openGuide() } }
             .onKeyPress(.space) { playerShortcut { model.togglePause() } }
             .onKeyPress(.escape) {
-                if model.guideOpen { model.guideOpen = false } else { close() }
+                if model.surfTarget != nil { model.cancelSurf() } else if model.guideOpen { model.guideOpen = false } else { close() }
                 return .handled
             }
             .onKeyPress(characters: .init(charactersIn: "gG")) { _ in
-                playerShortcut { model.guideOpen = true }
+                playerShortcut { openGuide() }
             }
             .onKeyPress(characters: .init(charactersIn: "lL")) { _ in
                 playerShortcut { Task { await model.lastChannel() } }

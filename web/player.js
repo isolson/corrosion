@@ -185,6 +185,7 @@ export async function stop(opts = {}) {
 function teardown({ pop = false, keep = false, zap = false } = {}) {
   if (!zap) {
     closeGuide(false);
+    cancelSurf();
     clearTimeout(zapTimer);
     q("[data-ui=zap-banner]").hidden = true;
   }
@@ -501,6 +502,7 @@ function tune(c) {
 // +1 is the next channel in the list (wraps); -1 the previous.
 async function zap(step) {
   if (!live) return;
+  cancelSurf();
   await ensureLineup().catch(() => {});
   if (lineup.length < 2) return;
   const i = lineup.findIndex((c) => c.Id === tuned?.Id);
@@ -508,6 +510,75 @@ async function zap(step) {
   tune(lineup[(at + step + lineup.length) % lineup.length]);
 }
 const recall = () => live && tune(lineup.find((c) => c.Id === lastId));
+
+// ---- surf picker ----
+// Up and Down from a keyboard or a TV remote work as on Apple TV: the first press reveals the picker on the
+// playing channel, later presses step it, and it tunes 1.2 s after the last one or at once on Enter.
+// Escape, or 3 s without a step, closes it untouched. Touch swipes and the HUD buttons still zap at once.
+const SURF_SETTLE = 1200,
+  SURF_REVEAL = 3000;
+const surfBox = q("[data-ui=surf-picker]");
+let surfAt = null,
+  surfTimer;
+const surfing = () => surfAt != null;
+async function surf(step) {
+  if (!live || guideOpen()) return;
+  await ensureLineup().catch(() => {});
+  if (!lineup.length || !live) return;
+  const n = lineup.length;
+  let dir = 0;
+  if (!surfing()) surfAt = tuned?.Id ?? lineup[0].Id;
+  else {
+    const i = lineup.findIndex((c) => c.Id === surfAt);
+    surfAt = lineup[(Math.max(i, 0) + step + n) % n].Id;
+    dir = step;
+  }
+  paintSurf(dir);
+  clearTimeout(surfTimer);
+  surfTimer = setTimeout(dir ? commitSurf : cancelSurf, dir ? SURF_SETTLE : SURF_REVEAL);
+}
+function commitSurf() {
+  const c = lineup.find((x) => x.Id === surfAt);
+  cancelSurf();
+  tune(c);
+}
+function cancelSurf() {
+  clearTimeout(surfTimer);
+  surfAt = null;
+  surfBox.hidden = true;
+  surfBox.replaceChildren();
+}
+// The picked channel between its neighbours; the arrow on the side it moved toward lights up.
+function paintSurf(dir) {
+  const i = lineup.findIndex((c) => c.Id === surfAt);
+  const at = (k) => lineup[(i + k + lineup.length) % lineup.length];
+  const seen = new Set();
+  const win = (i < 0 ? [tuned] : [at(-1), at(0), at(1)]).filter((c) => c && !seen.has(c.Id) && seen.add(c.Id));
+  const row = (c) => {
+    const p = programOf(c.Id),
+      bar = h("i", {});
+    bar.style.width = (p ? elapsed(p) : 0).toFixed(1) + "%";
+    return h(
+      "div",
+      { class: "surf-row", "aria-current": c.Id === surfAt ? "true" : null, data: { ui: "surf-channel", id: c.Id } },
+      channelLogo(c, "dr-logo", { ui: "surf-logo" }),
+      h(
+        "span",
+        { class: "dr-who" },
+        h("strong", {}, h("span", { class: "dr-num", text: c.Number }), c.Name),
+        h("span", { class: "dr-prog", text: p ? p.Name : "No guide data" }),
+        c.Id === surfAt ? h("span", { class: "dr-bar" }, bar) : null,
+      ),
+      c.Id === tuned?.Id ? h("span", { class: "dr-live", data: { ui: "live-badge" } }, icon("live"), "LIVE") : null,
+    );
+  };
+  surfBox.replaceChildren(
+    h("span", { class: "surf-arrow", "data-on": dir < 0 ? "" : null, "aria-hidden": "true" }, icon("up")),
+    ...win.map(row),
+    h("span", { class: "surf-arrow", "data-on": dir > 0 ? "" : null, "aria-hidden": "true" }, icon("down")),
+  );
+  surfBox.hidden = false;
+}
 
 // ---- guide drawer ----
 const drawer = q("[data-ui=live-drawer]");
@@ -572,6 +643,7 @@ drawerFilter.addEventListener("input", renderDrawer);
 const activeRow = () => q("[data-ui=drawer-list] [aria-current]");
 async function openGuide() {
   if (!live || guideOpen()) return;
+  cancelSurf();
   // A folded screen has the channel list on its own half already: the Guide key goes to its filter.
   if (deckOn()) return q("[data-ui=deck-filter]").focus({ preventScroll: true });
   player.dataset.guide = "";
@@ -768,12 +840,17 @@ document.addEventListener(
       e.preventDefault();
       e.stopPropagation();
       // The first Escape clears the filter, then puts the guide away; the next one closes the player.
-      if (guideOpen() && drawerFilter.value) {
+      if (surfing()) cancelSurf();
+      else if (guideOpen() && drawerFilter.value) {
         drawerFilter.value = "";
         renderDrawer();
         drawerFilter.focus({ preventScroll: true });
       } else guideOpen() ? closeGuide() : stop();
+    } else if (surfing() && key === "Enter") {
+      e.preventDefault();
+      commitSurf();
     } else if (live && plain && key.toLowerCase() === "g") {
+      cancelSurf();
       actions.guide();
     } else if (rowsOf && (key === "ArrowUp" || key === "ArrowDown")) {
       // An open drawer (or the deck's list, once a row has focus) owns the arrows: they walk its rows.
@@ -786,12 +863,18 @@ document.addEventListener(
     } else if (live && plain && !guideOpen() && (key === "ArrowUp" || key === "PageUp")) {
       // Up the list is the previous channel, down the list the next one.
       e.preventDefault();
-      zap(-1);
+      surf(-1);
     } else if (live && plain && !guideOpen() && (key === "ArrowDown" || key === "PageDown")) {
       e.preventDefault();
-      zap(1);
+      surf(1);
     } else if (live && plain && key.toLowerCase() === "l") {
+      cancelSurf();
       recall();
+    } else if (live && plain && (key === "ArrowLeft" || key === "ArrowRight") && !e.target.closest?.(".scrub")) {
+      // As on Apple TV, Left or Right on the picture opens the Guide drawer.
+      e.preventDefault();
+      cancelSurf();
+      openGuide();
     } else if (
       (key === "ArrowLeft" || key === "ArrowRight") &&
       !e.target.closest?.(".scrub")

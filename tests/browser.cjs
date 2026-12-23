@@ -455,10 +455,39 @@ async function subtitleTracks({ browser, origin, state }) {
     await route.fulfill({ response, json: info });
   });
   await page.route("**/Subtitles/*/Stream.vtt*", (route) => route.fulfill({ body: "WEBVTT\n\n00:00.000 --> 00:01.000\nHi\n", contentType: "text/vtt" }));
+  // A title in progress: Resume, plus Start Over beside it as on the Apple clients.
+  await page.route(/\/Items\/[^/?]+$/, async (route) => {
+    if (route.request().method() !== "GET") return route.fallback();
+    const response = await route.fetch();
+    const item = await response.json();
+    item.UserData = { ...item.UserData, PlaybackPositionTicks: 600_000_000 };
+    await route.fulfill({ response, json: item });
+  });
   await page.goto(origin);
   await page.locator("#grid").getByText("Blue", { exact: true }).click();
-  await page.click('[data-ui="detail-play"]');
+  await page.locator('[data-ui="detail-start-over"]').waitFor();
+  assert.match(await page.locator('[data-ui="detail-play"]').textContent(), /Resume/);
+  // Start Over, Watched and Favorite are round glyphs that open into labeled pills on focus, and only the
+  // focused button is white, as on Apple TV.
+  const acts = page.locator("#detail .actions .act");
+  assert.deepEqual(await acts.evaluateAll((b) => b.map((x) => x.getAttribute("aria-label"))), ["Start Over", "Mark as Watched", "Favorite"]);
+  const fav = acts.nth(2);
+  const box = await fav.boundingBox();
+  assert.ok(Math.abs(box.width - box.height) < 2, "round until focused: " + box.width + "x" + box.height);
+  assert.ok(await fav.locator(".act-label").isHidden());
+  await page.locator('[data-ui="detail-play"]').focus();
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  await page.keyboard.press("Tab");
+  assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Favorite");
+  assert.ok(await fav.locator(".act-label").isVisible(), "focus opens the label");
+  await page.waitForTimeout(400);
+  const fill = (sel) => page.locator(sel).evaluate((e) => getComputedStyle(e).backgroundColor);
+  assert.equal(await fill('#detail .actions .act[aria-label="Favorite"]'), "rgb(255, 255, 255)");
+  assert.notEqual(await fill('[data-ui="detail-play"]'), "rgb(255, 255, 255)", "Play gives up its white fill");
+  await page.click('[data-ui="detail-start-over"]');
   await page.waitForFunction(() => document.querySelectorAll("video track").length > 0);
+  assert.ok((await page.evaluate(() => document.querySelector("video").currentTime)) < 5, "Start Over plays from the start");
   const tracks = await page.locator("video track").evaluateAll((t) => t.map((x) => [x.label, new URL(x.src).pathname.split("/").at(-2)]));
   // Labels prefer DisplayTitle, then Language.
   assert.deepEqual(tracks, [["English - SUBRIP", "7"], ["spa", "8"]], "embedded text and sidecar subtitles, no image or audio streams");
@@ -1202,21 +1231,58 @@ async function liveHud({ browser, origin, state, shots }) {
     await page.mouse.move(300, 300);
     await page.click('[data-act="ch-last"]');
     await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Sports Net");
-    // Arrow keys: Down is the next channel, Up the previous; both wrap.
+    // Arrow keys work like the Apple TV surf picker: the first press reveals it on the playing channel and
+    // tunes nothing, later presses step it (Down the next row, Up the previous, both wrap), Enter tunes at once.
+    const nowTitle = () => page.evaluate(() => document.querySelector("#player .now-title").textContent);
+    const picker = page.locator('[data-ui="surf-picker"]');
+    const picked = () => picker.locator('[data-ui="surf-channel"][aria-current]').getAttribute("data-id");
+    await playing(page);
+    const tunes = seen.tunes.length;
     await page.keyboard.press("ArrowDown");
+    await picker.waitFor();
+    assert.equal(await picked(), ids[1], "the first press only reveals the picker");
+    assert.equal(await picker.locator('[data-ui="surf-channel"]').count(), 3, "the picked channel sits between its neighbours");
+    await page.keyboard.press("ArrowDown");
+    assert.equal(await picked(), ids[2]);
+    await page.waitForTimeout(300);
+    assert.equal(seen.tunes.length, tunes, "nothing tunes while the picker steps");
+    assert.equal(await nowTitle(), "Sports Net");
+    await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Movie Channel");
+    assert.ok(await picker.isHidden());
+    // PageDown steps too, and the picker tunes by itself 1.2 s after the last step.
     await page.keyboard.press("PageDown");
+    await page.keyboard.press("PageDown");
+    assert.equal(await picked(), ids[0], "Down wraps");
     await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "News");
+    assert.ok(await picker.isHidden());
+    // Escape closes the picker untouched; the player stays open.
     await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await picked(), ids[2], "Up wraps");
+    await page.keyboard.press("Escape");
+    assert.ok(await picker.isHidden());
+    await page.waitForTimeout(1500);
+    assert.equal(await nowTitle(), "News");
+    assert.ok(await page.locator("#player").evaluate((p) => "open" in p.dataset), "Escape closed only the picker");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("ArrowUp");
+    await page.keyboard.press("Enter");
     await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Movie Channel");
+    // Left or Right on the picture opens the Guide drawer, as a sideways swipe does on Apple TV.
+    await page.keyboard.press("ArrowRight");
+    await page.waitForFunction(() => "guide" in document.querySelector("#player").dataset);
+    await page.keyboard.press("Escape");
+    await page.waitForFunction(() => !("guide" in document.querySelector("#player").dataset));
     await page.mouse.move(300, 300);
     await page.click('[data-act="ch-next"]');
     await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "News");
     await playing(page);
     // Rapid zaps while the old lease is still closing: each builds on the last, one stream survives.
     seen.closeDelay = 300;
-    await page.locator("#player").focus();
-    for (let i = 0; i < 4; i++) await page.keyboard.press("ArrowDown");
+    await page.locator('[data-act="ch-next"]').evaluate((b) => {
+      for (let i = 0; i < 4; i++) b.click();
+    });
     await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Sports Net");
     seen.closeDelay = 0;
     await playing(page);

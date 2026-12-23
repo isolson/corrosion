@@ -126,9 +126,9 @@ Shelves `[data-ui=shelf]` (keep id `grid` for the primary shelf, id `title` for 
 
 - Backdrop hero `[data-ui=detail-backdrop]` ≥ 56 vh with the same scrims; back button `[data-ui=back]` glass circle top-left (also `Escape` and browser back via `history.pushState`; URL `#/item/{id}`).
 - Lockup: logo or title `[data-ui=detail-title]`, metadata `[data-ui=detail-meta]` (year, rating, runtime or season/episode count, genres), overview (full, max 70ch).
-- Action cluster: Play / Resume `[data-ui=detail-play]` white pill; "Mark as Watched" and "Favorite" glass pills (`POST/DELETE /Users/{uid}/PlayedItems/{id}`, `/Users/{uid}/FavoriteItems/{id}`); "Add to Up Next" not needed.
+- Action cluster: Play / Resume `[data-ui=detail-play]` white pill; for a movie or episode in progress, Start Over `[data-ui=detail-start-over]` plays from 0; "Mark as Watched" and "Favorite" (`POST/DELETE /Users/{uid}/PlayedItems/{id}`, `/Users/{uid}/FavoriteItems/{id}`); "Add to Up Next" not needed. As on Apple TV, Start Over, Watched and Favorite are round glass glyphs (`.act`, label in `aria-label`) that open into labeled pills on hover or focus, and from the keyboard only the focused button is white: Play gives up its fill while another action has focus.
 - Movie: direct play. Subtitle tracks from `MediaStreams[].IsExternal` become `<track>` elements.
-- Series: season segmented control `[data-ui=season-select]` (glass pill group; `/Shows/{id}/Seasons`), episode rows `[data-ui=episode]` (`/Shows/{id}/Episodes?SeasonId=`): 16:9 thumb (`Primary` of the episode, else series `Thumb`) with a progress bar when started, "E3 · Undertow", runtime, 2-line overview, played check glyph. Selecting a row plays it.
+- Series: season segmented control `[data-ui=season-select]` (glass pill group; `/Shows/{id}/Seasons`; focusing a season selects it, as on Apple TV), episode rows `[data-ui=episode]` (`/Shows/{id}/Episodes?SeasonId=`): 16:9 thumb (`Primary` of the episode, else series `Thumb`) with a progress bar when started, "E3 · Undertow", runtime, 2-line overview, played check glyph. Selecting a row plays it.
 - Similar shelf (`/Items/{id}/Similar`) under the episodes/overview.
 - Transition from Home (§ 6.1).
 
@@ -145,7 +145,7 @@ Shelves `[data-ui=shelf]` (keep id `grid` for the primary shelf, id `title` for 
 ### 4.5 Player `[data-ui=player]` (keep id `player`, `video` element, close id `stop`)
 
 - Full-viewport cinema overlay (`position: fixed; inset: 0; background: #000`), nav and brand hidden (opacity 0, `inert`).
-- Custom chrome `[data-ui=player-chrome]`: top gradient with back/close `[data-ui=player-close]` and title + context; bottom gradient with play/pause, −10 s / +10 s, scrubber (buffer + progress, white thumb), time remaining, mute, subtitles menu when tracks exist, fullscreen. Glass buttons. Keyboard: Space, ←/→ 10 s, F, M, Escape (close).
+- Custom chrome `[data-ui=player-chrome]`: top gradient with back/close `[data-ui=player-close]` and title + context; bottom gradient with play/pause, −10 s / +10 s, scrubber (buffer + progress, white thumb), time remaining, mute, subtitles menu when tracks exist, fullscreen. Glass buttons. Keyboard: Space, ←/→ 10 s, F, M, Escape (close). Live, as on Apple TV: the first ↑/↓ (or Page Up/Down) reveals the surf picker `[data-ui=surf-picker]` (the picked channel `[data-ui=surf-channel][aria-current]` between its neighbours, programme and a lit arrow for the direction); later presses step it, and it tunes 1.2 s after the last one or at once on Enter. Escape or 3 s without a step closes it untouched. ←/→ open the Guide drawer, G toggles it, L recalls the last channel. Touch swipes and the HUD's channel buttons zap at once.
 - Auto-hide chrome after 3 s without pointer/keyboard activity while playing (opacity 0, 320 ms); any pointer move, key or touch shows it (160 ms). Cursor hidden while chrome is hidden.
 - Live: no scrubber, "LIVE" pill, channel pill.
 - Errors: `NoCompatibleStream` or `<video>` error → centered glass card "Can't play this title on this browser. It needs HEVC/DTS support. Try the Apple TV app." with a Close button. The player must not hang with a spinner.

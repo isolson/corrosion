@@ -244,6 +244,9 @@ async function sample(type, day) {
   samples.set(type, { day, items });
   return items;
 }
+// What sat above the genre shelves when they were first built today, per tab. Kept for the day, as the Apple
+// clients do, so watching a title (which puts it in Up Next) does not move it within its genre row on return.
+const shownFirst = new Map();
 export async function homeData(tab) {
   const type = tab === "Series" ? "Series" : "Movie";
   fullLists.clear();
@@ -280,6 +283,7 @@ export async function homeData(tab) {
   // Genre shelves draw on the daily sample plus the first page, and open on titles not shown above them.
   const ids = new Set();
   const source = [...random, ...page.items].filter((i) => !ids.has(i.Id) && ids.add(i.Id));
+  if (shownFirst.get(type)?.day !== day) shownFirst.set(type, { day, items: [...featured, ...upNext, ...page.items.slice(0, 6)] });
   return {
     tab,
     type,
@@ -288,7 +292,7 @@ export async function homeData(tab) {
     total: page.total,
     upNext,
     featured,
-    genres: genreShelves(source, day, [...featured, ...upNext, ...page.items.slice(0, 6)]),
+    genres: genreShelves(source, day, shownFirst.get(type).items),
   };
 }
 

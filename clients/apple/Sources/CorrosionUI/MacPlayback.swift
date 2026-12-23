@@ -74,8 +74,9 @@ extension LivePlayerModel {
     func channelCommand(_ action: RemoteAction) async {
         switch action {
         case .up, .down:
+            // Swipes step the surf picker, as on Apple TV; it tunes once they stop.
             guard !guideOpen else { return }
-            await zap(step: action == .up ? -1 : 1)
+            surf(step: action == .up ? -1 : 1)
         case .lastChannel: await lastChannel()
         default: break
         }

@@ -55,11 +55,11 @@ A session saved on one device appears on the person's other Apple devices throug
 
 | | Apple TV | iPhone and iPad | Mac |
 |---|---|---|---|
-| Navigation | Top tab bar ending in Search, Settings behind a gear in the top-trailing corner. Borderless lockups with the system highlight; season tabs select on focus. Only the focused button is white and it lifts with a shadow; labels never wrap; Start Over, Watched and Favorite are round glyphs that open into labeled pills on focus | Bottom tabs on iPhone, sidebar on iPad | Top tabs, trackpad focus in fullscreen |
+| Navigation | Top tab bar ending in Search, Settings behind a gear in the top-trailing corner. Borderless lockups with the system highlight; season tabs select on focus. Only the focused button is white and it lifts with a shadow; labels never wrap; Start Over, Watched and Favorite are round glyphs that open into labeled pills on focus | Bottom tabs on iPhone, sidebar on iPad | Top tabs, trackpad focus in fullscreen. In Couch Mode buttons behave as on Apple TV: only the focused one is white, and Start Over, Watched and Favorite open from round glyphs into labeled pills |
 | VOD player | `AVPlayerViewController` with title and Info metadata and a Subtitles menu, full-screen cover | System `VideoPlayer`, Subtitles menu over it | In-window player with a focusable HUD in Couch Mode |
 | Live TV guide | Time grid: channels down, 30-minute slots across, muted preview of the focused channel after 2 s | Channel cards | Channel cards |
 | Foldable iPhone | — | Clamshell (iOS 27.1+): video on the upper half; the lower half holds scrubber, transport, captions, audio, speed, AirPlay, chapters and episodes, or the Live TV channel list | — |
-| Live TV | Custom HUD: the first swipe or D-pad press up/down reveals a channel picker, later swipes step it and it tunes 1.2 s after the last one (click tunes at once), swipe left or right opens the Guide drawer, hold Select for the last channel, Play/Pause. In the drawer, Full guide or moving left past its edge expands the time grid. Menu steps back: picker, full guide to drawer, drawer, then the player | Swipe up/down zaps, swipe left opens the Guide | ↑/↓ zap, Space pauses, G guide, L last channel, Esc closes |
+| Live TV | Custom HUD: the first swipe or D-pad press up/down reveals a channel picker, later swipes step it and it tunes 1.2 s after the last one (click tunes at once), swipe left or right opens the Guide drawer, hold Select for the last channel, Play/Pause. In the drawer, Full guide or moving left past its edge expands the time grid. Menu steps back: picker, full guide to drawer, drawer, then the player | Swipe up/down zaps, swipe left opens the Guide | The Apple TV surf picker: ↑/↓ or a one-finger swipe reveals it, later presses step it and it tunes 1.2 s after the last one (Return tunes at once). ←/→ or a sideways swipe opens the Guide drawer, Space pauses, G guide, L last channel, Esc closes the picker, the drawer, then the player |
 
 ## Mac Couch Mode
 
@@ -67,8 +67,8 @@ Sign in first. Enter fullscreen to hide the cursor and navigate by focus. To use
 
 | Trackpad gesture | Result |
 |---|---|
-| Swipe one finger | Move focus. Flick to cross a shelf. During playback, swipe horizontally to seek 10 seconds (one second with the progress bar focused) or vertically to change live channels. |
-| Click one finger | Select the highlighted control. With the player controls hidden, toggle playback. |
+| Swipe one finger | Move focus. Flick to cross a shelf. During playback, swipe horizontally to seek 10 seconds (one second with the progress bar focused). In Live TV, swipe vertically to step the channel picker and horizontally to open the guide. |
+| Click one finger | Select the highlighted control. With the channel picker up, tune its channel. With the player controls hidden, toggle playback. |
 | Tap two fingers | Go back. Dismiss input, clear a filter, close the guide or exit playback. |
 | Click two fingers | Play or pause, including while the guide is open. |
 | Swipe two fingers left or right | Toggle the live guide or recall the previous channel. |

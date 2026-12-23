@@ -312,8 +312,15 @@ private func gesture(_ fingers: Int, x: Double = 0, y: Double = 0, duration: Dou
             #expect(transport.calls.isEmpty)
             model.guideOpen = false
             model.hudVisible = false
-            await model.channelCommand(try #require(gesture(1, y: -0.1).first))
-            #expect(model.banner?.id == "b")
+            // A swipe reveals the surf picker, the next steps it, and nothing tunes until it snaps.
+            let swipe = try #require(gesture(1, y: -0.1).first)
+            await model.channelCommand(swipe)
+            #expect(model.surfTarget?.id == "a")
+            await model.channelCommand(swipe)
+            #expect(model.surfTarget?.id == "b")
+            #expect(transport.calls.isEmpty)
+            await model.commitSurf()
+            #expect(model.channel.id == "b")
             await model.channelCommand(try #require(gesture(2, x: 0.15).first))
             #expect(model.channel.id == "a")
             let playback = PlaybackCoordinator()

@@ -205,10 +205,10 @@ extension View {
         remoteStyle(PillButtonStyle(prominent: false))
     }
 
-    /// A secondary action beside Play. On Apple TV a round icon that opens into a labeled pill
-    /// while focused, so a row of actions fits beside Play without squeezing its labels.
+    /// A secondary action beside Play. On Apple TV and in Mac Couch Mode a round icon that opens into
+    /// a labeled pill while focused, so a row of actions fits beside Play without squeezing its labels.
     func actionPillStyle() -> some View {
-        buttonStyle(PillButtonStyle(prominent: false, iconUntilFocused: true))
+        remoteStyle(PillButtonStyle(prominent: false, iconUntilFocused: true))
     }
 }
 
@@ -251,17 +251,26 @@ struct PillButtonStyle: ButtonStyle {
         @State private var hovered = false
         @Environment(\.isFocused) private var focused
         @Environment(\.isEnabled) private var enabled
+        #if os(macOS)
+        @Environment(\.couch) private var remote
+        #endif
+
+        /// True when focus is the only signal: Apple TV, and the Mac in Couch Mode.
+        private var couch: Bool {
+            #if os(tvOS)
+            true
+            #elseif os(macOS)
+            remote?.active == true
+            #else
+            false
+            #endif
+        }
 
         var body: some View {
             let raised = hovered || focused
-            #if os(tvOS)
-            // From the couch focus is the only signal: the focused button alone is white, Play included.
-            let filled = focused
-            let compact = iconUntilFocused && !focused
-            #else
-            let filled = prominent
-            let compact = false
-            #endif
+            // From the couch the focused button alone is white, Play included.
+            let filled = couch ? focused : prominent
+            let compact = couch && iconUntilFocused && !focused
             let label = configuration.label
                 .themeFont(Theme.body + 2, weight: .semibold, relativeTo: .headline)
                 // A label never breaks mid-word; the row gives it the width it needs.
@@ -278,11 +287,8 @@ struct PillButtonStyle: ButtonStyle {
                     label.foregroundStyle(Theme.text).glass(strong: raised)
                 }
             }
-            #if os(tvOS)
-            .shadow(color: .black.opacity(focused ? 0.5 : 0), radius: focused ? 18 : 0, y: focused ? 10 : 0)
-            #else
-            .overlay(Capsule().stroke(Color.white.opacity(focused ? 0.55 : 0), lineWidth: 2).padding(-3))
-            #endif
+            .shadow(color: .black.opacity(couch && focused ? 0.5 : 0), radius: couch && focused ? 18 : 0, y: couch && focused ? 10 : 0)
+            .overlay(Capsule().stroke(Color.white.opacity(!couch && focused ? 0.55 : 0), lineWidth: 2).padding(-3))
             .opacity(enabled ? 1 : 0.5)
             .scaleEffect(configuration.isPressed ? 0.94 : raised ? Self.lift : 1)
             .animation(configuration.isPressed ? .easeIn(duration: 0.07) : .spring(response: 0.42, dampingFraction: 0.72), value: configuration.isPressed)

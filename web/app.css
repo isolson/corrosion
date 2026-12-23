@@ -327,6 +327,48 @@ svg text {
   background: var(--glass-strong);
   box-shadow: var(--rim-focus);
 }
+/* Start Over, Watched and Favorite are round glyphs that open into labeled pills on hover or focus,
+   as on Apple TV, so the row fits beside Play. They never stretch on phones. */
+.btn.act {
+  flex: none;
+  gap: 0;
+  min-width: var(--btn);
+  padding: 0 calc((var(--btn) - 22px) / 2);
+}
+.btn.act .act-label {
+  display: none;
+}
+.btn.act:focus-visible {
+  gap: 10px;
+  padding: 0 30px 0 calc((var(--btn) - 22px) / 2);
+}
+.btn.act:focus-visible .act-label {
+  display: inline;
+}
+@media (hover: hover) {
+  .btn.act:hover {
+    gap: 10px;
+    padding: 0 30px 0 calc((var(--btn) - 22px) / 2);
+  }
+  .btn.act:hover .act-label {
+    display: inline;
+  }
+}
+.detail-lockup .actions .btn.act {
+  flex: none;
+}
+/* From the keyboard or a TV remote, focus is the only signal, as on Apple TV: the focused button alone
+   is white and lifts with a shadow; Play gives up its white fill while another action has focus. */
+.lockup .actions:has(.btn:focus-visible:not(.primary)) .btn.primary {
+  background: var(--glass);
+  color: var(--text);
+  box-shadow: var(--rim);
+}
+.lockup .actions .btn.glass.fx:focus-visible {
+  background: #fff;
+  color: #0a0a0c;
+  box-shadow: 0 10px 30px rgba(0, 0, 0, 0.5);
+}
 .fx[data-down] {
   transform: scale(var(--ps));
   transition:
@@ -3427,6 +3469,63 @@ body[data-player] .nav-search {
   from {
     opacity: 0;
     transform: translate(-50%, -8px);
+  }
+}
+
+/* ---- surf picker: Up and Down step it, it tunes once they stop (as on Apple TV) ---- */
+.surf {
+  position: absolute;
+  top: 50%;
+  left: max(var(--inset), env(safe-area-inset-left));
+  display: grid;
+  gap: 8px;
+  width: min(86vw, 420px);
+  padding: 14px;
+  border-radius: 24px;
+  background: rgba(24, 24, 28, 0.62);
+  -webkit-backdrop-filter: var(--glass-blur);
+  backdrop-filter: var(--glass-blur);
+  box-shadow: var(--rim), var(--shadow-lift);
+  transform: translateY(-50%);
+  pointer-events: none;
+  animation: surf-in 200ms var(--ease);
+  z-index: 3;
+}
+.surf[hidden] {
+  display: none;
+}
+.surf-arrow {
+  display: grid;
+  place-items: center;
+  color: var(--text-3);
+}
+.surf-arrow[data-on] {
+  color: var(--text);
+}
+.surf-row {
+  position: relative;
+  display: grid;
+  grid-template-columns: 42px minmax(0, 1fr);
+  align-items: center;
+  gap: 12px;
+  padding: 8px 10px 8px 8px;
+  border-radius: 14px;
+  opacity: 0.55;
+}
+.surf-row[aria-current] {
+  background: rgba(255, 255, 255, 0.12);
+  box-shadow: inset 0 0 0 1px rgba(255, 255, 255, 0.22);
+  opacity: 1;
+}
+.surf-row .dr-live {
+  position: absolute;
+  top: 8px;
+  right: 10px;
+}
+@keyframes surf-in {
+  from {
+    opacity: 0;
+    transform: translate(-8px, -50%);
   }
 }
 

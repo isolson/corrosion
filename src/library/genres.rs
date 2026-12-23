@@ -88,7 +88,7 @@ impl Rules {
         })
     }
 
-    fn pick(&self, item: &Item) -> &str {
+    fn pick(&self, item: &Item) -> Option<&str> {
         let d = &item.data;
         let name = d["Name"].as_str().unwrap_or_default();
         let (key, inferred) = title(name);
@@ -96,10 +96,10 @@ impl Rules {
         if let Some(entries) = self.titles.get(&(item.kind().into(), key)) {
             if let Some(y) = year {
                 if let Some(g) = entries.get(&y) {
-                    return g;
+                    return Some(g);
                 }
             } else if entries.len() == 1 {
-                return entries.values().next().unwrap();
+                return entries.values().next().map(String::as_str);
             }
         }
         let tags = d["Genres"]
@@ -109,46 +109,37 @@ impl Rules {
             .filter_map(V::as_str)
             .map(search::fold)
             .collect::<Vec<_>>();
-        let text = format!(
-            " {} {} ",
-            search::fold(name),
-            search::fold(d["Overview"].as_str().unwrap_or_default())
-        );
+        let fields = [name, d["Overview"].as_str().unwrap_or_default()]
+            .map(|field| format!(" {} ", search::fold(field)));
         for rule in &self.rules {
             if rule.all.iter().all(|t| tags.contains(t))
                 && ((rule.any.is_empty() && rule.phrases.is_empty())
                     || rule.any.iter().any(|t| tags.contains(t))
-                    || rule
-                        .phrases
-                        .iter()
-                        .any(|p| text.contains(&format!(" {p} "))))
+                    || rule.phrases.iter().any(|p| {
+                        let phrase = format!(" {p} ");
+                        fields.iter().any(|field| field.contains(&phrase))
+                    }))
             {
-                return &rule.genre;
+                return Some(&rule.genre);
             }
         }
-        &self.fallback
+        None
     }
 
     pub(crate) fn retain_movie_genres(&self, items: &mut [Item], prev: &[Item]) {
         let mut known = Map::new();
         for old in prev.iter().filter(|i| i.kind() == "Movie") {
-            let Some(g) = old.data["Genres"][0]
-                .as_str()
-                .filter(|g| *g != self.fallback)
-            else {
-                continue;
-            };
             let key = old.path.with_extension("");
             known
                 .entry(key)
                 .and_modify(|v| *v = None)
-                .or_insert(Some((old, g)));
+                .or_insert(Some(old));
         }
         for item in items
             .iter_mut()
             .filter(|i| i.kind() == "Movie" && i.data["Genres"][0].is_null())
         {
-            let Some(Some((old, g))) = known.get(&item.path.with_extension("")) else {
+            let Some(Some(old)) = known.get(&item.path.with_extension("")) else {
                 continue;
             };
             let before = &old.data["ProductionYear"];
@@ -157,7 +148,19 @@ impl Rules {
                 && title(old.data["Name"].as_str().unwrap_or_default()).0
                     == title(item.data["Name"].as_str().unwrap_or_default()).0
             {
-                item.genre_hint = Some((*g).to_owned());
+                item.genre_hint = if old
+                    .path
+                    .extension()
+                    .unwrap_or_default()
+                    .eq_ignore_ascii_case(item.path.extension().unwrap_or_default())
+                {
+                    old.genre_hint.clone()
+                } else {
+                    old.data["Genres"][0]
+                        .as_str()
+                        .filter(|g| *g != self.fallback)
+                        .map(str::to_owned)
+                };
             }
         }
     }
@@ -168,13 +171,14 @@ impl Rules {
             .iter_mut()
             .filter(|i| matches!(i.kind(), "Movie" | "Series"))
         {
-            let g = self.pick(item);
-            if g == self.fallback
+            let pick = self.pick(item);
+            if pick.is_none()
                 && let Some(hint) = item.genre_hint.clone()
             {
                 item.set_genre(&hint);
                 continue;
             }
+            let g = pick.unwrap_or(&self.fallback);
             if item.kind() == "Series" {
                 series.insert(item.key.clone(), g);
             }

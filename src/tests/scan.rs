@@ -1615,12 +1615,22 @@ fn genre_remux_without_original_sidecar_reuses_last_pick_until_metadata_returns(
     app.scan_now();
     check_genre(&app, "Movie", "Mystery");
     let new = old.with_extension("mp4");
+    fs::remove_file(old.with_extension("nfo")).unwrap();
     fs::rename(old, d.path().join("original.mkv")).unwrap();
     fixture("h264-aac.mp4", &new);
     app.scan_now();
     check_genre(&app, "Movie", "Mystery");
     let warm = Server::new(genre_config(d.path()));
     check_genre(&warm, "Movie", "Mystery");
+    warm.scan_now();
+    check_genre(&warm, "Movie", "Mystery");
+
+    let mut cfg = genre_config(d.path());
+    cfg.genre_rules = library::genres::Rules::parse(
+        br#"{"overrides":[],"assignments":[{"kind":"Movie","title":"Example","year":2022,"genre":"Other"}],"rules":[],"fallback":"Other"}"#,
+    );
+    check_genre(&Server::new(cfg), "Movie", "Other");
+
     fs::write(
         new.with_extension("nfo"),
         "<movie><genre>Comedy</genre></movie>",
@@ -1628,4 +1638,20 @@ fn genre_remux_without_original_sidecar_reuses_last_pick_until_metadata_returns(
     .unwrap();
     warm.scan_now();
     check_genre(&warm, "Movie", "Comedy");
+}
+
+#[test]
+fn genre_tag_loss_on_same_path_and_split_phrase_use_fallback() {
+    let d = tempfile::tempdir().unwrap();
+    let movie = d.path().join("Movies/Private.mkv");
+    fixture("dual.mkv", &movie);
+    let nfo = movie.with_extension("nfo");
+    fs::write(&nfo, "<movie><genre>Comedy</genre></movie>").unwrap();
+    let app = Server::new(genre_config(d.path()));
+    app.scan_now();
+    check_genre(&app, "Movie", "Comedy");
+
+    fs::write(&nfo, "<movie><plot>Detective investigates</plot></movie>").unwrap();
+    app.scan_now();
+    check_genre(&app, "Movie", "Unclassified");
 }

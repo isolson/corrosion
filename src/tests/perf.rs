@@ -12,18 +12,7 @@ fn synthetic_item(
     rating_score: u32,
     modified_secs: u64,
 ) -> library::Item {
-    let modified = std::time::UNIX_EPOCH + Duration::from_secs(modified_secs);
-    serde_json::from_value(json!({
-        "path": path,
-        "root": root,
-        "key": key,
-        "data": data,
-        "images": images,
-        "subs": {},
-        "rating": { "Known": rating_score },
-        "modified": modified,
-    }))
-    .unwrap()
+    library::Item::from_synthetic(root, path, key, data, images, rating_score, modified_secs)
 }
 
 fn build_10k_catalog(

@@ -4,13 +4,11 @@ async fn dual_audio(audio: V) -> (Site, String) {
     let s = Site::new(json!({})).await;
     let k = s.movie().await["Id"].as_str().unwrap().to_owned();
     let mut items = s.app.items.read().unwrap().to_vec();
-    for it in items.iter_mut().filter(|it| it.data()["Id"] == k.as_str()) {
-        let source = &mut it.data_mut()["MediaSources"][0];
-        source["Container"] = json!("mp4");
+    for it in items.iter_mut().filter(|it| it.key == k) {
         let mut streams =
             vec![json!({"Type":"Video","Index":0,"Codec":"h264","Width":1920,"Height":1080})];
         streams.extend(audio.as_array().unwrap().iter().cloned());
-        source["MediaStreams"] = json!(streams);
+        it.set_test_media("mp4", &streams);
     }
     *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(items));
     (s, format!("/Items/{k}/PlaybackInfo"))
@@ -105,14 +103,15 @@ async fn dolby_vision(range: &str) -> (Site, String) {
     let s = Site::new(json!({})).await;
     let k = s.movie().await["Id"].as_str().unwrap().to_owned();
     let mut items = s.app.items.read().unwrap().to_vec();
-    for it in items.iter_mut().filter(|it| it.data()["Id"] == k.as_str()) {
-        let source = &mut it.data_mut()["MediaSources"][0];
-        source["Container"] = json!("mp4");
-        source["MediaStreams"] = json!([
-            {"Type":"Video","Index":0,"Codec":"hevc","CodecTag":"dvh1","Width":3840,"Height":1600,
-             "VideoRange":"HDR","VideoRangeType":range},
-            {"Type":"Audio","Index":1,"Codec":"eac3","Channels":6}
-        ]);
+    for it in items.iter_mut().filter(|it| it.key == k) {
+        it.set_test_media(
+            "mp4",
+            &[
+                json!({"Type":"Video","Index":0,"Codec":"hevc","CodecTag":"dvh1","Width":3840,"Height":1600,
+                 "VideoRange":"HDR","VideoRangeType":range}),
+                json!({"Type":"Audio","Index":1,"Codec":"eac3","Channels":6}),
+            ],
+        );
     }
     *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(items));
     (s, format!("/Items/{k}/PlaybackInfo"))

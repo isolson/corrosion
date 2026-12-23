@@ -880,6 +880,312 @@ async fn transparent_artwork_keeps_alpha_in_every_format() {
     }
 }
 
+// List routes keep MediaSources, MediaStreams and Chapters even when clients
+// pass a narrow `Fields` query (such as installed Apple builds' catalogFields).
+#[tokio::test]
+async fn list_routes_preserve_media_streams_and_chapters_with_fields_query() {
+    let s = Site::new(json!({})).await;
+    let movie_path = s._dir.path().join("Movies/chaptered.mp4");
+    fs::copy("tests/fixtures/h264-aac-chapters.mp4", &movie_path).unwrap();
+    fs::write(
+        s._dir.path().join("Movies/chaptered.en.srt"),
+        "1\n00:00:01,000 --> 00:00:02,000\nHello\n",
+    )
+    .unwrap();
+    let ep_dir = s._dir.path().join("Shows/Test Show/Season 01");
+    fs::create_dir_all(&ep_dir).unwrap();
+    fs::copy(
+        "tests/fixtures/h264-aac-chapters.mp4",
+        ep_dir.join("Test Show S01E01.mp4"),
+    )
+    .unwrap();
+    s.app.scan_now();
+
+    let fields = "Fields=Overview,Genres,DateCreated";
+    let list = s
+        .get(&format!(
+            "/Items?IncludeItemTypes=Movie&Recursive=true&searchTerm=chaptered&{fields}"
+        ))
+        .await;
+    let movie = &list["Items"][0];
+    assert!(movie["MediaSources"].is_array());
+    assert!(
+        movie["MediaStreams"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .any(|st| st["Type"] == "Subtitle" && st["Language"] == "en")
+    );
+    assert!(movie["Chapters"].as_array().unwrap().len() >= 2);
+
+    let latest = s
+        .get(&format!("/Items/Latest?IncludeItemTypes=Movie&{fields}"))
+        .await;
+    let latest_movie = latest
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|i| i["Id"] == movie["Id"])
+        .unwrap();
+    assert!(latest_movie["Chapters"].as_array().unwrap().len() >= 2);
+    assert!(!latest_movie["MediaStreams"].as_array().unwrap().is_empty());
+
+    let series_id = s
+        .get(&format!(
+            "/Items?IncludeItemTypes=Series&Recursive=true&searchTerm=Test%20Show&{fields}"
+        ))
+        .await["Items"][0]["Id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let eps = s
+        .get(&format!("/Shows/{series_id}/Episodes?{fields}"))
+        .await;
+    let ep = &eps["Items"][0];
+    assert!(ep["Chapters"].as_array().unwrap().len() >= 2);
+    assert!(!ep["MediaStreams"].as_array().unwrap().is_empty());
+
+    let next_up = s
+        .get(&format!("/Shows/NextUp?SeriesId={series_id}&{fields}"))
+        .await;
+    let next_ep = &next_up["Items"][0];
+    assert!(next_ep["Chapters"].as_array().unwrap().len() >= 2);
+    assert!(!next_ep["MediaStreams"].as_array().unwrap().is_empty());
+}
+
+// Large item pages stream valid JSON in bounded chunks instead of one giant buffer.
+#[tokio::test]
+async fn large_item_pages_stream_exact_json_in_bounded_chunks() {
+    use futures_util::StreamExt;
+    let s = Site::new(json!({})).await;
+    let k = s.movie().await["Id"].as_str().unwrap().to_owned();
+    let mut items = s.app.items.read().unwrap().to_vec();
+    let film = items.iter().find(|i| i.key == k).unwrap().clone();
+    for n in 0..240 {
+        let mut it = film.clone();
+        it.key = format!("{n:032x}");
+        it.set_name(format!("Movie {n:03}"));
+        items.push(it);
+    }
+    *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(items));
+    // Mark one item played so custom UserData streams alongside unwatched defaults.
+    expect(s.req("POST", &format!("/PlayedItems/{k}")), 200).await;
+
+    let req = Request::builder()
+        .uri("/Items?IncludeItemTypes=Movie&Recursive=true&SortBy=SortName&Fields=PrimaryImageAspectRatio,Overview")
+        .header("x-emby-token", &s.app.cfg.api_key)
+        .body(Body::empty())
+        .unwrap();
+    let res = handle(State(s.app.clone()), req).await;
+    assert_eq!(res.status(), 200);
+    let chunks: Vec<Bytes> = res
+        .into_body()
+        .into_data_stream()
+        .map(|c| c.unwrap())
+        .collect()
+        .await;
+    assert!(
+        chunks.len() >= 2,
+        "expected chunked JSON, got {}",
+        chunks.len()
+    );
+    for chunk in &chunks {
+        assert!(chunk.len() < 128 << 10, "oversized chunk: {}", chunk.len());
+    }
+    let parsed: V = serde_json::from_slice(&chunks.concat()).unwrap();
+    let list = parsed["Items"].as_array().unwrap();
+    assert_eq!(list.len(), 242);
+    assert_eq!(parsed["TotalRecordCount"], 242);
+    assert_eq!(parsed["StartIndex"], 0);
+    let played = list.iter().find(|i| i["Id"] == k).unwrap();
+    assert_eq!(played["UserData"]["Played"], true);
+    assert!(played["MediaSources"].is_array());
+}
+
+// Large pages (>64 items) preserve exact item identity even when duplicate keys
+// exist with different parental ratings, matching smaller pages at Limit=64 vs 65.
+#[tokio::test]
+async fn large_pages_preserve_parental_identity_with_duplicate_keys() {
+    let s = Site::new(json!({})).await;
+    let base_item = s.movie().await;
+    let dup_key = "d0000000000000000000000000000001".to_owned();
+    let root = s._dir.path().join("Movies");
+    let blocked = library::Item::from_synthetic(
+        &root,
+        &root.join("blocked.mp4"),
+        dup_key.clone(),
+        json!({
+            "Id": dup_key, "Name": "Blocked Duplicate", "Type": "Movie", "IsFolder": false,
+            "ParentId": base_item["ParentId"], "OfficialRating": "R", "Genres": [],
+            "Overview": "", "ImageTags": {}, "MediaStreams": [], "MediaSources": []
+        }),
+        Map::new(),
+        17,
+        10,
+    );
+    let allowed = library::Item::from_synthetic(
+        &root,
+        &root.join("allowed.mp4"),
+        dup_key.clone(),
+        json!({
+            "Id": dup_key, "Name": "Allowed Duplicate", "Type": "Movie", "IsFolder": false,
+            "ParentId": base_item["ParentId"], "OfficialRating": "G", "Genres": [],
+            "Overview": "", "ImageTags": {}, "MediaStreams": [], "MediaSources": []
+        }),
+        Map::new(),
+        0,
+        20,
+    );
+    let mut items = vec![blocked];
+    for n in 0..64 {
+        let key = format!("{n:032x}");
+        items.push(library::Item::from_synthetic(
+            &root,
+            &root.join(format!("m{n:02}.mp4")),
+            key.clone(),
+            json!({
+                "Id": key, "Name": format!("Kid Movie {n:02}"), "Type": "Movie", "IsFolder": false,
+                "ParentId": base_item["ParentId"], "OfficialRating": "G", "Genres": [],
+                "Overview": "", "ImageTags": {}, "MediaStreams": [], "MediaSources": []
+            }),
+            Map::new(),
+            0,
+            100 + n as u64,
+        ));
+    }
+    items.push(allowed);
+    *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(items));
+
+    let kid = super::clients::capped(&s, "Kid", 7).await;
+    let fetch = |limit: usize| {
+        let req = s
+            .public(
+                "GET",
+                &format!(
+                    "/Items?IncludeItemTypes=Movie&Recursive=true&SortBy=SortName&Limit={limit}"
+                ),
+            )
+            .header("x-emby-token", &kid);
+        value(req)
+    };
+    let page64 = fetch(64).await;
+    let page65 = fetch(65).await;
+    assert_eq!(page64["TotalRecordCount"], 65);
+    assert_eq!(page65["TotalRecordCount"], 65);
+    let names64: Vec<&str> = page64["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["Name"].as_str().unwrap())
+        .collect();
+    let names65: Vec<&str> = page65["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["Name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names64[0], "Allowed Duplicate");
+    assert_eq!(names65[0], "Allowed Duplicate");
+    assert!(!names65.contains(&"Blocked Duplicate"));
+    assert_eq!(&names65[..64], &names64[..]);
+}
+
+// Secondary scalar sort fields (Container, Id) work and numeric sorting with
+// missing values at the start, middle and end maintains a strict total order.
+#[tokio::test]
+async fn scalar_sort_fields_and_missing_numeric_sort_keys_stay_consistent() {
+    let s = Site::new(json!({})).await;
+    let parent = s.movie().await["ParentId"].clone();
+    let root = s._dir.path().join("Movies");
+    let mk = |id: &str, name: &str, container: &str, year: Option<u32>| {
+        library::Item::from_synthetic(
+            &root,
+            &root.join(format!("{id}.{container}")),
+            id.into(),
+            json!({
+                "Id": id, "Name": name, "Type": "Movie", "IsFolder": false,
+                "ParentId": parent, "ProductionYear": year, "Genres": [],
+                "Overview": "", "OfficialRating": "", "ImageTags": {},
+                "MediaStreams": [],
+                "MediaSources": [{
+                    "Id": id, "Container": container, "Size": 100, "RunTimeTicks": 1000,
+                    "MediaStreams": []
+                }]
+            }),
+            Map::new(),
+            0,
+            10,
+        )
+    };
+    *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(vec![
+        mk("id-c", "C", "webm", None),
+        mk("id-a", "A", "mp4", Some(2024)),
+        mk("id-d", "D", "mkv", None),
+        mk("id-b", "B", "mp4", Some(1990)),
+        mk("id-e", "E", "avi", None),
+    ]));
+
+    let by_container = s
+        .get("/Items?IncludeItemTypes=Movie&Recursive=true&SortBy=Container,SortName&SortOrder=Ascending")
+        .await;
+    let names: Vec<&str> = by_container["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["Name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["E", "D", "A", "B", "C"]);
+
+    let by_year = s
+        .get("/Items?IncludeItemTypes=Movie&Recursive=true&SortBy=ProductionYear&SortOrder=Ascending")
+        .await;
+    let years: Vec<Option<u64>> = by_year["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["ProductionYear"].as_u64())
+        .collect();
+    assert_eq!(years, [None, None, None, Some(1990), Some(2024)]);
+
+    let by_id = s
+        .get("/Items?IncludeItemTypes=Movie&Recursive=true&SortBy=Id&SortOrder=Descending")
+        .await;
+    let ids: Vec<&str> = by_id["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["Id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["id-e", "id-d", "id-c", "id-b", "id-a"]);
+}
+
+// Streamed large pages frame cleanly over HTTP/1.1 keep-alive with StartIndex,
+// Unicode/escaped titles and follow-up requests on the same connection.
+#[tokio::test]
+async fn streamed_pages_work_over_http11_keep_alive() {
+    let s = Site::new(json!({})).await;
+    let k = s.movie().await["Id"].as_str().unwrap().to_owned();
+    let mut items = s.app.items.read().unwrap().to_vec();
+    let film = items.iter().find(|i| i.key == k).unwrap().clone();
+    for n in 0..160 {
+        let mut it = film.clone();
+        it.key = format!("{n:032x}");
+        it.set_name(format!("Fïlm \"{n:03}\" \\ café"));
+        items.push(it);
+    }
+    *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(items));
+
+    let page = s
+        .get("/Items?IncludeItemTypes=Movie&Recursive=true&SortBy=SortName&StartIndex=10&Limit=120")
+        .await;
+    assert_eq!(page["TotalRecordCount"], 162);
+    assert_eq!(page["StartIndex"], 10);
+    assert_eq!(page["Items"].as_array().unwrap().len(), 120);
+    // Reuse the same keep-alive HTTP client for a follow-up request.
+    let health = s.get("/health").await;
+    assert_eq!(health["scanning"], false);
+}
+
 // Small reads cost a thread hop each and capped a stream near 3 Gbps.
 #[tokio::test]
 async fn files_stream_in_large_chunks_with_exact_ranges() {

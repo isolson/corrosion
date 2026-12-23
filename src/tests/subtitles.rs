@@ -527,16 +527,11 @@ async fn an_older_index_serves_at_once_and_the_scan_adds_delivery_urls() {
     // Older probes and items lack every field this change adds.
     let strip = |streams: &mut V| {
         for s in streams.as_array_mut().into_iter().flatten() {
-            let s = s.as_object_mut().unwrap();
-            if s.get("IsExternal") == Some(&json!(false)) {
-                for k in [
-                    "DeliveryUrl",
-                    "DeliveryMethod",
-                    "IsExternal",
-                    "IsTextSubtitleStream",
-                ] {
-                    s.remove(k);
-                }
+            if let Some(extra) = s.get_mut("extra").and_then(V::as_object_mut)
+                && extra.get("is_external") == Some(&json!(false))
+            {
+                extra.remove("is_external");
+                extra.remove("is_text_subtitle");
             }
         }
     };
@@ -545,9 +540,10 @@ async fn an_older_index_serves_at_once_and_the_scan_adds_delivery_urls() {
         strip(&mut probe["streams"]);
     }
     for item in saved["items"].as_array_mut().unwrap() {
-        strip(&mut item["data"]["MediaStreams"]);
-        if let Some(source) = item["data"]["MediaSources"].get_mut(0) {
-            strip(&mut source["MediaStreams"]);
+        if let Some(media) = item.get_mut("media").and_then(V::as_object_mut)
+            && let Some(streams) = media.get_mut("streams")
+        {
+            strip(streams);
         }
     }
     fs::write(&path, serde_json::to_vec(&saved).unwrap()).unwrap();
@@ -603,4 +599,70 @@ async fn a_parental_cap_hides_embedded_subtitles() {
     let token = super::clients::capped(&s, "Kid", 10).await;
     expect(s.public("GET", url).header("x-emby-token", token), 404).await;
     assert_eq!(passes(&s), 0);
+}
+
+// Non-AV Matroska tracks (such as Metadata) stay in MediaStreams so subtitle
+// delivery indices keep matching the container's real track order.
+#[tokio::test]
+async fn matroska_metadata_track_preserves_embedded_subtitle_indices() {
+    let track = |n: u8, kind: u8, codec: &str, extra: &[Vec<u8>]| {
+        let head = [
+            el(&[0xD7], &[n]),
+            el(&[0x83], &[kind]),
+            el(&[0x86], codec.as_bytes()),
+        ];
+        el(&[0xAE], &[&head[..], extra].concat().concat())
+    };
+    let tracks = [
+        track(
+            1,
+            1,
+            "V_VP9",
+            &[el(
+                &[0xE0],
+                &[el(&[0xB0], &[64]), el(&[0xBA], &[36])].concat(),
+            )],
+        ),
+        track(2, 0x21, "M_CUSTOM", &[]),
+        track(3, 0x11, "S_TEXT/UTF8", &[el(&[0x22, 0xB5, 0x9C], b"eng")]),
+        track(4, 0x11, "S_TEXT/UTF8", &[el(&[0x22, 0xB5, 0x9C], b"fre")]),
+    ]
+    .concat();
+    let cluster = [
+        el(&[0xE7], &[0]),
+        el(&[0xA3], &block(1, 0, &[0x55; 64])),
+        group(3, 500, b"English line", 1000),
+        group(4, 500, b"Ligne francaise", 1000),
+    ]
+    .concat();
+    let segment = [
+        el(
+            &[0x15, 0x49, 0xA9, 0x66],
+            &el(&[0x2A, 0xD7, 0xB1], &1_000_000u32.to_be_bytes()),
+        ),
+        el(&[0x16, 0x54, 0xAE, 0x6B], &tracks),
+        el(&[0x1F, 0x43, 0xB6, 0x75], &cluster),
+    ]
+    .concat();
+    let bytes = [
+        el(&[0x1A, 0x45, 0xDF, 0xA3], &[]),
+        el(&[0x18, 0x53, 0x80, 0x67], &segment),
+    ]
+    .concat();
+
+    let s = Site::new(json!({})).await;
+    fs::write(s._dir.path().join("Movies/meta-tracks.mkv"), bytes).unwrap();
+    s.app.scan_now();
+    let film = item(&s, "meta-tracks").await;
+    let streams = film["MediaStreams"].as_array().unwrap();
+    assert_eq!(streams.len(), 4);
+    assert_eq!(streams[1]["Type"], "Metadata");
+    assert_eq!(streams[2]["Index"], 2);
+    assert_eq!(streams[2]["Language"], "eng");
+    assert_eq!(streams[3]["Index"], 3);
+    assert_eq!(streams[3]["Language"], "fre");
+    let eng = get(&s, &streams[2]["DeliveryUrl"]).await;
+    let fre = get(&s, &streams[3]["DeliveryUrl"]).await;
+    assert!(eng.contains("English line"), "{eng}");
+    assert!(fre.contains("Ligne francaise"), "{fre}");
 }

@@ -11,15 +11,15 @@
 |---|---:|---:|
 | Static Linux x86-64 musl release | 17.5 MB | 9.1 MB |
 | Cold start to HTTP 200 on `GET /health` | ~7 ms | ~7 ms |
-| Idle resident memory | 9.7 MiB | 8.6 MiB |
+| Idle resident memory (empty library) | 9.7 MiB | 8.6 MiB |
 
 The server is **9,315 lines of production Rust**, plus **10,149 lines of web UI**.
-Startup and memory are macOS medians with an empty library; a real scan adds startup time.
+Startup and memory are macOS medians with an empty library; a real library adds startup scan time and resident memory for the catalog index and artwork cache.
 Exact figures and the procedure are under [Reproduce the measurements](#reproduce-the-measurements).
 
 ## Why Corrosion
 
-Most home media servers are built around the hard case: a file the player can't handle, so FFmpeg rewrites it in real time while you watch. That machinery is what makes them large. Corrosion bets on the other case. If your TV already decodes your files, the server only needs to check the device profile, hand out byte ranges for seeking and remember where everyone stopped. That fits in one static Rust executable that starts in milliseconds and idles under 10 MiB, with no FFmpeg, no temporary media files and nothing to clean up.
+Most home media servers are built around the hard case: a file the player can't handle, so FFmpeg rewrites it in real time while you watch. That machinery is what makes them large. Corrosion bets on the other case. If your TV already decodes your files, the server only needs to check the device profile, hand out byte ranges for seeking and remember where everyone stopped. That fits in one static Rust executable that starts in milliseconds and idles under 10 MiB with an empty library, with no FFmpeg, no temporary media files and nothing to clean up.
 
 Files that don't fit get fixed once, not on every play. A remux at idle priority during off-peak hours swaps the container and audio track, and from then on the file direct-plays everywhere. Anything that truly needs transcoding stays on Jellyfin, which keeps running beside Corrosion on its own port.
 
@@ -167,7 +167,7 @@ The exact figures behind the summary table:
 |---|---:|---:|
 | Static Linux x86-64 musl release | 17,464,408 bytes | 9,111,280 bytes |
 | Cold start to HTTP 200 on `GET /health` | 6.971 ms | 6.796 ms |
-| Idle resident memory | 9,904 KiB | 8,816 KiB |
+| Idle resident memory (empty library) | 9,904 KiB | 8,816 KiB |
 
 Use Rust 1.100.1, the checked-in lockfile and the standard release profile. Keep the binaries unstripped.
 On x86-64 Linux, install a C compiler and `musl-tools`. The reported build used the Rust linker and Zig 0.15.2 as the cross C toolchain on macOS.

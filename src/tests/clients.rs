@@ -780,7 +780,6 @@ async fn stubs_and_unknown_routes_skip_the_catalog() {
     for n in 0..20_000 {
         let mut it = film.clone();
         it.key = format!("{n:032x}");
-        it.data_mut()["Id"] = json!(it.key);
         items.push(it);
     }
     *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(items));
@@ -879,8 +878,7 @@ async fn items_random_limit_300_is_not_capped_at_100() {
     for n in 0..320 {
         let mut it = film.clone();
         it.key = format!("{n:032x}");
-        it.data_mut()["Id"] = json!(it.key);
-        it.data_mut()["Name"] = json!(format!("Title {n:03}"));
+        it.set_name(format!("Title {n:03}"));
         items.push(it);
     }
     *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(items));
@@ -911,8 +909,7 @@ async fn items_random_with_seed_orders_by_rank_and_pages_consistently() {
     for n in 0..25 {
         let mut it = film.clone();
         it.key = format!("m{n:02}");
-        it.data_mut()["Id"] = json!(it.key);
-        it.data_mut()["Name"] = json!(format!("Title {n:02}"));
+        it.set_name(format!("Title {n:02}"));
         items.push(it);
     }
     *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(items));

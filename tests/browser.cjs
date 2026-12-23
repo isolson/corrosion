@@ -183,6 +183,26 @@ async function regressions({ browser, origin, state, vodOnly }) {
     });
   const top = (page) => page.locator('[data-ui="search-top"] strong');
 
+  // A tab tap answers at once while the library loads: the pill moves and the old screen dims.
+  {
+    const { page, close } = await open(1000);
+    await page.click('[data-tab="Account"]');
+    await page.locator('[data-ui="account"]').waitFor();
+    let release;
+    const gate = new Promise((resolve) => (release = resolve));
+    await page.route(/\/Items\?Recursive=true&SortBy=SortName&/, async (route) => {
+      await gate;
+      await route.continue();
+    });
+    await page.click('[data-tab="Movie"]');
+    assert.equal(await page.getAttribute('[data-tab="Movie"]', "aria-current"), "page");
+    assert.equal(await page.getAttribute("#stage", "aria-busy"), "true");
+    release();
+    await page.locator("#browse").waitFor();
+    await page.waitForFunction(() => !document.getElementById("stage").hasAttribute("aria-busy"));
+    await close();
+  }
+
   // Search without Live TV: no guide request, a stale response never wins, keys work.
   const quiet = await open(1280, hideLive);
   {

@@ -412,9 +412,12 @@ const NOISE: [&str; 17] = [
     "480p", "576p", "720p", "1080p", "2160p", "4k", "bluray", "blu-ray", "bdrip", "brrip", "webdl",
     "web-dl", "webrip", "hdtv", "dvdrip", "hevc", "remux",
 ];
-// A display title from a release file name: dots and underscores become
-// spaces, and the release tail (resolution, source, codec) is cut.
-fn clean_title(stem: &str) -> String {
+// A display title and year from a release file name: dots and underscores
+// become spaces, and the release tail (resolution, source, codec, and Radarr
+// quality tags such as Bluray-1080p) is cut. A closing "(2010)" is the year;
+// a bare closing year counts only when a release tail followed it, so
+// "Blade Runner 2049" keeps its number.
+fn clean_title(stem: &str) -> (String, Option<u32>) {
     let spaced = if stem.contains(' ') {
         stem.to_owned()
     } else {
@@ -424,12 +427,35 @@ fn clean_title(stem: &str) -> String {
     let noise = |w: &&str| {
         let w = w.to_ascii_lowercase();
         let w = w.trim_matches(|c: char| !c.is_ascii_alphanumeric());
-        NOISE.contains(&w) || matches!(w, "x264" | "x265" | "h264" | "h265" | "10bit")
+        w.split('-').any(|part| {
+            NOISE.contains(&part) || matches!(part, "x264" | "x265" | "h264" | "h265" | "10bit")
+        })
     };
     let end = words.iter().position(noise).unwrap_or(words.len());
-    match words[..end].join(" ") {
-        t if t.is_empty() => stem.to_owned(),
-        t => t,
+    let mut kept = &words[..end];
+    let year = |w: &str, bare: bool| {
+        let digits = if bare {
+            w
+        } else {
+            w.strip_prefix(['(', '['])?.strip_suffix([')', ']'])?
+        };
+        (digits.len() == 4 && digits.bytes().all(|b| b.is_ascii_digit()))
+            .then(|| digits.parse::<u32>().ok())
+            .flatten()
+            .filter(|y| YEARS.contains(&(*y as i32)))
+    };
+    let mut found = None;
+    if let [rest @ .., last] = kept
+        && !rest.is_empty()
+        && let Some(y) = year(last, false)
+            .or_else(|| year(last, end < words.len()).filter(|_| end < words.len()))
+    {
+        found = Some(y);
+        kept = rest;
+    }
+    match kept.join(" ") {
+        t if t.is_empty() => (stem.to_owned(), None),
+        t => (t, found),
     }
 }
 // (season, episode) from S01E02, s01e02 or 1x02 in a file name.
@@ -618,8 +644,11 @@ fn build(
             .or(imported.map(String::as_str).filter(|s| !s.is_empty()))
             .map(str::to_owned)
     };
-    let fallback = if folder {
-        p.file_name().unwrap_or_default().to_string_lossy().into()
+    let (fallback, file_year) = if folder {
+        (
+            p.file_name().unwrap_or_default().to_string_lossy().into(),
+            None,
+        )
     } else {
         clean_title(stem(p))
     };
@@ -637,7 +666,9 @@ fn build(
     let year = num("year")
         .filter(valid)
         .or(found.and_then(|m| m.year).filter(valid))
-        .or(premiered.map(|d| d.year() as u32));
+        .or(premiered.map(|d| d.year() as u32))
+        // A Radarr-style file name, "Little Fockers (2010) Bluray-1080p", is the last resort for a movie.
+        .or(file_year.filter(|_| kind == "Movie"));
     let premiere = premiered
         .or(year.and_then(|y| chrono::NaiveDate::from_ymd_opt(y as i32, 1, 1)))
         .map(|d| format!("{}T00:00:00.0000000Z", d.format("%Y-%m-%d")));
@@ -3440,14 +3471,41 @@ mod tests {
     #[test]
     fn release_names_give_clean_titles_and_episode_numbers() {
         for (stem, title) in [
-            ("The.Movie.2020.1080p.BluRay.x264-GROUP", "The Movie 2020"),
-            ("Show_S01E02_Title_2160p_WEBDL_HEVC", "Show S01E02 Title"),
-            ("Some Movie (1999) 720p", "Some Movie (1999)"),
-            ("Mr. Smith Goes (1939)", "Mr. Smith Goes (1939)"),
-            ("Film", "Film"),
-            ("1080p", "1080p"),
+            (
+                "The.Movie.2020.1080p.BluRay.x264-GROUP",
+                ("The Movie", Some(2020)),
+            ),
+            (
+                "Show_S01E02_Title_2160p_WEBDL_HEVC",
+                ("Show S01E02 Title", None),
+            ),
+            ("Some Movie (1999) 720p", ("Some Movie", Some(1999))),
+            ("Mr. Smith Goes (1939)", ("Mr. Smith Goes", Some(1939))),
+            (
+                "Little Fockers (2010) Bluray-1080p",
+                ("Little Fockers", Some(2010)),
+            ),
+            ("Spider-Man (2002) WEBDL-2160p", ("Spider-Man", Some(2002))),
+            (
+                "The Lego Movie (2014) Remux-1080p Proper",
+                ("The Lego Movie", Some(2014)),
+            ),
+            ("Blade Runner 2049", ("Blade Runner 2049", None)),
+            (
+                "Blade Runner 2049 (2017) Bluray-2160p",
+                ("Blade Runner 2049", Some(2017)),
+            ),
+            (
+                "2001 A Space Odyssey (1968)",
+                ("2001 A Space Odyssey", Some(1968)),
+            ),
+            ("1917", ("1917", None)),
+            ("(2010)", ("(2010)", None)),
+            ("Film", ("Film", None)),
+            ("1080p", ("1080p", None)),
         ] {
-            assert_eq!(clean_title(stem), title, "{stem}");
+            let (want, year) = title;
+            assert_eq!(clean_title(stem), (want.to_owned(), year), "{stem}");
         }
         for (stem, numbers) in [
             ("Show.S01E02.Title", Some((1, 2))),

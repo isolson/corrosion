@@ -88,9 +88,15 @@ public struct ClientIdentity: Hashable, Sendable {
     }
 
     /// `MediaBrowser Client="…", Device="…", DeviceId="…", Version="…", Token="…"`.
+    /// Values are printable ASCII: a server may drop a header with other bytes, token included.
     public func authorizationHeader(token: String?) -> String {
         func q(_ s: String) -> String {
-            "\"" + s.replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
+            let plain = s.folding(options: [.diacriticInsensitive, .widthInsensitive], locale: nil)
+                .replacingOccurrences(of: "[‘’ʼ]", with: "'", options: .regularExpression)
+                .replacingOccurrences(of: "[“”]", with: "\"", options: .regularExpression)
+                .unicodeScalars.filter { (0x20...0x7E).contains($0.value) }
+            return "\"" + String(String.UnicodeScalarView(plain))
+                .replacingOccurrences(of: "\\", with: "\\\\").replacingOccurrences(of: "\"", with: "\\\"") + "\""
         }
         var parts = [
             "Client=\(q(clientName))", "Device=\(q(deviceName))", "DeviceId=\(q(deviceId))", "Version=\(q(version))",

@@ -472,7 +472,11 @@ const ADMIN: &str = "fe33aa1c45244eff8b212fe6dbd319cb";
 fn browser_fields(h: &HeaderMap) -> Map<String, String> {
     let mut fields = Map::new();
     for name in ["authorization", "x-emby-authorization"] {
-        let Some(raw) = h.get(name).and_then(|x| x.to_str().ok()) else {
+        // Device names such as "Isaac’s Mac mini" arrive as UTF-8, which `to_str` rejects.
+        let Some(raw) = h
+            .get(name)
+            .and_then(|x| std::str::from_utf8(x.as_bytes()).ok())
+        else {
             continue;
         };
         let Some((scheme, mut rest)) = raw.trim().split_once(char::is_whitespace) else {

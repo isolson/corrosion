@@ -1928,12 +1928,20 @@ impl Subs {
         .map_err(|_| ERR)?
     }
 }
-// PNG always keeps alpha; WebP keeps it only when `alpha` is set.
+// Transparency always survives: a transparent image asked for as JPEG becomes
+// PNG, and PNG and WebP keep alpha. Opaque images drop the alpha channel.
+// Returns the bytes and their MIME type.
 fn art_encode(
-    img: &image::DynamicImage,
+    img: image::DynamicImage,
     format: image::ImageFormat,
-    alpha: bool,
-) -> Result<Vec<u8>> {
+) -> Result<(Vec<u8>, &'static str)> {
+    let alpha = transparent(&img);
+    let (format, mime) = match format {
+        image::ImageFormat::Jpeg if alpha => art_format("png"),
+        image::ImageFormat::WebP => art_format("webp"),
+        image::ImageFormat::Png => art_format("png"),
+        _ => art_format("jpg"),
+    };
     let mut buf = std::io::Cursor::new(vec![]);
     match format {
         // Quality 78 for thumbnails (<= 600px wide), 82 for hero backdrops (> 600px).
@@ -1944,14 +1952,42 @@ fn art_encode(
                 HERO_JPEG_QUALITY
             };
             image::codecs::jpeg::JpegEncoder::new_with_quality(&mut buf, quality)
-                .encode_image(&img.to_rgb8())
+                .encode_image(&img.into_rgb8())
         }
-        image::ImageFormat::Png => img.to_rgba8().write_to(&mut buf, format),
-        _ if alpha => img.to_rgba8().write_to(&mut buf, format),
-        _ => img.to_rgb8().write_to(&mut buf, format),
+        _ if alpha => img.into_rgba8().write_to(&mut buf, format),
+        _ => img.into_rgb8().write_to(&mut buf, format),
     }
     .map_err(|_| ERR)?;
-    Ok(buf.into_inner())
+    Ok((buf.into_inner(), mime))
+}
+// Any pixel not fully opaque, read in place. Blocks of 64 pixels fold their
+// alpha so the scan vectorizes and still stops at the first transparent block.
+fn transparent(img: &image::DynamicImage) -> bool {
+    use image::DynamicImage::*;
+    match img {
+        ImageRgba8(b) => {
+            let (blocks, rest) = b.as_raw().as_chunks::<256>();
+            blocks
+                .iter()
+                .any(|blk| blk.as_chunks::<4>().0.iter().fold(255, |a, p| a & p[3]) < 255)
+                || rest.as_chunks::<4>().0.iter().any(|p| p[3] < 255)
+        }
+        ImageLumaA8(b) => b.as_raw().as_chunks::<2>().0.iter().any(|p| p[1] < 255),
+        ImageRgba16(b) => b
+            .as_raw()
+            .as_chunks::<4>()
+            .0
+            .iter()
+            .any(|p| p[3] < u16::MAX),
+        ImageLumaA16(b) => b
+            .as_raw()
+            .as_chunks::<2>()
+            .0
+            .iter()
+            .any(|p| p[1] < u16::MAX),
+        ImageRgba32F(b) => b.as_raw().as_chunks::<4>().0.iter().any(|p| p[3] < 1.),
+        _ => false,
+    }
 }
 fn art_format(name: &str) -> (image::ImageFormat, &'static str) {
     use image::ImageFormat::*;
@@ -1986,7 +2022,7 @@ impl Art {
     // Concurrent requests for the same key coalesce into one decode.
     #[cfg(feature = "live-tv")]
     pub(crate) async fn logo(&self, k: String, data: Bytes, w: u32, h: u32, fmt: &str) -> Result {
-        let (format, mime) = art_format(fmt);
+        let (format, _) = art_format(fmt);
         let guard = loop {
             match self.enter_flight(&k) {
                 Flight::Hit(res) => return Ok(res),
@@ -2007,9 +2043,9 @@ impl Art {
         self.decodes
             .fetch_add(1, std::sync::atomic::Ordering::SeqCst);
         let (cache, disk) = (self.cache.clone(), self.disk.clone());
-        let data = tokio::task::spawn_blocking(move || {
+        let (mime, data) = tokio::task::spawn_blocking(move || {
             let _permit = permit;
-            let res: Result<Bytes> = (|| {
+            let res: Result<(&'static str, Bytes)> = (|| {
                 let img = art_reader(std::io::Cursor::new(data))
                     .ok_or(MISS)?
                     .decode()
@@ -2019,15 +2055,16 @@ impl Art {
                 } else {
                     img
                 };
-                let encoded = Bytes::from(art_encode(&img, format, true)?);
+                let (encoded, mime) = art_encode(img, format)?;
+                let encoded = Bytes::from(encoded);
                 cache.lock().unwrap().put(k.clone(), mime, encoded.clone());
                 if let Some(disk) = disk {
                     disk.put(&k, &encoded)
                 }
-                Ok(encoded)
+                Ok((mime, encoded))
             })();
             match &res {
-                Ok(encoded) => guard.finish(Ok((mime, encoded.clone()))),
+                Ok(done) => guard.finish(Ok(done.clone())),
                 Err(code) => guard.finish(Err(*code)),
             }
             res
@@ -2053,8 +2090,13 @@ impl Art {
         let out = (!fmt.is_empty()).then(|| art_format(fmt));
         // The source path, size and mtime name its version: a replaced file
         // never reuses an entry. Cached results skip even the header read.
+        // Version 3 drops cached output that flattened transparency. PNG
+        // output and JPEG sources were never flattened, so they keep version 2.
+        let jpeg = matches!(ext(path).as_str(), "jpg" | "jpeg");
+        let png = out.is_some_and(|(f, _)| f == image::ImageFormat::Png);
         let k = hash(&format!(
-            "v2\n{}\n{}\n{}.{}\n{w:?}x{h:?}\n{:?}",
+            "v{}\n{}\n{}\n{}.{}\n{w:?}x{h:?}\n{:?}",
+            if png || jpeg { 2 } else { 3 },
             path.display(),
             meta.len(),
             meta.mtime(),
@@ -2091,7 +2133,7 @@ impl Art {
                 .into_response());
         }
         // Without a requested format, PNG stays PNG and anything else becomes JPEG.
-        let (format, mime) = out.unwrap_or(art_format(match source {
+        let (format, _) = out.unwrap_or(art_format(match source {
             Some(image::ImageFormat::Png) => "png",
             _ => "",
         }));
@@ -2119,27 +2161,32 @@ impl Art {
         #[cfg(test)]
         let gate = self.gate.clone();
         let (cache, disk) = (self.cache.clone(), self.disk.clone());
-        let data = tokio::task::spawn_blocking(move || {
+        let (mime, data) = tokio::task::spawn_blocking(move || {
             // Hold the permit and single-flight guard until the result is cached
             // in memory and on disk, even if the client disconnects.
             let _permit = permit;
             #[cfg(test)]
             let _held = gate.blocking_lock();
-            let res: Result<Bytes> = (|| {
+            let res: Result<(&'static str, Bytes)> = (|| {
                 let img = art_reader(std::io::BufReader::new(file))
                     .ok_or(MISS)?
                     .decode()
                     .map_err(|_| MISS)?;
-                let img = img.resize(tw, th, image::imageops::FilterType::Triangle);
-                let encoded = Bytes::from(art_encode(&img, format, false)?);
+                let img = if tw < sw || th < sh {
+                    img.resize(tw, th, image::imageops::FilterType::Triangle)
+                } else {
+                    img
+                };
+                let (encoded, mime) = art_encode(img, format)?;
+                let encoded = Bytes::from(encoded);
                 cache.lock().unwrap().put(k.clone(), mime, encoded.clone());
                 if let Some(disk) = disk {
                     disk.put(&k, &encoded)
                 }
-                Ok(encoded)
+                Ok((mime, encoded))
             })();
             match &res {
-                Ok(encoded) => guard.finish(Ok((mime, encoded.clone()))),
+                Ok(done) => guard.finish(Ok(done.clone())),
                 Err(code) => guard.finish(Err(*code)),
             }
             res

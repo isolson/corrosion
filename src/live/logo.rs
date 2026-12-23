@@ -359,7 +359,9 @@ impl Logos {
             "jpg" | "jpeg" => "jpeg",
             _ => "png",
         };
-        let k = hash(&format!("logo\n{tag}\n{w}x{h}\n{fmt}"))[..32].to_owned();
+        // Only JPEG output once flattened transparency, so only it gets a new key.
+        let ver = if fmt == "jpeg" { "logo-v2" } else { "logo" };
+        let k = hash(&format!("{ver}\n{tag}\n{w}x{h}\n{fmt}"))[..32].to_owned();
         if let Some(hit) = art.cached(&k).await? {
             return Ok(hit);
         }

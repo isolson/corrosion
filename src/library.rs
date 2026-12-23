@@ -4745,6 +4745,10 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                         "overview" => SortKey::Str(&item.overview),
                         "id" => SortKey::Str(&item.key),
                         "serverid" => SortKey::Str(server_id()),
+                        "parentbackdropitemid" => item
+                            .parent_backdrop
+                            .as_deref()
+                            .map_or(SortKey::None, |(id, _)| SortKey::Str(id)),
                         "parentid" => SortKey::Str(&item.parent_id),
                         "libraryid" => item
                             .library_id

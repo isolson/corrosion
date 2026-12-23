@@ -1090,6 +1090,43 @@ async fn large_pages_preserve_parental_identity_with_duplicate_keys() {
     assert_eq!(&names65[..64], &names64[..]);
 }
 
+#[tokio::test]
+async fn parent_backdrop_sort_orders_episodes_with_missing_backdrops_first() {
+    let s = Site::new(json!({})).await;
+    let root = s._dir.path().join("Shows");
+    let episode = |id: &str, series: &str, backdrop: Option<&str>| {
+        library::Item::from_synthetic(
+            &root,
+            &root.join(format!("{id}.mkv")),
+            id.into(),
+            json!({
+                "Id": id, "Name": id, "Type": "Episode", "SeriesId": series,
+                "ParentId": series, "ParentBackdropItemId": backdrop,
+                "ParentBackdropImageTags": backdrop.map(|_| ["tag"])
+            }),
+            Map::new(),
+            0,
+            10,
+        )
+    };
+    *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(vec![
+        episode("one", "series-b", Some("series-b")),
+        episode("two", "series-a", Some("series-a")),
+        episode("three", "series-b", None),
+    ]));
+
+    let page = s
+        .get("/Items?IncludeItemTypes=Episode&Recursive=true&SortBy=ParentBackdropItemId")
+        .await;
+    let ids: Vec<_> = page["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|item| item["Id"].as_str().unwrap())
+        .collect();
+    assert_eq!(ids, ["three", "two", "one"]);
+}
+
 // Secondary scalar sort fields (Container, Id) work and numeric sorting with
 // missing values at the start, middle and end maintains a strict total order.
 #[tokio::test]

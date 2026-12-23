@@ -520,6 +520,7 @@ struct LivePlayerView: View {
     @Environment(\.dismiss) private var dismiss
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
     enum Focus: Hashable { case stage, drawer, expand }
@@ -746,46 +747,85 @@ struct LivePlayerView: View {
         #endif
     }
 
+    private var isCompactWidth: Bool {
+        #if os(iOS)
+        horizontalSizeClass == .compact
+        #else
+        false
+        #endif
+    }
+
     private var hud: some View {
-        VStack {
-            HStack(alignment: .top) {
-                #if !os(tvOS)
-                Button { close() } label: { Image(systemName: "chevron.left") }
-                    .glassPillStyle()
-                    .accessibilityLabel("Close")
-                #endif
-                channelPill(model.channel, program: model.row?.now)
-                Spacer()
-                #if os(iOS)
-                if model.pip.isPossible {
-                    Button { model.pip.toggle() } label: {
-                        Image(systemName: model.pip.isActive ? "pip.exit" : "pip.enter")
+        VStack(alignment: .leading, spacing: 10) {
+            if isCompactWidth {
+                HStack(spacing: 8) {
+                    #if !os(tvOS)
+                    Button { close() } label: { Image(systemName: "chevron.left") }
+                        .glassPillStyle()
+                        .accessibilityLabel("Close")
+                    #endif
+                    Spacer()
+                    #if os(iOS)
+                    if model.pip.isPossible {
+                        Button { model.pip.toggle() } label: {
+                            Image(systemName: model.pip.isActive ? "pip.exit" : "pip.enter")
+                        }
+                        .glassPillStyle()
+                        .accessibilityLabel(model.pip.isActive ? "Exit Picture in Picture" : "Picture in Picture")
                     }
-                    .glassPillStyle()
-                    .accessibilityLabel(model.pip.isActive ? "Exit Picture in Picture" : "Picture in Picture")
+                    AirPlayButton()
+                        .frame(width: 44, height: 44)
+                        .glass(Circle())
+                        .accessibilityLabel("AirPlay")
+                    #endif
+                    livePill
                 }
-                AirPlayButton()
-                    .frame(width: 44, height: 44)
-                    .glass(Circle())
-                    .accessibilityLabel("AirPlay")
-                #endif
-                livePill
+                channelPill(model.channel, program: model.row?.now)
+            } else {
+                HStack(alignment: .top) {
+                    #if !os(tvOS)
+                    Button { close() } label: { Image(systemName: "chevron.left") }
+                        .glassPillStyle()
+                        .accessibilityLabel("Close")
+                    #endif
+                    channelPill(model.channel, program: model.row?.now)
+                    Spacer()
+                    #if os(iOS)
+                    if model.pip.isPossible {
+                        Button { model.pip.toggle() } label: {
+                            Image(systemName: model.pip.isActive ? "pip.exit" : "pip.enter")
+                        }
+                        .glassPillStyle()
+                        .accessibilityLabel(model.pip.isActive ? "Exit Picture in Picture" : "Picture in Picture")
+                    }
+                    AirPlayButton()
+                        .frame(width: 44, height: 44)
+                        .glass(Circle())
+                        .accessibilityLabel("AirPlay")
+                    #endif
+                    livePill
+                }
             }
             Spacer()
             #if !os(tvOS)
-            HStack(spacing: 12) {
+            HStack(spacing: isCompactWidth ? 8 : 12) {
                 Button { Task { await model.zap(step: -1) } } label: { Image(systemName: "chevron.up") }.glassPillStyle().accessibilityLabel("Previous channel")
                 Button { Task { await model.zap(step: 1) } } label: { Image(systemName: "chevron.down") }.glassPillStyle().accessibilityLabel("Next channel")
-                Button { Task { await model.lastChannel() } } label: { Label("Last", systemImage: "arrow.uturn.backward") }.glassPillStyle()
+                if isCompactWidth {
+                    Button { Task { await model.lastChannel() } } label: { Image(systemName: "arrow.uturn.backward") }.glassPillStyle().accessibilityLabel("Last")
+                } else {
+                    Button { Task { await model.lastChannel() } } label: { Label("Last", systemImage: "arrow.uturn.backward") }.glassPillStyle()
+                }
                 Button { model.togglePause() } label: { Image(systemName: model.paused ? "play.fill" : "pause.fill") }.glassPillStyle()
                     .remotePriority(2)
                     .accessibilityLabel(model.paused ? "Play" : "Pause")
-                Spacer()
+                Spacer(minLength: 4)
                 Button { model.guideOpen.toggle() } label: { Label("Guide", systemImage: "list.bullet.rectangle") }.glassPillStyle()
             }
             #endif
         }
-        .padding(Theme.safeInset / 2)
+        .padding(.horizontal, isCompactWidth ? 16 : Theme.safeInset / 2)
+        .padding(.vertical, Theme.safeInset / 2)
         .background(
             VStack {
                 LinearGradient(colors: [.black.opacity(0.7), .clear], startPoint: .top, endPoint: .bottom).frame(height: 180)

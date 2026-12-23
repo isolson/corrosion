@@ -129,6 +129,7 @@ struct DetailView: View {
         }
         .refreshable { await model.load() }
         .scrollIndicators(.hidden)
+        .fullBleedHorizontalScroll()
         .background(Theme.canvas.ignoresSafeArea())
         .task(id: playback.generation) { await model.load() }
         .userActivity(Handoff.viewItemActivityType, element: model.item) { item, activity in
@@ -151,19 +152,28 @@ struct DetailView: View {
 
     private var hero: some View {
         ZStack(alignment: .bottomLeading) {
-            ArtworkImage(url: account.client.backdropURL(model.item), blurHash: model.item.blurHash(kind: .backdrop), fallbackTitle: model.item.name, aspect: 16 / 9)
-                .frame(maxWidth: .infinity)
-                .overlay {
-                    LinearGradient(stops: [
-                        .init(color: Theme.canvas, location: 0), .init(color: Theme.canvas.opacity(0.9), location: 0.2),
-                        .init(color: Theme.canvas.opacity(0.4), location: 0.55), .init(color: .clear, location: 1),
-                    ], startPoint: .bottom, endPoint: .top)
-                }
-                .clipped()
+            Color.clear.aspectRatio(16 / 9, contentMode: .fit).frame(maxWidth: .infinity)
             lockup
         }
+        .frame(maxWidth: .infinity)
+        .background { heroBackdrop }
+        .clipped()
         // Full width, so moving up from a card or season far to the right still reaches the actions.
         .focusSectionIfAvailable()
+    }
+
+    private var heroBackdrop: some View {
+        ZStack {
+            GeometryReader { geo in
+                let aspect = max(geo.size.width, 1) / max(geo.size.height, 1)
+                ArtworkImage(url: account.client.backdropURL(model.item), blurHash: model.item.blurHash(kind: .backdrop), fallbackTitle: model.item.name, aspect: aspect)
+            }
+            LinearGradient(stops: [
+                .init(color: Theme.canvas, location: 0), .init(color: Theme.canvas.opacity(0.9), location: 0.2),
+                .init(color: Theme.canvas.opacity(0.4), location: 0.55), .init(color: .clear, location: 1),
+            ], startPoint: .bottom, endPoint: .top)
+            .allowsHitTesting(false)
+        }
     }
 
     private var lockup: some View {
@@ -183,7 +193,7 @@ struct DetailView: View {
             actions
         }
         .frame(maxWidth: 760, alignment: .leading)
-        .padding(.horizontal, Theme.safeInset)
+        .horizontalSafePadding()
         .padding(.bottom, 24)
     }
 
@@ -250,7 +260,7 @@ struct DetailView: View {
                             seasonTab(season)
                         }
                     }
-                    .padding(.horizontal, Theme.safeInset)
+                    .horizontalSafePadding()
                     .padding(.vertical, 8)
                 }
                 .scrollIndicators(.hidden)
@@ -276,7 +286,7 @@ struct DetailView: View {
                         }
                     }
                 }
-                .padding(.horizontal, Theme.safeInset - 12)
+                .horizontalSafePadding(Theme.safeInset - 12)
             }
         }
     }

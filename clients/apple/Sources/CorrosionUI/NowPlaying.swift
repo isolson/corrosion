@@ -241,7 +241,10 @@ final class NowPlayingController {
         registeredTargets.removeAll()
     }
 
-    private static func makeArtwork(from data: Data) -> MPMediaItemArtwork? {
+    /// MediaPlayer invokes the `MPMediaItemArtwork` request handler on its internal
+    /// background queue, so this helper must be `nonisolated` to avoid inheriting
+    /// `@MainActor` isolation on the handler closure.
+    nonisolated static func makeArtwork(from data: Data) -> MPMediaItemArtwork? {
         #if canImport(UIKit)
         guard let image = UIImage(data: data) else { return nil }
         return MPMediaItemArtwork(boundsSize: image.size) { _ in image }

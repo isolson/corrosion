@@ -407,7 +407,7 @@ struct SignInView: View {
             }
             .glassPillStyle()
             if showAppPassword {
-                passwordFields(placeholder: "App password (XXXX-XXXX-XXXX-XXXX)", primary: false,
+                passwordFields(placeholder: "App password (xxx-xxx-xxx)", primary: false,
                                footnote: "Create one on the web under Connect a TV → App Password.")
                     .padding(.top, 4)
                     .transition(.opacity.combined(with: .move(edge: .top)))

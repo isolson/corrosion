@@ -5,13 +5,22 @@ It collects no analytics or telemetry and includes no third-party advertising or
 
 ## Where your data goes
 
-The embedded web app and the Apple and Android apps connect only to the Corrosion server you choose for sign-in and playback.
+The embedded web app connects only to the Corrosion server that serves it.
+The Apple and Android apps connect only to the server you choose at sign-in: a Corrosion server or a Jellyfin server.
 Use a server you trust. Its administrator controls access to your data.
 
 - Your server stores your media, watch history, playback positions, account records and server logs on your own hardware.
 - Your devices store your sign-in credentials. The apps send device details and playback progress to your server.
 - If you use single sign-on, your browser contacts the identity provider your administrator selected.
 - If Live TV is enabled, your server contacts the sources you configured for channels, guide data and logos.
+
+## On your Apple devices
+
+- Voice search on Mac uses the microphone and on-device speech recognition. The app sends no audio to any server. It sends only the search text to your server.
+- On iPhone and iPad, the app stores up to eight Up Next titles and their progress on the device for the Home Screen widget. The widget makes no network requests.
+- On iPhone, iPad and Mac, the app adds recent titles to the device's Spotlight index.
+- Sign-out or a change of account clears the widget data and the Spotlight entries.
+- Handoff sends the open title's name, ID, server and playback position to your other Apple devices through Apple.
 
 ## Device sync and backup
 
@@ -27,7 +36,7 @@ The developer cannot access your iCloud data or Android backups.
 ## How to remove data
 
 1. To remove the active session from the app, choose **Settings → Sign out**. In the web app, sign out and clear the site data.
-2. To remove saved servers, use the app's removal option where available. Signing out alone doesn't clear server history. Check your device settings for synced data and backups.
+2. On Apple devices, sign-out also removes that server and its user name from the saved list. On Android TV, sign-out keeps the saved servers: clear the app's storage to remove them. Check your device settings for synced data and backups.
 3. In the web app, open **Account → Connect a TV → Connected devices** and remove the session or app password to revoke its access.
 4. To delete a non-administrator account and its watch history, ask the administrator to remove it under **Account → Users**.
 

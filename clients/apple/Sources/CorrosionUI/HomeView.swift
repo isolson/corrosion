@@ -112,6 +112,7 @@ struct HomeView: View {
             }
             .refreshable { await reload() }
             .scrollIndicators(.hidden)
+            .fullBleedHorizontalScroll()
             .background(Theme.canvas.ignoresSafeArea())
             .navigationDestination(for: Route.self) { route in
                 switch route {

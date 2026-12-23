@@ -517,12 +517,14 @@ import Testing
         let tune2 = try #require(callsAfterPremount.firstIndex { $0.hasPrefix("POST /Items/c2/PlaybackInfo") })
         #expect(premountClose < tune2)
 
-        // Case 2: Dismissing an unmounted lease via screen = nil closes it automatically.
+        // Case 2: Replacing an unmounted lease (lease-2) and then dismissing (lease-abandoned) closes BOTH exactly once.
         let abandoned = LiveTune(channel: ch1, leaseId: "lease-abandoned", url: URL(string: "http://tv.test/Videos/c1/live.m3u8?LiveStreamId=lease-abandoned")!, playSessionId: "p0b")
         playback.presentLive(abandoned, channels: [ch1, ch2], client: account.client)
         playback.screen = nil
         await playback.teardownActiveLive()
-        #expect(t.snapshotCalls().contains("POST /LiveStreams/Close?LiveStreamId=lease-abandoned"))
+        let closeCalls = t.snapshotCalls().filter { $0.hasPrefix("POST /LiveStreams/Close") }
+        #expect(closeCalls.filter { $0.contains("LiveStreamId=lease-2") }.count == 1)
+        #expect(closeCalls.filter { $0.contains("LiveStreamId=lease-abandoned") }.count == 1)
 
         // Case 3: Disappearing player's async stop must FINISH closing AT THE INSTANT the next PlaybackInfo begins.
         let active = LiveTune(channel: ch1, leaseId: "lease-disappearing", url: URL(string: "http://tv.test/Videos/c1/live.m3u8?LiveStreamId=lease-disappearing")!, playSessionId: "p1")

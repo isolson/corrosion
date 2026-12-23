@@ -46,7 +46,14 @@ public final class PlaybackCoordinator {
 
     /// Presents a newly tuned Live TV stream while immediately recording its lease so any
     /// teardown triggered before `LivePlayerView` appears still closes the lease.
+    /// If a different unclaimed pre-mount lease already existed, close it immediately.
     public func presentLive(_ tune: LiveTune, channels: [Item], client: CorrosionClient) {
+        if let previous = unmountedLiveLease, previous.leaseId != tune.leaseId {
+            let closeTask = Task<Void, Never> { @MainActor in
+                _ = try? await previous.client.closeLiveStream(previous.leaseId)
+            }
+            trackPendingLiveTeardown(closeTask, unregistering: nil)
+        }
         unmountedLiveLease = (tune.leaseId, client)
         screen = .live(tune, channels: channels)
     }

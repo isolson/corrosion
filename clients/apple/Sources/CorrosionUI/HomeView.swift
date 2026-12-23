@@ -1,5 +1,8 @@
 import CorrosionKit
 import SwiftUI
+#if canImport(WidgetKit) && os(iOS)
+import WidgetKit
+#endif
 
 enum Route: Hashable {
     case item(Item)
@@ -21,13 +24,16 @@ final class HomeModel {
     var total = 0
     /// The day's seeded library sample for the genre shelves: the same 300 titles all day on every client.
     private var genrePool: (day: String, items: [Item])?
+    private var loadGeneration = 0
 
     init(tab: LibraryTab, account: SessionModel.Account) {
         self.tab = tab
         self.account = account
     }
 
-    func load() async {
+    func load(isStillActive: (() -> Bool)? = nil, widgetDefaults: UserDefaults? = nil) async {
+        loadGeneration += 1
+        let mine = loadGeneration
         let client = account.client
         do {
             // The primary page decides success; the other rows are best effort.
@@ -41,20 +47,33 @@ final class HomeModel {
             async let sample: ItemPage? = needsSample ? (try? await client.items(type: tab.itemType, sortBy: "Random", limit: 300, seed: day)) : nil
             async let nextUp: [Item]? = tab == .shows ? (try? await client.nextUp()) : nil
             let page = try await primary
+            let fetchedPool = await pool
+            let fetchedLatest = await latest ?? []
+            let fetchedResume = await resume ?? []
+            let fetchedSample = await sample
+            let fetchedNextUp = await nextUp ?? []
+            guard mine == loadGeneration, isStillActive?() ?? true else { return }
             let titles = HomeComposer.titles(page.items)
             recent = titles
             recentPreview = Array(titles.prefix(24))
             total = page.totalRecordCount
-            let heroPool = HomeComposer.titles(await pool?.items ?? titles)
-            hero = HomeComposer.heroSlides(pool: heroPool, latest: await latest ?? [], day: day)
-            upNext = HomeComposer.upNext(tab: tab, resume: await resume ?? [], nextUp: await nextUp ?? [])
-            if let fresh = await sample { genrePool = (day, HomeComposer.titles(fresh.items)) }
+            let heroPool = HomeComposer.titles(fetchedPool?.items ?? titles)
+            hero = HomeComposer.heroSlides(pool: heroPool, latest: fetchedLatest, day: day)
+            upNext = HomeComposer.upNext(tab: tab, resume: fetchedResume, nextUp: fetchedNextUp)
+            if let fresh = fetchedSample { genrePool = (day, HomeComposer.titles(fresh.items)) }
             var seen = Set<String>()
             let genreSource = ((genrePool?.items ?? []) + titles).filter { seen.insert($0.id).inserted }
             genres = HomeComposer.genreShelves(genreSource, day: day, featured: hero + upNext + Array(titles.prefix(6)))
             failure = nil
             phase = .ready
+            let accountKey = account.stored.accountKey
+            UpNextSnapshotStore.update(tab: tab, items: upNext, accountKey: accountKey, defaults: widgetDefaults)
+            #if canImport(WidgetKit) && os(iOS)
+            WidgetCenter.shared.reloadTimelines(ofKind: "CorrosionUpNextWidget")
+            #endif
+            SpotlightIndexer.index(items: upNext + recentPreview, accountKey: accountKey)
         } catch {
+            guard mine == loadGeneration else { return }
             if phase != .ready { phase = .failed("Couldn't load your library.") }
             failure = error
         }
@@ -69,6 +88,7 @@ struct HomeView: View {
     var account: SessionModel.Account
     @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
+    @Environment(NavigationRouter.self) private var router
     @State private var model: HomeModel
     @State private var path = NavigationPath()
 
@@ -83,6 +103,7 @@ struct HomeView: View {
             ScrollView {
                 content
             }
+            .refreshable { await reload() }
             .scrollIndicators(.hidden)
             .background(Theme.canvas.ignoresSafeArea())
             .navigationDestination(for: Route.self) { route in
@@ -94,9 +115,32 @@ struct HomeView: View {
             .hideNavigationBar()
         }
         .task(id: playback.generation) {
-            await model.load()
-            if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+            await reload()
         }
+        .onAppear {
+            if let pending = router.consumePendingItem(for: tab) {
+                path.append(Route.item(pending))
+            }
+        }
+        .onChange(of: router.pendingItems[tab]?.id) { _, _ in
+            if let pending = router.consumePendingItem(for: tab) {
+                path.append(Route.item(pending))
+            }
+        }
+        .onChange(of: router.resetToken) { _, _ in
+            let myAppTab: AppTab = tab == .movies ? .movies : .shows
+            if router.selectedTab == myAppTab {
+                path = NavigationPath()
+            }
+        }
+    }
+
+    private func reload() async {
+        await model.load(
+            isStillActive: { session.account?.stored.accountKey == account.stored.accountKey },
+            widgetDefaults: session.widgetDefaults
+        )
+        if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
     }
 
     @ViewBuilder
@@ -104,7 +148,7 @@ struct HomeView: View {
         switch model.phase {
         case .loading:
             VStack(alignment: .leading, spacing: Theme.sectionGap) {
-                RoundedRectangle(cornerRadius: 0).fill(Theme.surface).aspectRatio(Theme.heroAspect, contentMode: .fit)
+                RoundedRectangle(cornerRadius: 0).fill(Theme.surface).heroAspect()
                 SkeletonShelf(wide: true, count: 3)
                 SkeletonShelf()
             }
@@ -123,7 +167,14 @@ struct HomeView: View {
                 }
                 if !model.upNext.isEmpty {
                     ShelfView(title: "Up Next", items: model.upNext) { item in
-                        WideCard(item: item, client: account.client) {
+                        WideCard(
+                            item: item,
+                            client: account.client,
+                            onInfo: { path.append(Route.item(item)) },
+                            onGoToSeries: item.seriesId.map { sid in
+                                { _ in path.append(Route.item(Item(id: sid, name: item.seriesName ?? item.name, type: .series))) }
+                            }
+                        ) {
                             Task { await Navigation.play(item, account: account, session: session, playback: playback) }
                         }
                     }
@@ -149,6 +200,6 @@ struct HomeView: View {
     private var seeAll: some View {
         Button { path.append(Route.library(tab)) } label: { Label("All \(tab.title) · \(model.total)", systemImage: "square.grid.2x2") }
             .glassPillStyle()
-            .font(.system(size: Theme.caption))
+            .themeFont(Theme.caption, relativeTo: .caption)
     }
 }

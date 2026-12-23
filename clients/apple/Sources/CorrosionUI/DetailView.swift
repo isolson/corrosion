@@ -123,9 +123,22 @@ struct DetailView: View {
                 Spacer(minLength: Theme.sectionGap)
             }
         }
+        .refreshable { await model.load() }
         .scrollIndicators(.hidden)
         .background(Theme.canvas.ignoresSafeArea())
         .task(id: playback.generation) { await model.load() }
+        .userActivity(Handoff.viewItemActivityType, element: model.item) { item, activity in
+            let payload = HandoffPayload(
+                itemId: item.id,
+                title: item.displayTitle,
+                serverKey: StoredSession.serverIdentity(for: account.stored.serverURL),
+                isPlayback: false
+            )
+            activity.title = item.displayTitle
+            activity.isEligibleForHandoff = true
+            activity.isEligibleForSearch = false
+            activity.userInfo = payload.userInfo
+        }
         #if os(iOS)
         .navigationTitle(model.item.displayTitle)
         .toolbarBackground(.hidden, for: .navigationBar)
@@ -156,10 +169,10 @@ struct DetailView: View {
                 title
             }
             if !metadata.isEmpty {
-                Text(metadata.uppercased()).font(.system(size: Theme.caption, weight: .semibold)).tracking(0.8).foregroundStyle(Theme.text2)
+                Text(metadata.uppercased()).themeFont(Theme.caption, weight: .semibold, relativeTo: .caption).tracking(0.8).foregroundStyle(Theme.text2)
             }
             if let overview = model.item.overview, !overview.isEmpty {
-                Text(overview).font(.system(size: Theme.body)).foregroundStyle(Theme.text2).lineLimit(6)
+                Text(overview).themeFont(Theme.body, relativeTo: .body).foregroundStyle(Theme.text2).lineLimit(6)
             }
             actions
         }
@@ -169,7 +182,7 @@ struct DetailView: View {
     }
 
     private var title: some View {
-        Text(model.item.name).font(Theme.display(Theme.heroTitle * 0.85)).tracking(-Theme.heroTitle * 0.025)
+        Text(model.item.name).themeFont(Theme.heroTitle * 0.85, weight: .bold, relativeTo: .largeTitle).tracking(-Theme.heroTitle * 0.025)
             .foregroundStyle(Theme.text).lineLimit(2).minimumScaleFactor(0.6)
     }
 
@@ -208,6 +221,7 @@ struct DetailView: View {
                     Label(model.item.played ? "Watched" : "Mark as Watched", systemImage: model.item.played ? "checkmark.circle.fill" : "checkmark.circle")
                 }
                 .glassPillStyle()
+                .haptic(.impactSoft, trigger: model.item.played)
             }
             Button {
                 Task { await model.toggleFavorite() }
@@ -215,6 +229,7 @@ struct DetailView: View {
                 Label("Favorite", systemImage: model.item.isFavorite ? "heart.fill" : "heart")
             }
             .glassPillStyle()
+            .haptic(.impactSoft, trigger: model.item.isFavorite)
         }
         .padding(.top, 6)
     }
@@ -237,6 +252,7 @@ struct DetailView: View {
                 .scrollIndicators(.hidden)
                 .scrollClipDisabled()
                 .focusSectionIfAvailable()
+                .haptic(.selection, trigger: model.selectedSeason?.id)
             }
             let episodes = model.seasonEpisodes
             if model.loaded, episodes.isEmpty {

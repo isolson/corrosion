@@ -149,4 +149,54 @@ class AuthTest {
         assertNull(store.load())
         assertFalse(File(dir, "session.bin").exists())
     }
+
+    @Test fun probeDistinguishesJellyfinAndCorrosionAndNativePasskeyFlow() = runBlocking {
+        // Use a path-based dispatcher so concurrent /System/Info/Public and /QuickConnect/Enabled
+        // requests never race regardless of completion order.
+        var publicInfoJson = """{"ServerName":"Home Jellyfin","Version":"10.10.6","ProductName":"Jellyfin Server"}"""
+        var quickConnectJson = "true"
+        var delayPublicInfoMs = 40L
+        var lastFinishBody: String? = null
+        server.dispatcher = object : okhttp3.mockwebserver.Dispatcher() {
+            override fun dispatch(request: okhttp3.mockwebserver.RecordedRequest): okhttp3.mockwebserver.MockResponse =
+                when (request.path) {
+                    "/System/Info/Public" -> {
+                        if (delayPublicInfoMs > 0) Thread.sleep(delayPublicInfoMs)
+                        json(publicInfoJson)
+                    }
+                    "/QuickConnect/Enabled" -> json(quickConnectJson)
+                    "/auth/passkey/login" -> json("""{"flow":"f1","options":{"publicKey":{"challenge":"ch","rpId":"tv.example.com"}}}""")
+                    "/auth/passkey/finish" -> {
+                        lastFinishBody = request.body.readUtf8()
+                        json(AUTH_RESULT)
+                    }
+                    else -> okhttp3.mockwebserver.MockResponse().setResponseCode(404)
+                }
+        }
+
+        // Jellyfin: /QuickConnect/Enabled finishes before delayed /System/Info/Public.
+        val jf = auth(store).probe(server.base())
+        assertFalse(jf.isCorrosion)
+        assertEquals("Home Jellyfin", jf.serverName)
+        assertTrue(jf.quickConnectEnabled)
+        assertFalse(jf.nativePasskeyAndroid)
+
+        // Corrosion with Android native passkeys enabled.
+        delayPublicInfoMs = 0L
+        publicInfoJson = """{"ServerName":"Corrosion","Version":"10.11.0","BootstrapAvailable":false,"NativePasskeyAndroid":true}"""
+        val cor = auth(store).probe(server.base())
+        assertTrue(cor.isCorrosion)
+        assertTrue(cor.nativePasskeyAndroid)
+
+        // Native passkey start + finish stores session token.
+        val start = auth(store).passkeyLoginStart(server.base())
+        assertEquals("f1", start.flow)
+        assertNotNull(start.publicKeyJson)
+        val cred = Json.parseToJsonElement("""{"id":"c1","rawId":"c1","type":"public-key","response":{}}""").jsonObject
+        val session = auth(store).signInWithPasskey(server.base(), start.flow, cred)
+        assertEquals("tok-abc", session.token)
+        val finishBody = Json.parseToJsonElement(lastFinishBody!!).jsonObject
+        assertEquals("true", finishBody["native"]!!.jsonPrimitive.content)
+        assertEquals("f1", finishBody["flow"]!!.jsonPrimitive.content)
+    }
 }

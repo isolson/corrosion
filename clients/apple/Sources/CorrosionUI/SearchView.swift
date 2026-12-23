@@ -51,6 +51,7 @@ struct SearchView: View {
     @State private var path = NavigationPath()
     @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
+    @Environment(NavigationRouter.self) private var router
 
     init(account: SessionModel.Account) {
         self.account = account
@@ -65,7 +66,7 @@ struct SearchView: View {
                         ErrorRow(text: error) { Task { await model.search() } }
                     } else if model.groups.isEmpty {
                         Text(model.searched ? "No results for “\(model.query)”." : "Search movies, shows, episodes and live channels.")
-                            .font(.system(size: Theme.body)).foregroundStyle(Theme.text2)
+                            .themeFont(Theme.body, relativeTo: .body).foregroundStyle(Theme.text2)
                             .padding(.horizontal, Theme.safeInset).padding(.top, 40)
                     }
                     ForEach(model.groups) { group in
@@ -88,6 +89,26 @@ struct SearchView: View {
             await model.search()
         }
         .task { await model.loadChannels() }
+        .onAppear { applyPendingSearch() }
+        .onChange(of: router.pendingSearchQuery) { _, _ in applyPendingSearch() }
+        .onChange(of: router.resetToken) { _, _ in
+            if router.selectedTab == .search {
+                path = NavigationPath()
+                applyPendingSearch()
+            }
+        }
+        .onChange(of: playback.generation) { _, _ in
+            guard !model.query.trimmingCharacters(in: .whitespaces).isEmpty else { return }
+            Task { await model.search() }
+        }
+    }
+
+    private func applyPendingSearch() {
+        let update = router.consumePendingSearchUpdate()
+        if update.shouldUpdate {
+            path = NavigationPath()
+            model.query = update.query
+        }
     }
 
     @ViewBuilder
@@ -95,7 +116,7 @@ struct SearchView: View {
         switch group.title {
         case "Top Result", "Episodes":
             VStack(alignment: .leading, spacing: 12) {
-                Text(group.title).font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(group.title).themeFont(Theme.shelfTitle, weight: .semibold, relativeTo: .title2).foregroundStyle(Theme.text)
                     .padding(.horizontal, Theme.safeInset)
                 ForEach(group.items) { item in
                     if item.type == .tvChannel {
@@ -108,7 +129,7 @@ struct SearchView: View {
             }
         case "Live TV":
             VStack(alignment: .leading, spacing: 12) {
-                Text(group.title).font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(group.title).themeFont(Theme.shelfTitle, weight: .semibold, relativeTo: .title2).foregroundStyle(Theme.text)
                     .padding(.horizontal, Theme.safeInset)
                 ForEach(group.items) { channelRow($0) }
             }
@@ -130,7 +151,16 @@ struct SearchView: View {
         if item.type == .tvChannel {
             Task { await Navigation.tune(item, channels: model.channels.isEmpty ? [item] : model.channels, account: account, session: session, playback: playback) }
         } else if item.type == .episode {
-            Task { await Navigation.play(item, account: account, session: session, playback: playback) }
+            Task {
+                // Re-fetch authoritative UserData for partial Jellyfin SearchHints so resume ticks aren't lost.
+                let target: Item
+                if item.userData == nil {
+                    target = (try? await account.client.item(item.id)) ?? item
+                } else {
+                    target = item
+                }
+                await Navigation.play(target, account: account, session: session, playback: playback)
+            }
         } else {
             path.append(Route.item(item))
         }

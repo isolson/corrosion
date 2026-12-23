@@ -43,6 +43,12 @@ targets:
         NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted Corrosion media server on your local network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.isolson.corrosion
+            CFBundleURLSchemes: [corrosion]
+        NSUserActivityTypes:
+          - io.github.isolson.corrosion.viewItem
+          - io.github.isolson.corrosion.playItem
     entitlements:
       path: Generated/tvOS/Corrosion.entitlements
       properties:
@@ -61,6 +67,7 @@ targets:
     dependencies:
       - package: Corrosion
         product: CorrosionUI
+      - target: CorrosionWidget
     info:
       path: Generated/iOS/Info.plist
       properties:
@@ -76,16 +83,69 @@ targets:
         NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted Corrosion media server on your local network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.isolson.corrosion
+            CFBundleURLSchemes: [corrosion]
+        NSUserActivityTypes:
+          - io.github.isolson.corrosion.viewItem
+          - io.github.isolson.corrosion.playItem
+        UIApplicationShortcutItems:
+          - UIApplicationShortcutItemType: io.github.isolson.corrosion.quickaction.search
+            UIApplicationShortcutItemTitle: Search
+            UIApplicationShortcutItemIconSymbolName: magnifyingglass
+          - UIApplicationShortcutItemType: io.github.isolson.corrosion.quickaction.live
+            UIApplicationShortcutItemTitle: Live TV
+            UIApplicationShortcutItemIconSymbolName: antenna.radiowaves.left.and.right
+          - UIApplicationShortcutItemType: io.github.isolson.corrosion.quickaction.movies
+            UIApplicationShortcutItemTitle: Movies
+            UIApplicationShortcutItemIconSymbolName: film
+          - UIApplicationShortcutItemType: io.github.isolson.corrosion.quickaction.shows
+            UIApplicationShortcutItemTitle: Shows
+            UIApplicationShortcutItemIconSymbolName: tv
     entitlements:
       path: Generated/iOS/Corrosion.entitlements
       properties:
         com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)$(CFBundleIdentifier)
+        com.apple.security.application-groups:
+          - group.io.github.isolson.corrosion
+        # For native in-app passkeys without a browser sheet, add your server's host here
+        # and list "<TEAM_ID>.io.github.isolson.corrosion" in server.json's apple_app_ids:
+        # com.apple.developer.associated-domains:
+        #   - webcredentials:tv.example.com
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.isolson.corrosion
         PRODUCT_NAME: Corrosion
         TARGETED_DEVICE_FAMILY: "1,2"
         ASSETCATALOG_COMPILER_APPICON_NAME: AppIcon
+  CorrosionWidget:
+    type: app-extension
+    platform: iOS
+    sources:
+      - path: Apps/Widget
+      - path: Apps/Shared/PrivacyInfo.xcprivacy
+    dependencies:
+      - package: Corrosion
+        product: CorrosionKit
+    info:
+      path: Generated/Widget/Info.plist
+      properties:
+        CFBundleDisplayName: Corrosion Up Next
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.widgetkit-extension
+    entitlements:
+      path: Generated/Widget/CorrosionWidget.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.io.github.isolson.corrosion
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.isolson.corrosion.widget
+        PRODUCT_NAME: CorrosionWidget
+        TARGETED_DEVICE_FAMILY: "1,2"
+        SKIP_INSTALL: YES
   Corrosion Mac:
     type: application
     scheme: {}
@@ -106,12 +166,22 @@ targets:
         NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted Corrosion media server on your local network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
+        CFBundleURLTypes:
+          - CFBundleURLName: io.github.isolson.corrosion
+            CFBundleURLSchemes: [corrosion]
+        NSUserActivityTypes:
+          - io.github.isolson.corrosion.viewItem
+          - io.github.isolson.corrosion.playItem
     entitlements:
       path: Generated/macOS/Corrosion.entitlements
       properties:
         com.apple.security.app-sandbox: true
         com.apple.security.network.client: true
         com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)$(CFBundleIdentifier)
+        # For native in-app passkeys without a browser sheet, add your server's host here
+        # and list "<TEAM_ID>.io.github.isolson.corrosion" in server.json's apple_app_ids:
+        # com.apple.developer.associated-domains:
+        #   - webcredentials:tv.example.com
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.isolson.corrosion

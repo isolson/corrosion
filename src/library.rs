@@ -82,13 +82,16 @@ pub struct Probe {
     mtime: (i64, i64),
     streams: Vec<V>,
     ticks: u64,
+    #[serde(default)]
+    chapters: Vec<V>,
     // PROBE_VERSION at probe time. An older entry is probed again, while the
     // saved items keep serving until the scan replaces them.
     #[serde(default)]
     version: u32,
 }
 // Bump when probe output changes. 1: subtitle language, flags and text kind.
-const PROBE_VERSION: u32 = 1;
+// 2: chapters, and a QuickTime chapter track is no longer a subtitle stream.
+const PROBE_VERSION: u32 = 2;
 pub type Probes = Map<PathBuf, Probe>;
 // Return the probe and whether the file was opened to get it.
 fn probe(root: &Path, p: &Path, meta: &fs::Metadata, cache: &Probes) -> (Probe, bool) {
@@ -108,12 +111,14 @@ fn probe(root: &Path, p: &Path, meta: &fs::Metadata, cache: &Probes) -> (Probe, 
         let f = open(root, p).ok()?;
         read(&f, f.metadata().ok()?.len())
     });
-    let (streams, ticks) = tracks.map_or((vec![], 0), |t| (t.streams, t.ticks));
+    let (streams, ticks, chapters) =
+        tracks.map_or((vec![], 0, vec![]), |t| (t.streams, t.ticks, t.chapters));
     let probe = Probe {
         size,
         mtime,
         streams,
         ticks,
+        chapters,
         version: PROBE_VERSION,
     };
     (probe, true)
@@ -739,6 +744,10 @@ fn build(
         data["RunTimeTicks"] = json!(ticks);
         data["MediaStreams"] = json!(streams);
         data["MediaSources"] = json!([source]);
+        // Only files with chapters carry the field, so list responses stay small.
+        if !probe.chapters.is_empty() {
+            data["Chapters"] = json!(probe.chapters);
+        }
         // NFO first, then imported metadata, then an episode file name.
         let parsed = (kind == "Episode")
             .then(|| episode_numbers(stem(p)))

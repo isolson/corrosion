@@ -6,11 +6,18 @@ import kotlinx.serialization.json.buildJsonObject
 import kotlinx.serialization.json.put
 import kotlinx.serialization.json.putJsonObject
 
-/** Direct-play profile for `POST /Items/{id}/PlaybackInfo`. No transcoding profiles. */
+/**
+ * PlaybackInfo request profile for `POST /Items/{id}/PlaybackInfo`.
+ * Includes `DirectPlayProfiles` for Corrosion and Jellyfin direct play, plus HLS `TranscodingProfiles`
+ * and external WebVTT `SubtitleProfiles` for Jellyfin servers (Corrosion ignores those two lists).
+ */
 object DeviceProfile {
     val CONTAINERS = listOf("mp4", "m4v", "mov", "mkv", "webm", "ts")
     val VIDEO = listOf("h264", "hevc", "vp9", "av1")
     val AUDIO = listOf("aac", "ac3", "eac3", "mp3", "opus", "vorbis", "flac", "dts")
+    private val HLS_VIDEO = listOf("h264", "hevc")
+    private val HLS_AUDIO = listOf("aac", "ac3", "eac3", "mp3")
+    const val MAX_STREAMING_BITRATE = 120_000_000
 
     /** MIME type per codec, for `MediaCodecList` narrowing at runtime. */
     val MIME = mapOf(
@@ -19,24 +26,62 @@ object DeviceProfile {
         "opus" to "audio/opus", "vorbis" to "audio/vorbis", "flac" to "audio/flac", "dts" to "audio/vnd.dts",
     )
 
-    /** [supports] narrows codecs; the default keeps the full contract list. */
-    fun build(supports: (codec: String) -> Boolean = { true }): JsonObject = buildJsonObject {
-        putJsonObject("DeviceProfile") {
-            put("Name", "Corrosion Android TV")
-            put(
-                "DirectPlayProfiles",
-                buildJsonArray {
-                    add(
-                        buildJsonObject {
-                            put("Type", "Video")
-                            put("Container", CONTAINERS.joinToString(","))
-                            put("VideoCodec", VIDEO.filter(supports).joinToString(","))
-                            put("AudioCodec", AUDIO.filter(supports).joinToString(","))
-                        },
-                    )
-                },
-            )
-            put("TranscodingProfiles", buildJsonArray {})
+    /** [supports] narrows codecs; [forLive] disables direct play/stream so Jellyfin delivers HLS. */
+    fun build(forLive: Boolean = false, supports: (codec: String) -> Boolean = { true }): JsonObject {
+        val hlsVideo = HLS_VIDEO.filter(supports).ifEmpty { listOf("h264") }.joinToString(",")
+        val hlsAudio = HLS_AUDIO.filter(supports).ifEmpty { listOf("aac") }.joinToString(",")
+        return buildJsonObject {
+            put("AutoOpenLiveStream", true)
+            put("EnableDirectPlay", !forLive)
+            put("EnableDirectStream", !forLive)
+            put("EnableTranscoding", true)
+            put("AllowVideoStreamCopy", true)
+            put("AllowAudioStreamCopy", true)
+            put("MaxStreamingBitrate", MAX_STREAMING_BITRATE)
+            putJsonObject("DeviceProfile") {
+                put("Name", "Corrosion Android TV")
+                put("MaxStreamingBitrate", MAX_STREAMING_BITRATE)
+                put(
+                    "DirectPlayProfiles",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("Type", "Video")
+                                put("Container", CONTAINERS.joinToString(","))
+                                put("VideoCodec", VIDEO.filter(supports).joinToString(","))
+                                put("AudioCodec", AUDIO.filter(supports).joinToString(","))
+                            },
+                        )
+                    },
+                )
+                put(
+                    "TranscodingProfiles",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("Type", "Video")
+                                put("Protocol", "hls")
+                                put("Container", "ts")
+                                put("VideoCodec", hlsVideo)
+                                put("AudioCodec", hlsAudio)
+                                put("Context", "Streaming")
+                                put("BreakOnNonKeyFrames", true)
+                            },
+                        )
+                    },
+                )
+                put(
+                    "SubtitleProfiles",
+                    buildJsonArray {
+                        add(
+                            buildJsonObject {
+                                put("Format", "vtt")
+                                put("Method", "External")
+                            },
+                        )
+                    },
+                )
+            }
         }
     }
 }

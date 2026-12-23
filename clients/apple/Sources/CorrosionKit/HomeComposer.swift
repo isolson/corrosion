@@ -1,6 +1,6 @@
 import Foundation
 
-public enum LibraryTab: String, CaseIterable, Hashable, Sendable {
+public enum LibraryTab: String, CaseIterable, Codable, Hashable, Sendable {
     case movies, shows
 
     public var itemType: ItemType { self == .movies ? .movie : .series }

@@ -416,3 +416,29 @@ import Testing
         #expect(plain.approvalURL(code: "123456") == nil, "passkeys need HTTPS")
     }
 }
+
+@Suite struct ChapterTests {
+    let chapters = [Chapter(startTicks: 0, name: "Opening"), Chapter(startTicks: 615_000_000), Chapter(startTicks: 6_000_000_000, name: "Finale")]
+
+    @Test func decodesTheServerFieldAndDefaultsToNone() throws {
+        let item = try JSONDecoder().decode(Item.self, from: Data("""
+        {"Id":"m","Name":"M","Type":"Movie","Chapters":[{"StartPositionTicks":0,"Name":"Start"},{"StartPositionTicks":300000000,"Name":null}]}
+        """.utf8))
+        #expect(item.chapters == [Chapter(startTicks: 0, name: "Start"), Chapter(startTicks: 300_000_000)])
+        let plain = try JSONDecoder().decode(Item.self, from: Data(#"{"Id":"p","Name":"P","Type":"Movie"}"#.utf8))
+        #expect(plain.chapters.isEmpty)
+    }
+
+    @Test func untitledChaptersAreNumbered() {
+        #expect(chapters[0].title(index: 0) == "Opening")
+        #expect(chapters[1].title(index: 1) == "Chapter 2")
+    }
+
+    @Test func currentIsTheLastChapterStartedAtThePlayhead() {
+        #expect(Chapter.current(at: 0, in: chapters) == 0)
+        #expect(Chapter.current(at: 61.4, in: chapters) == 0)
+        #expect(Chapter.current(at: 61.5, in: chapters) == 1)
+        #expect(Chapter.current(at: 9_999, in: chapters) == 2)
+        #expect(Chapter.current(at: 10, in: [Chapter(startTicks: 200_000_000)]) == nil)
+    }
+}

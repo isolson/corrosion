@@ -17,13 +17,15 @@ struct PosterCard: View {
                 }
             }
             .cardStyle()
+            .itemContextMenu(item)
             .accessibilityLabel(item.name)
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.name).font(.system(size: Theme.caption, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(item.name).themeFont(Theme.caption, weight: .semibold, relativeTo: .caption).foregroundStyle(Theme.text).lineLimit(1)
                 if let year = item.productionYear {
-                    Text(String(year)).font(.system(size: Theme.caption - 1)).foregroundStyle(Theme.text3)
+                    Text(String(year)).themeFont(Theme.caption - 1, relativeTo: .caption2).foregroundStyle(Theme.text3)
                 }
             }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .frame(width: Theme.posterWidth, alignment: .leading)
         }
     }
@@ -39,6 +41,8 @@ struct PosterCard: View {
 struct WideCard: View {
     var item: Item
     var client: CorrosionClient
+    var onInfo: (() -> Void)? = nil
+    var onGoToSeries: ((String) -> Void)? = nil
     var action: () -> Void
 
     var body: some View {
@@ -54,12 +58,14 @@ struct WideCard: View {
                 .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
             }
             .cardStyle()
+            .itemContextMenu(item, onInfo: onInfo, onGoToSeries: onGoToSeries)
             .accessibilityLabel("\(item.displayTitle), \(item.upNextCaption)")
             VStack(alignment: .leading, spacing: 2) {
-                Text(item.displayTitle).font(.system(size: Theme.caption, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                Text(item.displayTitle).themeFont(Theme.caption, weight: .semibold, relativeTo: .caption).foregroundStyle(Theme.text).lineLimit(1)
                 Text(item.type == .episode ? "\(item.upNextCaption) · \(item.name)" : item.upNextCaption)
-                    .font(.system(size: Theme.caption - 1)).foregroundStyle(Theme.text3).lineLimit(1)
+                    .themeFont(Theme.caption - 1, relativeTo: .caption2).foregroundStyle(Theme.text3).lineLimit(1)
             }
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
             .frame(width: Theme.wideWidth, alignment: .leading)
         }
     }
@@ -75,7 +81,7 @@ struct ShelfView<Card: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(alignment: .firstTextBaseline) {
-                Text(title).font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
+                Text(title).themeFont(Theme.shelfTitle, weight: .semibold, relativeTo: .title2).foregroundStyle(Theme.text)
                 Spacer()
                 trailing
             }
@@ -113,6 +119,10 @@ struct HeroView: View {
     @FocusState private var focused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(PlaybackCoordinator.self) private var playback
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontalSizeClass
+    @Environment(\.verticalSizeClass) private var verticalSizeClass
+    #endif
 
     private var paused: Bool { hovered || focused || playback.screen != nil }
 
@@ -120,19 +130,8 @@ struct HeroView: View {
 
     var body: some View {
         ZStack(alignment: .bottomLeading) {
-            ZStack {
-                ForEach(Array(slides.enumerated()), id: \.element.id) { i, item in
-                    if i == index {
-                        ArtworkImage(url: client.backdropURL(item), blurHash: item.blurHash(kind: .backdrop), fallbackTitle: item.name, aspect: 16 / 9)
-                            .transition(.opacity)
-                            .id(item.id)
-                    }
-                }
-            }
-            .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: index)
-            .frame(maxWidth: .infinity)
-            .clipped()
-            scrim
+            // Sizes the hero. A lockup taller than this box grows the hero instead of clipping the title.
+            Color.clear.heroAspect().frame(maxWidth: .infinity)
             if let current {
                 lockup(current)
                     .id(current.id)
@@ -152,8 +151,8 @@ struct HeroView: View {
                 .accessibilityHidden(true)
             }
         }
-        .aspectRatio(Theme.heroAspect, contentMode: .fit)
         .frame(maxWidth: .infinity)
+        .background { backdrop }
         .clipped()
         .focused($focused)
         .task(id: slides.map(\.id)) {
@@ -165,6 +164,26 @@ struct HeroView: View {
             }
         }
         .trackHover($hovered)
+    }
+
+    /// The backdrop fills the hero edge to edge at the hero's own shape, cropping the 16:9 art as needed.
+    private var backdrop: some View {
+        ZStack {
+            GeometryReader { geo in
+                let aspect = geo.size.width / max(geo.size.height, 1)
+                ZStack {
+                    ForEach(Array(slides.enumerated()), id: \.element.id) { i, item in
+                        if i == index {
+                            ArtworkImage(url: client.backdropURL(item), blurHash: item.blurHash(kind: .backdrop), fallbackTitle: item.name, aspect: aspect)
+                                .transition(.opacity)
+                                .id(item.id)
+                        }
+                    }
+                }
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.6), value: index)
+            }
+            scrim
+        }
     }
 
     private var scrim: some View {
@@ -194,11 +213,11 @@ struct HeroView: View {
             }
             if !item.metadataLine.isEmpty {
                 Text(item.metadataLine.uppercased())
-                    .font(.system(size: Theme.caption, weight: .semibold)).tracking(0.8)
+                    .themeFont(Theme.caption, weight: .semibold, relativeTo: .caption).tracking(0.8)
                     .foregroundStyle(Theme.text2)
             }
             if let overview = item.overview, !overview.isEmpty {
-                Text(overview).font(.system(size: Theme.body)).foregroundStyle(Theme.text2).lineLimit(3)
+                Text(overview).themeFont(Theme.body, relativeTo: .body).foregroundStyle(Theme.text2).lineLimit(3)
             }
             HStack(spacing: 12) {
                 Button { onPlay(item) } label: {
@@ -211,19 +230,21 @@ struct HeroView: View {
         }
         .frame(maxWidth: lockupWidth, alignment: .leading)
         .padding(.horizontal, Theme.safeInset)
+        .padding(.top, 24)
         .padding(.bottom, Theme.sectionGap)
     }
 
+    /// A narrow phone gives the lockup the full width. A wide window keeps the overview off the art.
     private var lockupWidth: CGFloat {
         #if os(iOS)
-        .infinity
+        HeroAspect.isWide(horizontal: horizontalSizeClass, vertical: verticalSizeClass) ? 640 : .infinity
         #else
         720
         #endif
     }
 
     private func title(_ item: Item) -> some View {
-        Text(item.name).font(Theme.display(Theme.heroTitle)).tracking(-Theme.heroTitle * 0.03)
+        Text(item.name).themeFont(Theme.heroTitle, weight: .bold, relativeTo: .largeTitle).tracking(-Theme.heroTitle * 0.03)
             .foregroundStyle(Theme.text).lineLimit(2).minimumScaleFactor(0.6)
     }
 }
@@ -249,16 +270,16 @@ struct EpisodeRow: View {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 8) {
                         Text([episode.indexNumber.map { "E\($0)" }, episode.name].compactMap { $0 }.joined(separator: " · "))
-                            .font(.system(size: Theme.body + 1, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                            .themeFont(Theme.body + 1, weight: .semibold, relativeTo: .headline).foregroundStyle(Theme.text).lineLimit(1)
                         if episode.played {
                             Image(systemName: "checkmark.circle.fill").foregroundStyle(Theme.text2).accessibilityLabel("Watched")
                         }
                     }
                     if let caption = episode.rowCaption {
-                        Text(caption).font(.system(size: Theme.caption)).foregroundStyle(Theme.text3).lineLimit(1)
+                        Text(caption).themeFont(Theme.caption, relativeTo: .caption).foregroundStyle(Theme.text3).lineLimit(1)
                     }
                     if let overview = episode.overview {
-                        Text(overview).font(.system(size: Theme.caption + 1)).foregroundStyle(Theme.text2).lineLimit(2)
+                        Text(overview).themeFont(Theme.caption + 1, relativeTo: .subheadline).foregroundStyle(Theme.text2).lineLimit(2)
                     }
                 }
                 Spacer(minLength: 0)
@@ -267,6 +288,7 @@ struct EpisodeRow: View {
             .contentShape(RoundedRectangle(cornerRadius: Theme.cardRadius + 4))
         }
         .cardStyle()
+        .itemContextMenu(episode)
     }
 }
 
@@ -285,20 +307,20 @@ struct ChannelCard: View {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(alignment: .firstTextBaseline, spacing: 8) {
                         if let number = row.channel.number {
-                            Text(number).font(.system(size: Theme.caption, weight: .semibold, design: .monospaced)).foregroundStyle(Theme.text3)
+                            Text(number).themeFont(Theme.caption, weight: .semibold, design: .monospaced, relativeTo: .caption).foregroundStyle(Theme.text3)
                         }
-                        Text(row.channel.name).font(.system(size: Theme.body, weight: .semibold)).foregroundStyle(Theme.text).lineLimit(1)
+                        Text(row.channel.name).themeFont(Theme.body, weight: .semibold, relativeTo: .headline).foregroundStyle(Theme.text).lineLimit(1)
                         Spacer(minLength: 0)
                         if let span = row.nowSpan {
-                            Text(span).font(.system(size: Theme.caption - 1)).foregroundStyle(Theme.text3).lineLimit(1).fixedSize()
+                            Text(span).themeFont(Theme.caption - 1, relativeTo: .caption2).foregroundStyle(Theme.text3).lineLimit(1).fixedSize()
                         }
                     }
-                    Text(row.now?.name ?? "No guide data").font(.system(size: Theme.body - 1)).foregroundStyle(row.now == nil ? Theme.text3 : Theme.text2).lineLimit(1)
+                    Text(row.now?.name ?? "No guide data").themeFont(Theme.body - 1, relativeTo: .subheadline).foregroundStyle(row.now == nil ? Theme.text3 : Theme.text2).lineLimit(1)
                     if row.now != nil {
                         ProgressBar(fraction: row.progress(at: now), tint: Theme.accent)
                     }
                     if let next = row.nextLine {
-                        Text(next).font(.system(size: Theme.caption)).foregroundStyle(Theme.text3).lineLimit(1)
+                        Text(next).themeFont(Theme.caption, relativeTo: .caption).foregroundStyle(Theme.text3).lineLimit(1)
                     }
                 }
             }
@@ -395,9 +417,9 @@ struct GuideFilterBar: View {
                     .accessibilityLabel("Clear filter")
                 }
             }
-            .font(.system(size: Theme.body))
+            .themeFont(Theme.body, relativeTo: .body)
             .padding(.horizontal, 14)
-            .frame(height: 40)
+            .frame(minHeight: 40)
             .glass(Capsule())
             #endif
             if groups.count >= 2 {
@@ -413,6 +435,7 @@ struct GuideFilterBar: View {
                 }
                 .scrollIndicators(.hidden)
                 .scrollClipDisabled()
+                .haptic(.selection, trigger: group)
                 .accessibilityLabel("Categories")
             }
         }
@@ -422,4 +445,31 @@ struct GuideFilterBar: View {
         Button(action: action) { Text(title).padding(.horizontal, 6) }
             .buttonStyle(LetterStyle(selected: selected, monospaced: false))
     }
+}
+
+/// The hero's shape. A narrow phone gets 4:3. On iOS a wide window (iPad, an unfolded iPhone Duo,
+/// a phone in landscape) gets the 16:7 band of Mac and Apple TV, so the shelves stay in view below it.
+struct HeroAspect: ViewModifier {
+    #if os(iOS)
+    @Environment(\.horizontalSizeClass) private var horizontal
+    @Environment(\.verticalSizeClass) private var vertical
+    #endif
+
+    func body(content: Content) -> some View {
+        #if os(iOS)
+        content.aspectRatio(Self.isWide(horizontal: horizontal, vertical: vertical) ? Theme.heroAspectWide : Theme.heroAspect, contentMode: .fit)
+        #else
+        content.aspectRatio(Theme.heroAspect, contentMode: .fit)
+        #endif
+    }
+
+    #if os(iOS)
+    static func isWide(horizontal: UserInterfaceSizeClass?, vertical: UserInterfaceSizeClass?) -> Bool {
+        horizontal == .regular || vertical == .compact
+    }
+    #endif
+}
+
+extension View {
+    func heroAspect() -> some View { modifier(HeroAspect()) }
 }

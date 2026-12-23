@@ -15,6 +15,7 @@ struct GuideGridView: View {
     @State private var windowStart = GuideGrid.slotStart(Date())
     @FocusState private var focused: String?
     @State private var selection: (row: GuideGridRow, cell: GuideGridCell?)?
+    @State private var previewTeardownToken: UUID?
 
     static let visibleSlots = 4
     static let channelColumn: CGFloat = 330
@@ -39,7 +40,12 @@ struct GuideGridView: View {
                 }
                 Spacer(minLength: 0)
                 if account.user.policy.isAdministrator {
-                    Button { Task { await model.refreshChannels() } } label: { Label("Refresh channels", systemImage: "arrow.clockwise") }
+                    Button {
+                        Task {
+                            await model.refreshChannels()
+                            if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+                        }
+                    } label: { Label("Refresh channels", systemImage: "arrow.clockwise") }
                         .glassPillStyle()
                         .disabled(model.refreshing)
                 }
@@ -82,7 +88,21 @@ struct GuideGridView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { Task { await preview.stop() } }
         }
-        .onDisappear { Task { await preview.stop() } }
+        .onAppear {
+            let guidePreview = preview
+            previewTeardownToken = playback.registerLiveTeardown {
+                await guidePreview.stop()
+            }
+        }
+        .onDisappear {
+            let token = previewTeardownToken
+            previewTeardownToken = nil
+            let guidePreview = preview
+            let stopTask = Task { @MainActor in
+                await guidePreview.stop()
+            }
+            playback.trackPendingLiveTeardown(stopTask, unregistering: token)
+        }
     }
 
     // MARK: Top
@@ -258,7 +278,7 @@ struct GuideGridView: View {
     /// Full screen. The preview hands over its lease when it already shows this channel.
     private func play(_ channel: Item) async {
         if preview.tune?.channel.id == channel.id, let tune = await preview.handOff() {
-            playback.screen = .live(tune, channels: model.channels)
+            playback.presentLive(tune, channels: model.channels, client: account.client)
             return
         }
         await preview.stop()

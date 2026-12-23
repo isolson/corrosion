@@ -59,12 +59,68 @@ public enum Theme {
     public static let codeSize: CGFloat = 40
     public static let pillHeight: CGFloat = 48
     public static let heroAspect: CGFloat = 4 / 3
+    /// A wide window (iPad, an unfolded iPhone Duo, a phone in landscape) takes the Mac and Apple TV band.
+    public static let heroAspectWide: CGFloat = 16 / 7
     public static let channelTile: CGFloat = 48
     public static let guideCardMin: CGFloat = 340
     #endif
 
     public static func display(_ size: CGFloat) -> Font {
         .system(size: size, weight: .bold, design: .default)
+    }
+}
+
+/// System font anchored at an exact base point size that scales with iOS Dynamic Type.
+struct ScaledFont: ViewModifier {
+    @ScaledMetric var size: CGFloat
+    var weight: Font.Weight
+    var design: Font.Design
+
+    init(size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default, relativeTo textStyle: Font.TextStyle = .body) {
+        _size = ScaledMetric(wrappedValue: size, relativeTo: textStyle)
+        self.weight = weight
+        self.design = design
+    }
+
+    func body(content: Content) -> some View {
+        content.font(.system(size: size, weight: weight, design: design))
+    }
+}
+
+/// Tactile feedback categories mapped to `.sensoryFeedback` on iOS (no-op on macOS/tvOS).
+enum HapticKind {
+    case selection
+    case impactLight
+    case impactSoft
+    case success
+    case error
+}
+
+extension View {
+    /// Applies a Dynamic Type–scaled system font matching the design token at the default text size.
+    func themeFont(_ size: CGFloat, weight: Font.Weight = .regular, design: Font.Design = .default, relativeTo textStyle: Font.TextStyle = .body) -> some View {
+        modifier(ScaledFont(size: size, weight: weight, design: design, relativeTo: textStyle))
+    }
+
+    /// Fires a subtle iOS haptic when `trigger` changes; compiles to a no-op on non-iOS targets.
+    @ViewBuilder
+    func haptic<T: Equatable>(_ kind: HapticKind, trigger: T) -> some View {
+        #if os(iOS)
+        switch kind {
+        case .selection:
+            sensoryFeedback(.selection, trigger: trigger)
+        case .impactLight:
+            sensoryFeedback(.impact(weight: .light), trigger: trigger)
+        case .impactSoft:
+            sensoryFeedback(.impact(flexibility: .soft), trigger: trigger)
+        case .success:
+            sensoryFeedback(.success, trigger: trigger)
+        case .error:
+            sensoryFeedback(.error, trigger: trigger)
+        }
+        #else
+        self
+        #endif
     }
 }
 
@@ -185,7 +241,7 @@ struct PillButtonStyle: ButtonStyle {
         var body: some View {
             let raised = hovered || focused
             let label = configuration.label
-                .font(.system(size: Theme.body + 2, weight: .semibold))
+                .themeFont(Theme.body + 2, weight: .semibold, relativeTo: .headline)
                 .padding(.horizontal, 22)
                 .frame(minHeight: Theme.pillHeight)
             Group {
@@ -224,7 +280,7 @@ struct LetterStyle: ButtonStyle {
 
         var body: some View {
             configuration.label
-                .font(.system(size: Theme.caption + 2, weight: .semibold, design: monospaced ? .monospaced : .default))
+                .themeFont(Theme.caption + 2, weight: .semibold, design: monospaced ? .monospaced : .default, relativeTo: .caption)
                 .foregroundStyle(selected ? Color.black : Theme.text)
                 .frame(minWidth: 36, minHeight: 36)
                 .padding(.horizontal, 6)
@@ -267,7 +323,7 @@ struct EmptyRow: View {
                 Button(action: action.run) { Label(action.title, systemImage: action.icon) }.glassPillStyle()
             }
         }
-        .font(.system(size: Theme.body))
+        .themeFont(Theme.body, relativeTo: .body)
         .padding(.horizontal, Theme.safeInset)
         .frame(maxWidth: .infinity, alignment: .leading)
     }
@@ -285,7 +341,7 @@ struct ErrorRow: View {
             Spacer(minLength: 0)
             Button(action: retry) { Label("Retry", systemImage: "arrow.clockwise") }.glassPillStyle()
         }
-        .font(.system(size: Theme.body))
+        .themeFont(Theme.body, relativeTo: .body)
         .padding(16)
         .glass(RoundedRectangle(cornerRadius: 16))
         .padding(.horizontal, Theme.safeInset)
@@ -332,7 +388,7 @@ struct ToastView: View {
     var body: some View {
         if let toast {
             Text(toast.text)
-                .font(.system(size: Theme.body, weight: .medium))
+                .themeFont(Theme.body, weight: .medium, relativeTo: .callout)
                 .foregroundStyle(Theme.text)
                 .padding(.horizontal, 20)
                 .padding(.vertical, 12)

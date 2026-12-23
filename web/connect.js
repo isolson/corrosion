@@ -683,8 +683,8 @@ export function closeInvite() {
 document.querySelector('[data-ui="invite-open"]').addEventListener("click", (e) => openInvite(e.currentTarget).catch((err) => message(err.message, true)));
 
 // ---- Devices & sessions ----
-const KIND = { passkey_web: "Passkey", oidc_web: "Single sign-on", quick_connect: "Quick Connect", app_password: "App password", api_key: "Administrator key", legacy: "Session" };
-const GLYPH = { passkey_web: "globe", oidc_web: "globe", api_key: "globe", quick_connect: "tv", app_password: "tv", legacy: "globe" };
+const KIND = { passkey_web: "Passkey", passkey_native: "Passkey", oidc_web: "Single sign-on", quick_connect: "Quick Connect", app_password: "App password", api_key: "Administrator key", legacy: "Session" };
+const GLYPH = { passkey_web: "globe", passkey_native: "phone", oidc_web: "globe", api_key: "globe", quick_connect: "tv", app_password: "tv", legacy: "globe" };
 function model(devices) {
   const sessions = devices.filter((d) => !d.App);
   const apps = devices.filter((d) => d.App);

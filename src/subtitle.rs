@@ -177,10 +177,8 @@ fn mp4(f: &File, len: u64) -> Option<Vec<(usize, Vec<Cue>)>> {
     let mut used = 0;
     let mut out = vec![];
     // Recognized tracks in order, as the header reader lists them.
-    let tracks = boxes(f, start, end)
-        .filter(|b| &b.0 == b"trak")
-        .filter_map(|(_, a, b)| Some((container::track(f, a, b)?, a, b)));
-    for (index, (stream, a, b)) in tracks.enumerate() {
+    let tracks = container::tracks(f, start, end);
+    for (index, (stream, a, b)) in tracks.into_iter().enumerate() {
         if stream["Type"] == "Subtitle" && stream["IsTextSubtitleStream"] == true {
             out.extend(samples(f, a, b, movie, &mut used).map(|cues| (index, cues)));
         }

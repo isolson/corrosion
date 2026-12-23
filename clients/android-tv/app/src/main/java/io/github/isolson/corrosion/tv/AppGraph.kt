@@ -111,14 +111,15 @@ class AppGraph(private val context: Context) {
         get() {
             val currentApi = api
             cachedPlayback?.let { return it }
-            return Playback(currentApi, profile).also { cachedPlayback = it }
+            return Playback(currentApi, profile, liveProfile).also { cachedPlayback = it }
         }
 
     var autoplayNext: Boolean
         get() = settings.getBoolean("autoplay_next", true)
         set(v) = settings.edit().putBoolean("autoplay_next", v).apply()
 
-    val profile: JsonObject by lazy { DeviceProfile.build(::supported) }
+    val profile: JsonObject by lazy { DeviceProfile.build(supports = ::supported) }
+    val liveProfile: JsonObject by lazy { DeviceProfile.build(forLive = true, supports = ::supported) }
 
     @OptIn(UnstableApi::class)
     private fun supported(codec: String): Boolean {

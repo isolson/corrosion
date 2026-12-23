@@ -17,27 +17,84 @@ public struct DirectPlayProfile: Codable, Hashable, Sendable {
     }
 }
 
-/// What this device plays without conversion. The server answers
-/// `NoCompatibleStream` for anything outside these lists.
-public struct DeviceProfile: Codable, Hashable, Sendable {
-    public var name: String
-    public var directPlayProfiles: [DirectPlayProfile]
+public struct TranscodingProfile: Codable, Hashable, Sendable {
+    public var type = "Video"
+    public var container: String
+    public var videoCodec: String
+    public var audioCodec: String
+    public var streamProtocol: String
+    public var context = "Streaming"
+    public var breakOnNonKeyFrames = true
 
     enum CodingKeys: String, CodingKey {
-        case name = "Name", directPlayProfiles = "DirectPlayProfiles"
+        case type = "Type", container = "Container", videoCodec = "VideoCodec", audioCodec = "AudioCodec"
+        case streamProtocol = "Protocol", context = "Context", breakOnNonKeyFrames = "BreakOnNonKeyFrames"
     }
 
-    public init(name: String, directPlayProfiles: [DirectPlayProfile]) {
+    public init(container: String, videoCodec: String, audioCodec: String, streamProtocol: String = "hls",
+                context: String = "Streaming", breakOnNonKeyFrames: Bool = true) {
+        self.container = container
+        self.videoCodec = videoCodec
+        self.audioCodec = audioCodec
+        self.streamProtocol = streamProtocol
+        self.context = context
+        self.breakOnNonKeyFrames = breakOnNonKeyFrames
+    }
+}
+
+public struct SubtitleProfile: Codable, Hashable, Sendable {
+    public var format: String
+    public var method: String
+
+    enum CodingKeys: String, CodingKey {
+        case format = "Format", method = "Method"
+    }
+
+    public init(format: String, method: String = "External") {
+        self.format = format
+        self.method = method
+    }
+}
+
+/// What this device plays directly and, when connected to a Jellyfin server, how it
+/// accepts HLS remux/transcode and external WebVTT subtitles. Corrosion ignores
+/// `TranscodingProfiles` and `SubtitleProfiles` and checks only `DirectPlayProfiles`.
+public struct DeviceProfile: Codable, Hashable, Sendable {
+    public var name: String
+    public var maxStreamingBitrate: Int?
+    public var directPlayProfiles: [DirectPlayProfile]
+    public var transcodingProfiles: [TranscodingProfile]
+    public var subtitleProfiles: [SubtitleProfile]
+
+    enum CodingKeys: String, CodingKey {
+        case name = "Name", maxStreamingBitrate = "MaxStreamingBitrate"
+        case directPlayProfiles = "DirectPlayProfiles", transcodingProfiles = "TranscodingProfiles"
+        case subtitleProfiles = "SubtitleProfiles"
+    }
+
+    public init(name: String, maxStreamingBitrate: Int? = 120_000_000,
+                directPlayProfiles: [DirectPlayProfile],
+                transcodingProfiles: [TranscodingProfile] = [],
+                subtitleProfiles: [SubtitleProfile] = []) {
         self.name = name
+        self.maxStreamingBitrate = maxStreamingBitrate
         self.directPlayProfiles = directPlayProfiles
+        self.transcodingProfiles = transcodingProfiles
+        self.subtitleProfiles = subtitleProfiles
     }
 
-    /// AVFoundation: MP4 family only, H.264 and HEVC, no DTS, no MKV. The trailing
-    /// empty audio codec admits files without an audio track, as the web UI does.
+    /// AVFoundation: MP4 family for direct play, HLS TS when a Jellyfin server remuxes/transcodes,
+    /// and external WebVTT for text subtitles. The trailing empty audio codec admits silent files.
     public static let apple = DeviceProfile(
         name: "Corrosion Apple",
         directPlayProfiles: [
             DirectPlayProfile(container: "mp4,m4v,mov", videoCodec: "h264,hevc", audioCodec: "aac,ac3,eac3,alac,flac,mp3,")
+        ],
+        transcodingProfiles: [
+            TranscodingProfile(container: "ts", videoCodec: "h264,hevc", audioCodec: "aac,ac3,eac3,mp3", streamProtocol: "hls")
+        ],
+        subtitleProfiles: [
+            SubtitleProfile(format: "vtt", method: "External")
         ]
     )
 }
@@ -45,10 +102,36 @@ public struct DeviceProfile: Codable, Hashable, Sendable {
 public struct PlaybackInfoRequest: Encodable, Sendable {
     public var deviceProfile: DeviceProfile
     public var startTimeTicks: Ticks?
-    public var autoOpenLiveStream = true
+    public var autoOpenLiveStream: Bool
+    public var enableDirectPlay: Bool
+    public var enableDirectStream: Bool
+    public var enableTranscoding: Bool
+    public var allowVideoStreamCopy: Bool
+    public var allowAudioStreamCopy: Bool
+    public var maxStreamingBitrate: Int?
 
     enum CodingKeys: String, CodingKey {
-        case deviceProfile = "DeviceProfile", startTimeTicks = "StartTimeTicks", autoOpenLiveStream = "AutoOpenLiveStream"
+        case deviceProfile = "DeviceProfile", startTimeTicks = "StartTimeTicks"
+        case autoOpenLiveStream = "AutoOpenLiveStream"
+        case enableDirectPlay = "EnableDirectPlay", enableDirectStream = "EnableDirectStream"
+        case enableTranscoding = "EnableTranscoding"
+        case allowVideoStreamCopy = "AllowVideoStreamCopy", allowAudioStreamCopy = "AllowAudioStreamCopy"
+        case maxStreamingBitrate = "MaxStreamingBitrate"
+    }
+
+    public init(deviceProfile: DeviceProfile, startTimeTicks: Ticks? = nil, autoOpenLiveStream: Bool = true,
+                enableDirectPlay: Bool = true, enableDirectStream: Bool = true, enableTranscoding: Bool = true,
+                allowVideoStreamCopy: Bool = true, allowAudioStreamCopy: Bool = true,
+                maxStreamingBitrate: Int? = 120_000_000) {
+        self.deviceProfile = deviceProfile
+        self.startTimeTicks = startTimeTicks
+        self.autoOpenLiveStream = autoOpenLiveStream
+        self.enableDirectPlay = enableDirectPlay
+        self.enableDirectStream = enableDirectStream
+        self.enableTranscoding = enableTranscoding
+        self.allowVideoStreamCopy = allowVideoStreamCopy
+        self.allowAudioStreamCopy = allowAudioStreamCopy
+        self.maxStreamingBitrate = maxStreamingBitrate
     }
 }
 
@@ -56,13 +139,21 @@ public struct MediaSource: Decodable, Hashable, Sendable {
     public var id: String?
     public var container: String?
     public var directStreamUrl: String?
+    public var transcodingUrl: String?
+    public var transcodingSubProtocol: String?
+    public var supportsDirectPlay: Bool?
+    public var supportsDirectStream: Bool?
+    public var supportsTranscoding: Bool?
     public var path: String?
     public var liveStreamId: String?
     public var mediaStreams: [MediaStream]
 
     enum CodingKeys: String, CodingKey {
-        case id = "Id", container = "Container", directStreamUrl = "DirectStreamUrl", path = "Path"
-        case liveStreamId = "LiveStreamId", mediaStreams = "MediaStreams"
+        case id = "Id", container = "Container", directStreamUrl = "DirectStreamUrl"
+        case transcodingUrl = "TranscodingUrl", transcodingSubProtocol = "TranscodingSubProtocol"
+        case supportsDirectPlay = "SupportsDirectPlay", supportsDirectStream = "SupportsDirectStream"
+        case supportsTranscoding = "SupportsTranscoding"
+        case path = "Path", liveStreamId = "LiveStreamId", mediaStreams = "MediaStreams"
     }
 
     public init(from decoder: Decoder) throws {
@@ -70,6 +161,11 @@ public struct MediaSource: Decodable, Hashable, Sendable {
         id = try c.decodeIfPresent(String.self, forKey: .id)
         container = try c.decodeIfPresent(String.self, forKey: .container)
         directStreamUrl = try c.decodeIfPresent(String.self, forKey: .directStreamUrl)
+        transcodingUrl = try c.decodeIfPresent(String.self, forKey: .transcodingUrl)
+        transcodingSubProtocol = try c.decodeIfPresent(String.self, forKey: .transcodingSubProtocol)
+        supportsDirectPlay = try c.decodeIfPresent(Bool.self, forKey: .supportsDirectPlay)
+        supportsDirectStream = try c.decodeIfPresent(Bool.self, forKey: .supportsDirectStream)
+        supportsTranscoding = try c.decodeIfPresent(Bool.self, forKey: .supportsTranscoding)
         path = try c.decodeIfPresent(String.self, forKey: .path)
         liveStreamId = try c.decodeIfPresent(String.self, forKey: .liveStreamId)
         mediaStreams = try c.decodeIfPresent([MediaStream].self, forKey: .mediaStreams) ?? []

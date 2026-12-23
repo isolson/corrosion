@@ -57,6 +57,7 @@ public struct MediaStream: Codable, Hashable, Sendable {
     public var isExternal: Bool
     public var isDefault: Bool
     public var isForced: Bool
+    public var deliveryMethod: String?
     public var deliveryUrl: String?
 
     enum CodingKeys: String, CodingKey {
@@ -68,6 +69,7 @@ public struct MediaStream: Codable, Hashable, Sendable {
         case isExternal = "IsExternal"
         case isDefault = "IsDefault"
         case isForced = "IsForced"
+        case deliveryMethod = "DeliveryMethod"
         case deliveryUrl = "DeliveryUrl"
     }
 
@@ -81,11 +83,13 @@ public struct MediaStream: Codable, Hashable, Sendable {
         isExternal = try c.decodeIfPresent(Bool.self, forKey: .isExternal) ?? false
         isDefault = try c.decodeIfPresent(Bool.self, forKey: .isDefault) ?? false
         isForced = try c.decodeIfPresent(Bool.self, forKey: .isForced) ?? false
+        deliveryMethod = try c.decodeIfPresent(String.self, forKey: .deliveryMethod)
         deliveryUrl = try c.decodeIfPresent(String.self, forKey: .deliveryUrl)
     }
 
     public init(index: Int, type: String, codec: String? = nil, language: String? = nil, displayTitle: String? = nil,
-                isExternal: Bool = false, isDefault: Bool = false, isForced: Bool = false, deliveryUrl: String? = nil) {
+                isExternal: Bool = false, isDefault: Bool = false, isForced: Bool = false,
+                deliveryMethod: String? = nil, deliveryUrl: String? = nil) {
         self.index = index
         self.type = type
         self.codec = codec
@@ -94,6 +98,7 @@ public struct MediaStream: Codable, Hashable, Sendable {
         self.isExternal = isExternal
         self.isDefault = isDefault
         self.isForced = isForced
+        self.deliveryMethod = deliveryMethod
         self.deliveryUrl = deliveryUrl
     }
 
@@ -102,6 +107,30 @@ public struct MediaStream: Codable, Hashable, Sendable {
         if let displayTitle, !displayTitle.isEmpty { return displayTitle }
         if let language, !language.isEmpty { return Locale.current.localizedString(forLanguageCode: language) ?? language }
         return "Track \(index)"
+    }
+}
+
+/// A chapter mark from the file: where it starts and its title, when the file names it.
+public struct Chapter: Decodable, Hashable, Sendable {
+    public var startTicks: Ticks
+    public var name: String?
+
+    enum CodingKeys: String, CodingKey { case startTicks = "StartPositionTicks", name = "Name" }
+
+    public init(startTicks: Ticks, name: String? = nil) {
+        self.startTicks = startTicks
+        self.name = name
+    }
+
+    /// "Chapter 3" when the file gives no title.
+    public func title(index: Int) -> String {
+        if let name, !name.isEmpty { return name }
+        return "Chapter \(index + 1)"
+    }
+
+    /// The chapter playing at `seconds`: the last one that starts at or before it.
+    public static func current(at seconds: Double, in chapters: [Chapter]) -> Int? {
+        chapters.lastIndex { $0.startTicks.seconds <= seconds }
     }
 }
 
@@ -128,6 +157,7 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
     public var imageBlurHashes: [String: [String: String]]
     public var userData: UserData?
     public var mediaStreams: [MediaStream]
+    public var chapters: [Chapter]
     public var isFolder: Bool
     public var dateCreated: String?
     /// Live TV only.
@@ -146,9 +176,13 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         case imageTags = "ImageTags", backdropImageTags = "BackdropImageTags"
         case parentBackdropItemId = "ParentBackdropItemId", parentBackdropImageTags = "ParentBackdropImageTags"
         case imageBlurHashes = "ImageBlurHashes", userData = "UserData", mediaStreams = "MediaStreams"
-        case isFolder = "IsFolder", dateCreated = "DateCreated"
+        case chapters = "Chapters", isFolder = "IsFolder", dateCreated = "DateCreated"
         case number = "Number", channelId = "ChannelId", startDate = "StartDate", endDate = "EndDate"
         case tags = "Tags", itemId = "ItemId"
+        // Jellyfin SearchHint flat fields.
+        case primaryImageTag = "PrimaryImageTag", thumbImageTag = "ThumbImageTag"
+        case backdropImageTag = "BackdropImageTag", backdropImageItemId = "BackdropImageItemId"
+        case series = "Series"
     }
 
     public init(from decoder: Decoder) throws {
@@ -167,14 +201,37 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         parentId = try c.decodeIfPresent(String.self, forKey: .parentId)
         seriesId = try c.decodeIfPresent(String.self, forKey: .seriesId)
         seriesName = try c.decodeIfPresent(String.self, forKey: .seriesName)
+            ?? c.decodeIfPresent(String.self, forKey: .series)
         seasonId = try c.decodeIfPresent(String.self, forKey: .seasonId)
-        imageTags = try c.decodeIfPresent([String: String].self, forKey: .imageTags) ?? [:]
-        backdropImageTags = try c.decodeIfPresent([String].self, forKey: .backdropImageTags) ?? []
-        parentBackdropItemId = try c.decodeIfPresent(String.self, forKey: .parentBackdropItemId)
-        parentBackdropImageTags = try c.decodeIfPresent([String].self, forKey: .parentBackdropImageTags) ?? []
-        imageBlurHashes = try c.decodeIfPresent([String: [String: String]].self, forKey: .imageBlurHashes) ?? [:]
+        var tagsMap = (try c.decodeIfPresent([String: String?].self, forKey: .imageTags) ?? [:]).compactMapValues { $0 }
+        if tagsMap["Primary"] == nil, let primary = try c.decodeIfPresent(String.self, forKey: .primaryImageTag), !primary.isEmpty {
+            tagsMap["Primary"] = primary
+        }
+        if tagsMap["Thumb"] == nil, let thumb = try c.decodeIfPresent(String.self, forKey: .thumbImageTag), !thumb.isEmpty {
+            tagsMap["Thumb"] = thumb
+        }
+        imageTags = tagsMap
+        var backdrops = try c.decodeIfPresent([String].self, forKey: .backdropImageTags) ?? []
+        var pBackdropId = try c.decodeIfPresent(String.self, forKey: .parentBackdropItemId)
+        var pBackdrops = try c.decodeIfPresent([String].self, forKey: .parentBackdropImageTags) ?? []
+        if backdrops.isEmpty && pBackdrops.isEmpty,
+           let hintBackdrop = try c.decodeIfPresent(String.self, forKey: .backdropImageTag), !hintBackdrop.isEmpty {
+            let hintBackdropItem = try c.decodeIfPresent(String.self, forKey: .backdropImageItemId)
+            if let hintBackdropItem, !hintBackdropItem.isEmpty, hintBackdropItem != id {
+                pBackdropId = pBackdropId ?? hintBackdropItem
+                pBackdrops = [hintBackdrop]
+            } else {
+                backdrops = [hintBackdrop]
+            }
+        }
+        backdropImageTags = backdrops
+        parentBackdropItemId = pBackdropId
+        parentBackdropImageTags = pBackdrops
+        let rawHashes = try c.decodeIfPresent([String: [String: String?]?].self, forKey: .imageBlurHashes) ?? [:]
+        imageBlurHashes = rawHashes.compactMapValues { $0?.compactMapValues { $0 } }
         userData = try c.decodeIfPresent(UserData.self, forKey: .userData)
         mediaStreams = try c.decodeIfPresent([MediaStream].self, forKey: .mediaStreams) ?? []
+        chapters = try c.decodeIfPresent([Chapter].self, forKey: .chapters) ?? []
         isFolder = try c.decodeIfPresent(Bool.self, forKey: .isFolder) ?? false
         dateCreated = try c.decodeIfPresent(String.self, forKey: .dateCreated)
         number = try c.decodeIfPresent(String.self, forKey: .number)
@@ -191,7 +248,7 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
                 imageTags: [String: String] = [:], backdropImageTags: [String] = [],
                 parentBackdropItemId: String? = nil, parentBackdropImageTags: [String] = [],
                 imageBlurHashes: [String: [String: String]] = [:], userData: UserData? = nil,
-                mediaStreams: [MediaStream] = [], isFolder: Bool = false, dateCreated: String? = nil,
+                mediaStreams: [MediaStream] = [], chapters: [Chapter] = [], isFolder: Bool = false, dateCreated: String? = nil,
                 number: String? = nil, channelId: String? = nil, startDate: String? = nil, endDate: String? = nil,
                 tags: [String]? = nil) {
         self.id = id
@@ -215,6 +272,7 @@ public struct Item: Decodable, Hashable, Identifiable, Sendable {
         self.imageBlurHashes = imageBlurHashes
         self.userData = userData
         self.mediaStreams = mediaStreams
+        self.chapters = chapters
         self.isFolder = isFolder
         self.dateCreated = dateCreated
         self.number = number

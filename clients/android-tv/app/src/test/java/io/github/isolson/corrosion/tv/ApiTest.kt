@@ -38,10 +38,47 @@ class ApiTest {
         val api = CorrosionApi("https://tv.example.com/corrosion/", CLIENT, { "tok" })
         assertEquals("https://tv.example.com/corrosion/Videos/1/stream?Static=true&api_key=tok", api.withApiKey("/Videos/1/stream?Static=true"))
         assertEquals("https://tv.example.com/corrosion/Videos/1/a.vtt?api_key=tok", api.withApiKey("/Videos/1/a.vtt"))
+        assertEquals("https://tv.example.com/corrosion/Videos/1/a.vtt?api_key=tok", api.withApiKey("/Videos/1/a.vtt?api_key=tok"))
         assertEquals(
             "https://tv.example.com/corrosion/Items/9/Images/Primary?maxWidth=300&format=jpg&tag=t",
             api.imageUrl("9", "Primary", "t", 300),
         )
+    }
+
+    @Test fun jellyfinFlatSearchHintsFieldsAndCanonicalPlayedRoutes() = runBlocking {
+        val server = MockWebServer().apply { start() }
+        try {
+            server.enqueue(json("""{"Items":[],"TotalRecordCount":0}"""))
+            server.enqueue(
+                json(
+                    """{"SearchHints":[
+                    {"ItemId":"m1","Name":"Harbor Lights","Type":"Movie","PrimaryImageTag":"p1","BackdropImageTag":"b1","BackdropImageItemId":"m1"},
+                    {"ItemId":"e1","Name":"Pilot","Type":"Episode","Series":"Tides","BackdropImageTag":"sb1","BackdropImageItemId":"s1"}
+                    ],"TotalRecordCount":2}""",
+                ),
+            )
+            server.enqueue(json("{}"))
+            server.enqueue(json("", 404))
+            server.enqueue(json("{}"))
+            val api = server.api()
+            api.items("IncludeItemTypes" to "Movie")
+            assertTrue(server.takeRequest().path!!.contains("Fields=Overview%2CGenres%2CDateCreated"))
+            val hints = api.search("harbor")
+            assertEquals("m1", hints[0].id)
+            assertEquals("p1", hints[0].imageTags["Primary"])
+            assertEquals(listOf("b1"), hints[0].backdropImageTags)
+            assertEquals("Tides", hints[1].seriesName)
+            assertEquals("s1", hints[1].parentBackdropItemId)
+            assertEquals(listOf("sb1"), hints[1].parentBackdropImageTags)
+            server.takeRequest()
+            api.setPlayed("u1", "m1", true)
+            assertEquals("/UserPlayedItems/m1", server.takeRequest().path)
+            api.setFavorite("u1", "m1", false)
+            assertEquals("/UserFavoriteItems/m1", server.takeRequest().path)
+            assertEquals("/Users/u1/FavoriteItems/m1", server.takeRequest().path)
+        } finally {
+            server.shutdown()
+        }
     }
 
     @Test fun libraryQueryParams() {

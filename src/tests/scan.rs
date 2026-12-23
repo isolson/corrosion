@@ -995,3 +995,232 @@ async fn radarr_and_sonarr_kodi_metadata_and_media_updated_end_to_end() {
     )
     .await;
 }
+
+// Matroska chapters: (start ns, name, hidden) atoms in one edition.
+fn mkv_chapter_edition(flags: &[(&[u8], u8)], atoms: &[(u64, Option<&str>, bool)]) -> Vec<u8> {
+    let el = |id: &[u8], body: &[u8]| {
+        let size = (body.len() as u64 | 1 << 56).to_be_bytes();
+        [id, &size[..], body].concat()
+    };
+    let mut body: Vec<u8> = flags.iter().flat_map(|(id, v)| el(id, &[*v])).collect();
+    for (start, name, hidden) in atoms {
+        let mut atom = el(&[0x91], &start.to_be_bytes());
+        if *hidden {
+            atom.extend(el(&[0x98], &[1]));
+        }
+        if let Some(name) = name {
+            atom.extend(el(&[0x80], &el(&[0x85], name.as_bytes())));
+        }
+        body.extend(el(&[0xB6], &atom));
+    }
+    el(&[0x45, 0xB9], &body)
+}
+// Info and Tracks, then the Chapters element either before the first cluster
+// or after it, where only the SeekHead points to it.
+fn mkv_with_chapters(editions: &[Vec<u8>], after_cluster: bool) -> Vec<u8> {
+    let el = |id: &[u8], body: &[u8]| {
+        let size = (body.len() as u64 | 1 << 56).to_be_bytes();
+        [id, &size[..], body].concat()
+    };
+    let info = el(
+        &[0x15, 0x49, 0xA9, 0x66],
+        &el(&[0x2A, 0xD7, 0xB1], &1_000_000u32.to_be_bytes()),
+    );
+    let tracks = el(
+        &[0x16, 0x54, 0xAE, 0x6B],
+        &el(
+            &[0xAE],
+            &[el(&[0x83], &[1]), el(&[0x86], b"V_VP9")].concat(),
+        ),
+    );
+    let chapters = el(&[0x10, 0x43, 0xA7, 0x70], &editions.concat());
+    let cluster = el(&[0x1F, 0x43, 0xB6, 0x75], &el(&[0xE7], &[0]));
+    let seek = |offset: u64| {
+        el(
+            &[0x11, 0x4D, 0x9B, 0x74],
+            &el(
+                &[0x4D, 0xBB],
+                &[
+                    el(&[0x53, 0xAB], &[0x10, 0x43, 0xA7, 0x70]),
+                    el(&[0x53, 0xAC], &offset.to_be_bytes()),
+                ]
+                .concat(),
+            ),
+        )
+    };
+    let segment = if after_cluster {
+        // The SeekHead's own length is fixed, so measure it with a placeholder offset.
+        let head = seek(0).len() + info.len() + tracks.len() + cluster.len();
+        [seek(head as u64), info, tracks, cluster, chapters].concat()
+    } else {
+        [info, tracks, chapters, cluster].concat()
+    };
+    [
+        el(&[0x1A, 0x45, 0xDF, 0xA3], &[]),
+        el(&[0x18, 0x53, 0x80, 0x67], &segment),
+    ]
+    .concat()
+}
+// Nero chpl inside moov/udta: (start in 100 ns, title).
+fn mp4_with_chapters(version: u8, list: &[(u64, &str)]) -> Vec<u8> {
+    let atom = |kind: &[u8], body: &[u8]| {
+        [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+    };
+    let mut chpl = vec![version, 0, 0, 0];
+    if version >= 1 {
+        chpl.extend([0; 4]);
+    }
+    chpl.push(list.len() as u8);
+    for (start, title) in list {
+        chpl.extend(start.to_be_bytes());
+        chpl.push(title.len() as u8);
+        chpl.extend(title.as_bytes());
+    }
+    let mut mvhd = vec![0; 12];
+    mvhd.extend(1000u32.to_be_bytes());
+    mvhd.extend(60_000u32.to_be_bytes());
+    let moov = atom(
+        b"moov",
+        &[atom(b"mvhd", &mvhd), atom(b"udta", &atom(b"chpl", &chpl))].concat(),
+    );
+    [atom(b"ftyp", b"isom\0\0\0\0"), moov].concat()
+}
+fn chapter_list(t: &container::Tracks) -> Vec<(u64, V)> {
+    t.chapters
+        .iter()
+        .map(|c| (c["StartPositionTicks"].as_u64().unwrap(), c["Name"].clone()))
+        .collect()
+}
+
+#[test]
+fn chapters_come_from_the_default_matroska_edition_and_the_mp4_chapter_list() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("f");
+    let read = |data: Vec<u8>, mkv: bool| {
+        fs::write(&path, &data).unwrap();
+        let f = fs::File::open(&path).unwrap();
+        let len = data.len() as u64;
+        if mkv {
+            container::mkv(&f, len)
+        } else {
+            container::mp4(&f, len)
+        }
+        .unwrap()
+    };
+    let hidden_edition = mkv_chapter_edition(
+        &[(&[0x45, 0xBD], 1)],
+        &[(5_000_000_000, Some("Hidden edition"), false)],
+    );
+    let ordered = mkv_chapter_edition(
+        &[(&[0x45, 0xDD], 1), (&[0x45, 0xDB], 1)],
+        &[(1, Some("Ordered"), false)],
+    );
+    let main = mkv_chapter_edition(
+        &[(&[0x45, 0xDB], 1)],
+        &[
+            (600_000_000_000, Some("Finale"), false),
+            (0, Some("Opening"), false),
+            (90_000_000_000, Some("Credits cut"), true),
+            (61_500_000_000, None, false),
+        ],
+    );
+    let want = vec![
+        (0, json!("Opening")),
+        (615_000_000, V::Null),
+        (6_000_000_000, json!("Finale")),
+    ];
+    let editions = [hidden_edition, ordered, main];
+    assert_eq!(
+        chapter_list(&read(mkv_with_chapters(&editions, false), true)),
+        want
+    );
+    assert_eq!(
+        chapter_list(&read(mkv_with_chapters(&editions, true), true)),
+        want,
+        "via SeekHead"
+    );
+    // No default edition: the first visible one.
+    let plain = mkv_chapter_edition(&[], &[(2_000_000_000, Some("Only"), false)]);
+    assert_eq!(
+        chapter_list(&read(mkv_with_chapters(&[plain], false), true)),
+        [(20_000_000, json!("Only"))]
+    );
+    assert!(
+        read(mkv_with_duration(1_000_000, 1500.), true)
+            .chapters
+            .is_empty()
+    );
+
+    let list = [(0, "Cold open"), (12_340_000_000, "Act One")];
+    for version in [0, 1] {
+        assert_eq!(
+            chapter_list(&read(mp4_with_chapters(version, &list), false)),
+            [(0, json!("Cold open")), (12_340_000_000, json!("Act One"))],
+            "chpl v{version}"
+        );
+    }
+    // A count past the last entry yields no chapters and keeps the rest of the probe.
+    let mut overcount = mp4_with_chapters(1, &list);
+    let count = overcount.windows(4).position(|w| w == b"chpl").unwrap() + 4 + 8;
+    overcount[count] = 9;
+    let probe = read(overcount, false);
+    assert!(probe.chapters.is_empty());
+    assert_eq!(probe.ticks, 600_000_000);
+}
+
+#[test]
+fn items_carry_chapters_only_when_the_file_has_them() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    let main = mkv_chapter_edition(
+        &[],
+        &[(0, Some("Start")), (30_000_000_000, Some("Middle"))].map(|(t, n)| (t, n, false)),
+    );
+    fs::create_dir_all(movies.join("Marked")).unwrap();
+    fs::write(
+        movies.join("Marked/Marked.mkv"),
+        mkv_with_chapters(&[main], false),
+    )
+    .unwrap();
+    fixture("h264-aac.mp4", &movies.join("Plain/Plain.mp4"));
+    let scan = library::scan(
+        std::slice::from_ref(&movies),
+        &[],
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+    );
+    let movie = |name: &str| {
+        scan.items
+            .iter()
+            .find(|i| i.data()["Name"] == name)
+            .unwrap()
+    };
+    assert_eq!(
+        movie("Marked").data()["Chapters"],
+        json!([
+            {"StartPositionTicks": 0, "Name": "Start"},
+            {"StartPositionTicks": 300_000_000, "Name": "Middle"}
+        ])
+    );
+    assert!(movie("Plain").data().get("Chapters").is_none());
+}
+
+// ffmpeg writes both a Nero chpl list and a QuickTime chapter text track.
+// The list gives the chapters; the text track is not a subtitle stream.
+#[test]
+fn ffmpeg_chapters_read_from_chpl_and_its_chapter_track_is_not_a_subtitle() {
+    let f = fs::File::open("tests/fixtures/h264-aac-chapters.mp4").unwrap();
+    let tracks = container::mp4(&f, f.metadata().unwrap().len()).unwrap();
+    let kinds: Vec<_> = tracks.streams.iter().map(|s| s["Type"].clone()).collect();
+    assert_eq!(kinds, [json!("Video"), json!("Audio")]);
+    assert_eq!(
+        chapter_list(&tracks),
+        [
+            (0, json!("Cold Open")),
+            (4_000_000, json!("The Climb")),
+            (7_000_000, json!("Summit"))
+        ]
+    );
+}

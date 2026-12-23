@@ -66,7 +66,8 @@ MOVIES = [
     ("Harbor Lights (2023)", "h264-aac.mp4", "PG-13", 2023, ["Drama", "Romance"], (40, 80, 160)),
     ("Blue Night (2021)", "hevc-ac3.mp4", "R", 2021, ["Drama", "Thriller"], (20, 20, 90)),
     ("Deep Field (2019)", "h264-dts.mkv", "PG", 2019, ["Drama", "Science Fiction"], (90, 60, 20)),
-    ("Alpha Rising (2020)", "h264-aac.mp4", "PG", 2020, ["Action"], (160, 40, 40)),
+    # Three chapters: a Nero chpl list plus a QuickTime chapter track, as ffmpeg writes them.
+    ("Alpha Rising (2020)", "h264-aac-chapters.mp4", "PG", 2020, ["Action"], (160, 40, 40)),
     ("9 Lives (2017)", "h264-aac.mp4", "G", 2017, ["Family", "Action"], (40, 160, 80)),
 ]
 

@@ -85,8 +85,71 @@ import Testing
         let direct = try #require((profile["DirectPlayProfiles"] as? [[String: Any]])?.first)
         #expect(direct["Container"] as? String == "mp4,m4v,mov")
         #expect(direct["VideoCodec"] as? String == "h264,hevc")
+        let transcode = try #require((profile["TranscodingProfiles"] as? [[String: Any]])?.first)
+        #expect(transcode["Protocol"] as? String == "hls")
+        let subProfile = try #require((profile["SubtitleProfiles"] as? [[String: Any]])?.first)
+        #expect(subProfile["Format"] as? String == "vtt")
+        #expect(subProfile["Method"] as? String == "External")
         #expect(body["StartTimeTicks"] as? Int64 == 1_200_000_000)
-        #expect(body["TranscodingProfiles"] == nil)
+    }
+
+    @Test func jellyfinVodDirectPlayAndTranscodeFallback() async throws {
+        let t = MockTransport()
+        // Jellyfin direct play leaves DirectStreamUrl nil and sets SupportsDirectPlay=true.
+        t.respond("POST", "/jellyfin/Items/m1/PlaybackInfo", body: """
+        {"PlaySessionId":"ps-jf","MediaSources":[{"Id":"src-1","Container":"mp4","SupportsDirectPlay":true,"MediaStreams":[
+          {"Index":2,"Type":"Subtitle","IsExternal":false,"Language":"eng","DeliveryMethod":"External",
+           "DeliveryUrl":"/Videos/m1/src-1/Subtitles/2/0/Stream.vtt?api_key=tok-123"}]}]}
+        """)
+        // Jellyfin transcode/remux sets SupportsDirectPlay=false and supplies TranscodingUrl.
+        t.respond("POST", "/jellyfin/Items/m2/PlaybackInfo", body: """
+        {"PlaySessionId":"ps-tr","MediaSources":[{"Id":"src-2","Container":"mkv","SupportsDirectPlay":false,
+          "SupportsTranscoding":true,"TranscodingUrl":"/videos/m2/master.m3u8?PlaySessionId=ps-tr&api_key=tok-123"}]}
+        """)
+        // Jellyfin truly unplayable (transcoding disabled): SupportsDirectPlay=false, no TranscodingUrl.
+        t.respond("POST", "/jellyfin/Items/m3/PlaybackInfo", body: """
+        {"PlaySessionId":"ps-no","MediaSources":[{"Id":"src-3","Container":"mkv","SupportsDirectPlay":false,"SupportsTranscoding":false}]}
+        """)
+        let client = CorrosionClient(baseURL: URL(string: "https://jf.example.com/jellyfin")!,
+                                     identity: ClientIdentity(clientName: "Corrosion tvOS", deviceName: "Living Room", deviceId: "dev-1", version: "1.0"),
+                                     token: "tok-123", transport: t)
+        let p1 = try await client.presentation(for: Fixtures.decode(Fixtures.item("m1", name: "Direct", type: "Movie")))
+        #expect(p1.url.absoluteString == "https://jf.example.com/jellyfin/Videos/m1/stream?Static=true&MediaSourceId=src-1&DeviceId=dev-1&PlaySessionId=ps-jf&api_key=tok-123")
+        #expect(p1.subtitles.first?.url.absoluteString == "https://jf.example.com/jellyfin/Videos/m1/src-1/Subtitles/2/0/Stream.vtt?api_key=tok-123",
+                "does not duplicate api_key and preserves subpath")
+
+        let p2 = try await client.presentation(for: Fixtures.decode(Fixtures.item("m2", name: "MKV", type: "Movie")))
+        #expect(p2.url.absoluteString == "https://jf.example.com/jellyfin/videos/m2/master.m3u8?PlaySessionId=ps-tr&api_key=tok-123")
+
+        await #expect(throws: CorrosionError.incompatible) {
+            _ = try await client.presentation(for: Fixtures.decode(Fixtures.item("m3", name: "Blocked", type: "Movie")))
+        }
+    }
+
+    @Test func jellyfinLiveTunePrefersTranscodingUrlOverInternalPath() async throws {
+        let t = MockTransport()
+        t.respond("POST", "/Items/c1/PlaybackInfo", body: """
+        {"PlaySessionId":"ps-live","MediaSources":[{"Id":"native_1","LiveStreamId":"live-99",
+          "Path":"http://127.0.0.1:8096/LiveTv/LiveStreamFiles/abc.ts",
+          "TranscodingUrl":"/videos/c1/master.m3u8?LiveStreamId=live-99&api_key=tok-123"}]}
+        """)
+        let channel = Fixtures.decode("{\"Id\":\"c1\",\"Name\":\"News\",\"Type\":\"TvChannel\",\"Number\":\"7\"}")
+        let tune = try await CorrosionClient.mock(t).tune(channel)
+        #expect(tune.leaseId == "live-99")
+        #expect(tune.url.absoluteString == "https://tv.example.com/videos/c1/master.m3u8?LiveStreamId=live-99&api_key=tok-123")
+        let reqBody = try #require(t.requests("POST", "/Items/c1/PlaybackInfo").first).json
+        #expect(reqBody["AutoOpenLiveStream"] as? Bool == true)
+        #expect(reqBody["EnableDirectPlay"] as? Bool == false)
+        #expect(reqBody["EnableDirectStream"] as? Bool == false)
+    }
+
+    @Test func refreshLiveTvFallsBackToJellyfinScheduledTask() async throws {
+        let t = MockTransport()
+        t.respond("POST", "/LiveTv/Refresh", status: 404, body: "")
+        t.respond("GET", "/ScheduledTasks", body: "[{\"Id\":\"task-guide\",\"Key\":\"RefreshGuide\"}]")
+        t.respond("POST", "/ScheduledTasks/Running/task-guide", status: 204, body: "")
+        try await CorrosionClient.mock(t).refreshLiveTv()
+        #expect(t.requests("POST", "/ScheduledTasks/Running/task-guide").count == 1)
     }
 
     @Test func incompatibleStreamIsAClearError() async {
@@ -142,21 +205,27 @@ import Testing
         #expect(t.requests("POST", "/Sessions/Playing/Stopped").count == 1)
     }
 
-    @Test func playedAndFavoriteUseUserScopedRoutes() async throws {
+    @Test func playedAndFavoriteUseCanonicalRoutesWithLegacyFallback() async throws {
         let t = MockTransport()
-        t.respond("POST", "/Users/u1/PlayedItems/e1", body: "{}")
+        t.respond("POST", "/UserPlayedItems/e1", body: "{}")
+        t.respond("DELETE", "/UserFavoriteItems/e1", status: 404, body: "")
         t.respond("DELETE", "/Users/u1/FavoriteItems/e1", body: "{}")
         let client = CorrosionClient.mock(t)
         try await client.setPlayed(true, itemId: "e1", userId: "u1")
         try await client.setFavorite(false, itemId: "e1", userId: "u1")
-        #expect(t.requests("POST", "/Users/u1/PlayedItems/e1").count == 1)
+        #expect(t.requests("POST", "/UserPlayedItems/e1").count == 1)
         #expect(t.requests("DELETE", "/Users/u1/FavoriteItems/e1").count == 1)
     }
 
-    @Test func listQueriesOmitUserIdAndUseServerFilters() async throws {
+    @Test func listQueriesRequestJellyfinFieldsAndDecodeFlatSearchHints() async throws {
         let t = MockTransport()
         t.respond("GET", "/Items", body: Fixtures.page([Fixtures.item("m1", name: "Alpha", type: "Movie")]))
-        t.respond("GET", "/Search/Hints", body: "{\"SearchHints\":[{\"Id\":\"c1\",\"ItemId\":\"c1\",\"Name\":\"News\",\"Type\":\"TvChannel\"}],\"TotalRecordCount\":1}")
+        t.respond("GET", "/Search/Hints", body: """
+        {"SearchHints":[
+          {"ItemId":"m1","Name":"Harbor Lights","Type":"Movie","PrimaryImageTag":"p1","BackdropImageTag":"b1","BackdropImageItemId":"m1"},
+          {"ItemId":"e1","Name":"Pilot","Type":"Episode","Series":"Tides","BackdropImageTag":"sb1","BackdropImageItemId":"s1"}
+        ],"TotalRecordCount":2}
+        """)
         let client = CorrosionClient.mock(t)
         let page = try await client.items(type: .movie, sortBy: "DateCreated", descending: true, nameStartsWith: "A")
         #expect(page.items.first?.name == "Alpha")
@@ -166,10 +235,14 @@ import Testing
         #expect(q["SortOrder"] == "Descending")
         #expect(q["NameStartsWith"] == "A")
         #expect(q["Recursive"] == "true")
+        #expect(q["Fields"] == "Overview,Genres,DateCreated")
         #expect(q["UserId"] == nil)
-        let hints = try await client.searchHints("news")
-        #expect(hints.first?.type == .tvChannel)
-        #expect(hints.first?.id == "c1")
+        let hints = try await client.searchHints("harbor")
+        #expect(hints[0].imageTags["Primary"] == "p1")
+        #expect(hints[0].backdropImageTags == ["b1"])
+        #expect(hints[1].seriesName == "Tides")
+        #expect(hints[1].parentBackdropItemId == "s1")
+        #expect(hints[1].parentBackdropImageTags == ["sb1"])
     }
 
     @Test func artworkURLsFollowTagsAndFallBackToSeriesBackdrop() {

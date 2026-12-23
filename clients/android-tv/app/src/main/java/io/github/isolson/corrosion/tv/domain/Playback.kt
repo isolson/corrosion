@@ -3,8 +3,10 @@ package io.github.isolson.corrosion.tv.domain
 import androidx.compose.runtime.Immutable
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
+import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
+import kotlinx.coroutines.withContext
 import kotlinx.serialization.json.JsonObject
 
 @Immutable
@@ -33,7 +35,10 @@ sealed interface PlaybackPlan {
 }
 
 @Immutable
-data class LiveTune(val channelId: String, val liveStreamId: String, val url: String, val playSessionId: String?)
+data class LiveTune(val channelId: String, val liveStreamId: String, val url: String, val playSessionId: String?) {
+    /** The URL may carry `api_key` on Jellyfin servers. */
+    override fun toString() = "LiveTune(channelId=$channelId, liveStreamId=$liveStreamId)"
+}
 
 /** What the TV player shows for a title above the controls. Same fields as the Apple `PlayerInfo`. */
 @Immutable
@@ -95,7 +100,11 @@ interface LiveTuner {
 }
 
 /** PlaybackInfo negotiation and live leases. */
-class Playback(private val api: CorrosionApi, private val profile: JsonObject) : LiveTuner {
+class Playback(
+    private val api: CorrosionApi,
+    private val profile: JsonObject,
+    private val liveProfile: JsonObject = DeviceProfile.build(forLive = true),
+) : LiveTuner {
     /**
      * Re-fetch the item first: search hits and stale lists may lack the current `UserData`,
      * so resume would start at 0.
@@ -106,14 +115,30 @@ class Playback(private val api: CorrosionApi, private val profile: JsonObject) :
     suspend fun vod(item: Item): PlaybackPlan {
         val info = api.playbackInfo(item.id, profile)
         val source = info.mediaSources.firstOrNull()
-        if (info.errorCode == "NoCompatibleStream" || source?.directStreamUrl == null) return PlaybackPlan.Incompatible
+        if (info.errorCode != null || source == null) return PlaybackPlan.Incompatible
+        val directAllowed = when {
+            source.supportsDirectPlay == true || source.supportsDirectStream == true -> true
+            source.supportsDirectPlay == false || source.supportsDirectStream == false -> false
+            else -> true // Both omitted (Corrosion direct-play response).
+        }
+        val path = when {
+            !source.directStreamUrl.isNullOrEmpty() && directAllowed -> source.directStreamUrl
+            source.supportsDirectPlay == true -> buildString {
+                append("/Videos/").append(item.id).append("/stream?Static=true")
+                append("&MediaSourceId=").append(source.id ?: item.id)
+                append("&DeviceId=").append(api.deviceId)
+                if (!info.playSessionId.isNullOrEmpty()) append("&PlaySessionId=").append(info.playSessionId)
+            }
+            !source.transcodingUrl.isNullOrEmpty() -> source.transcodingUrl
+            else -> return PlaybackPlan.Incompatible
+        }
         // Every text track the server delivers: sidecar files and, as WebVTT, tracks embedded in the container.
         val subs = source.mediaStreams
-            .filter { it.type == "Subtitle" && it.deliveryUrl != null }
+            .filter { it.type == "Subtitle" && !it.deliveryUrl.isNullOrEmpty() }
             .map { Subtitle(api.withApiKey(it.deliveryUrl!!), it.language, it.displayTitle) }
         return PlaybackPlan.Vod(
             itemId = item.id,
-            url = api.withApiKey(source.directStreamUrl),
+            url = api.withApiKey(path),
             subtitles = subs,
             mediaSourceId = source.id,
             playSessionId = info.playSessionId,
@@ -121,13 +146,29 @@ class Playback(private val api: CorrosionApi, private val profile: JsonObject) :
         )
     }
 
-    /** Tune a channel. The lease authorizes the playlist and segments; no token on the URL. */
+    /**
+     * Tune a channel. Corrosion returns a lease-authorized `/Videos/{id}/live.m3u8` in `TranscodingUrl`
+     * and `Path`; Jellyfin returns an HLS `TranscodingUrl` when direct play/stream are disabled.
+     */
     override suspend fun tune(channelId: String): LiveTune {
-        val info = api.playbackInfo(channelId, profile)
+        val info = api.playbackInfo(channelId, liveProfile)
         val source = info.mediaSources.firstOrNull()
         val lease = source?.liveStreamId ?: throw IllegalStateException(CHANNEL_UNAVAILABLE)
-        val path = source.path ?: throw IllegalStateException(CHANNEL_UNAVAILABLE)
-        return LiveTune(channelId, lease, api.absolute(path), info.playSessionId)
+        val url = when {
+            !source.transcodingUrl.isNullOrEmpty() ->
+                if (source.transcodingUrl.contains("/live.m3u8")) api.resolveUrlOrNull(source.transcodingUrl)
+                else api.withApiKeyOrNull(source.transcodingUrl)
+            !source.path.isNullOrEmpty() && source.path.startsWith("/") -> api.resolveUrlOrNull(source.path)
+            !source.directStreamUrl.isNullOrEmpty() ->
+                if (source.directStreamUrl.contains("LiveStreamId=")) api.resolveUrlOrNull(source.directStreamUrl)
+                else api.withApiKeyOrNull(source.directStreamUrl)
+            else -> null
+        }
+        if (url == null) {
+            withContext(NonCancellable) { runCatching { api.closeLiveStream(lease) } }
+            throw IllegalStateException(CHANNEL_UNAVAILABLE)
+        }
+        return LiveTune(channelId, lease, url, info.playSessionId)
     }
 
     override suspend fun close(liveStreamId: String) = api.closeLiveStream(liveStreamId)

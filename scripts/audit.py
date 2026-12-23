@@ -4,12 +4,14 @@ import argparse
 from collections import Counter
 from contextlib import closing
 from datetime import datetime, timedelta, timezone
+from itertools import groupby
 import json
 import os
 from pathlib import Path
 import re
 import shutil
 import sqlite3
+import stat
 import subprocess
 import sys
 
@@ -72,6 +74,82 @@ def groups(db, query, allowed, window):
     return counts
 
 
+def playback_30d(db, now):
+    counts = dict(total=0, vod=0, live_tv=0, missing_item=0)
+    window = ((now - timedelta(days=30)).isoformat(), now.isoformat())
+    for missing, kind, n in db.execute("""
+            SELECT b.Id IS NULL, b.Type, count(*) FROM ActivityLogs a
+            LEFT JOIN BaseItems b ON b.Id=a.ItemId
+            WHERE a.Type='VideoPlayback'
+              AND julianday(a.DateCreated) BETWEEN julianday(?) AND julianday(?)
+            GROUP BY 1, 2""", window):
+        counts["total"] += n
+        kind = (kind or "").rsplit(".", 1)[-1]
+        if missing:
+            counts["missing_item"] += n
+        elif kind in {"LiveTvChannel", "Channel", "Program", "LiveTvProgram"}:
+            counts["live_tv"] += n
+        elif kind in {"Movie", "Episode", "Video"}:
+            counts["vod"] += n
+    return counts
+
+
+def stream_summary(db, fields):
+    # Select only known columns. Count a file once per codec, even with multiple tracks.
+    optional = ("StreamType", "Codec", "CodecTag", "PixelFormat", "BitDepth",
+                "Channels", "DvProfile", "VideoRangeType")
+    select = ", ".join("s." + name if name.lower() in fields else "NULL" for name in optional)
+    rows = db.execute(f"""
+        SELECT s.ItemId, {select} FROM MediaStreamInfos s JOIN BaseItems b ON b.Id=s.ItemId
+        WHERE b.Type IN ('Movie','Episode') OR b.Type LIKE '%.Movie' OR b.Type LIKE '%.Episode'
+        ORDER BY s.ItemId""")
+    result = dict(files_with_streams=0)
+    codecs = "codec" in fields
+    if codecs:
+        result.update(video_codecs=Counter(), audio_codecs=Counter(), bitmap_subtitle_files=0)
+        if "codectag" in fields:
+            result["hevc_tags"] = Counter()
+        if fields & {"pixelformat", "bitdepth"}:
+            result["h264_10bit"] = 0
+        if "channels" in fields:
+            result["has_aac_stereo"] = 0
+    if fields & {"dvprofile", "videorangetype"}:
+        result["dv_profile_5"] = 0
+
+    for _, tracks in groupby(rows, key=lambda row: row[0]):
+        result["files_with_streams"] += 1
+        video, audio, tags, flags = set(), set(), set(), set()
+        for _, kind, codec, tag, fmt, depth, channels, dv, video_range in tracks:
+            codec = str(codec).lower()
+            kind = str(kind).lower()
+            if str(dv) == "5" or str(video_range).lower() in {"dovi5", "dovi_profile_5", "dovi profile 5"}:
+                flags.add("dv_profile_5")
+            if not codecs:
+                continue
+            # Jellyfin MediaStreamType stores Audio=0, Video=1, Subtitle=2.
+            if kind in ("1", "video") or (kind == "none" and codec in VIDEO):
+                video.add(codec if codec in VIDEO else "other")
+                if codec == "hevc" and "hevc_tags" in result:
+                    tag = str(tag or "none").lower()
+                    tags.add(tag if tag in VIDEO_TAGS or tag == "none" else "other")
+                if codec == "h264" and (str(depth) in ("10", "12") or re.search("10|12", str(fmt))):
+                    flags.add("h264_10bit")
+            elif kind in ("0", "audio") or (kind == "none" and codec in AUDIO):
+                audio.add(codec if codec in AUDIO else "other")
+                if codec == "aac" and str(channels) == "2":
+                    flags.add("has_aac_stereo")
+            elif codec in BITMAP or codec in {"pgs", "pgssub", "dvdsub", "dvbsub"}:
+                flags.add("bitmap_subtitle_files")
+        if codecs:
+            result["video_codecs"].update(video)
+            result["audio_codecs"].update(audio)
+            if tags:
+                result["hevc_tags"].update(tags)
+        for key in flags:
+            result[key] += 1
+    return result
+
+
 def audit_db(path, roots, days, since, now):
     for snapshot in {path.absolute(), path.resolve()}:
         try:
@@ -113,6 +191,10 @@ def audit_db(path, roots, days, since, now):
                 "folder_restricted": "Kind=16 AND Value=0",
             }.items():
                 users[key] = scalar(f"SELECT count(DISTINCT UserId) FROM Permissions WHERE {condition}")
+            if {"id", "lastactivitydate"} <= columns("Users"):
+                users["active_folder_restricted"] = scalar(f"""
+                    SELECT count(DISTINCT p.UserId) FROM Permissions p JOIN Users u ON u.Id=p.UserId
+                    WHERE p.Kind=16 AND p.Value=0 AND julianday(u.LastActivityDate) {recent}""", window)
         if "preferences" in tables:
             users["preference_restricted"] = scalar("""
                 SELECT count(DISTINCT UserId) FROM Preferences
@@ -146,6 +228,13 @@ def audit_db(path, roots, days, since, now):
         ratings = dict(us_recognized=0, unrecognized_label=0, missing_or_unrated=0)
         matches = dict(matched=0, unmatched=0)
         fields = columns("BaseItems")
+        if "id" in fields:
+            if "activitylogs" in tables and "itemid" in columns("ActivityLogs"):
+                report["playback_30d"] = playback_30d(db, now)
+            if "mediastreaminfos" in tables:
+                stream_fields = columns("MediaStreamInfos")
+                if "itemid" in stream_fields:
+                    report["streams"] = stream_summary(db, stream_fields)
         rating = "OfficialRating" if "officialrating" in fields else "NULL"
         location = "Path" if "path" in fields else "NULL"
         for kind, label, item_path in db.execute(f"SELECT Type,{rating},{location} FROM BaseItems"):
@@ -161,10 +250,13 @@ def audit_db(path, roots, days, since, now):
                     matches["matched" if hit else "unmatched"] += 1
         report.update(items_by_type=types, ratings=ratings, extras=extras)
         if roots:
+            total = matches["matched"] + matches["unmatched"]
+            matches["ratio"] = round(matches["matched"] / total, 4) if total else None
             report["path_match"] = matches
         return report
 
 
+VIDEO_TAGS = {"hvc1", "hev1", "dvh1", "dvhe"}
 VIDEO = set("h264 hevc av1 vp8 vp9 mpeg1video mpeg2video mpeg4 vc1 wmv3 mjpeg prores flv1 theora".split())
 AUDIO = set("aac ac3 eac3 dts truehd mp2 mp3 opus vorbis flac alac pcm_s16le pcm_s24le wmav2".split())
 STREAM = re.compile(r"\s*Stream #(\d+:\d+).*?: (Video|Audio):")
@@ -207,22 +299,32 @@ def classify_log(path):
     return "live_tv" if live else "vod", mode
 
 
+def walk_error(error):
+    raise error
+
+
 def audit_logs(root, since, now):
     def modes():
         return dict(video_encode=0, audio_encode_only=0, copy_remux=0, unknown=0)
 
     prefixes = dict(Transcode=0, Remux=0, DirectStream=0, other=0)
     result = dict(total_logs=0, by_prefix=prefixes, vod=modes(), live_tv=modes())
-    if not root.is_dir():
-        sys.exit("Cannot read log directory.")
-    for path in root.rglob("FFmpeg.*.log"):
-        if path.is_symlink() or not path.is_file() or not since <= path.stat().st_mtime <= now:
-            continue
-        prefix = path.name.split(".")[1].split("-")[0]
-        prefixes[prefix if prefix in prefixes else "other"] += 1
-        category, mode = classify_log(path)
-        result[category][mode] += 1
-        result["total_logs"] += 1
+    try:
+        for base, _, files in os.walk(root, followlinks=False, onerror=walk_error):
+            for name in files:
+                path = Path(base) / name
+                if not path.match("FFmpeg.*.log"):
+                    continue
+                info = path.lstat()
+                if not stat.S_ISREG(info.st_mode) or not since <= info.st_mtime <= now:
+                    continue
+                prefix = name.split(".")[1].split("-")[0]
+                prefixes[prefix if prefix in prefixes else "other"] += 1
+                category, mode = classify_log(path)
+                result[category][mode] += 1
+                result["total_logs"] += 1
+    except OSError:
+        sys.exit("Cannot read log directory or log file.")
     return result
 
 
@@ -250,7 +352,7 @@ def profile(ext, streams):
             if height > 1080 or width > 1920:
                 tier = "4k+"
             video = dict(codec=codec if codec in VIDEO else "other",
-                         tag=tag if tag in ("hvc1", "hev1", "dvh1", "dvhe") else None,
+                         tag=tag if tag in VIDEO_TAGS else None,
                          depth="10bit" if re.search("10|12", fmt) else "8bit",
                          resolution=tier)
         elif kind == "audio":
@@ -278,7 +380,7 @@ def probe(path, ext):
         return None
 
 
-def media_files(roots, result):
+def media_files(root, result):
     def skip(path):
         if path.name.startswith("."):
             return True
@@ -287,49 +389,72 @@ def media_files(roots, result):
             return True
         return False
 
-    def walk_error(error):
-        raise error
-
-    for root in roots:
-        if root.is_symlink():
-            result["symlinks_skipped"] += 1
-            continue
-        for base, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
-            folder = Path(base)
-            dirs[:] = sorted(d for d in dirs if not skip(folder / d))
-            for name in sorted(files):
-                path = folder / name
-                if skip(path):
-                    continue
+    if root.is_symlink():
+        result["symlinks_skipped"] += 1
+        return
+    for base, dirs, files in os.walk(root, followlinks=False, onerror=walk_error):
+        folder = Path(base)
+        dirs[:] = [d for d in dirs if not skip(folder / d)]
+        for name in files:
+            path = folder / name
+            if skip(path):
+                continue
+            ext = path.suffix[1:].lower()
+            if ext in UNINDEXED:
+                result["unindexed_video_extensions"][ext] += 1
+            elif ext in SIDECARS:
+                result["sidecar_subtitles"][ext] += 1
+            elif ext in INDEXED and path.is_file():
+                result["indexed_files"] += 1
+                result["unprobed_containers"] += ext not in PROBED
                 yield path
 
 
-def audit_media(roots, limit):
+def summarize(summary, entry):
+    summary["containers"][entry["container"]] += 1
+    video = entry["video"]
+    if video:
+        summary["video_codecs"][video["codec"]] += 1
+        summary["video_tags"][video["tag"] or "none"] += 1
+        summary["video_depth"][video["depth"]] += 1
+        summary["resolutions"][video["resolution"]] += 1
+        summary["h264_10bit"] += video["codec"] == "h264" and video["depth"] == "10bit"
+    summary["audio_codecs"].update({track.split("/")[0] for track in entry["audio"]})
+    summary["has_aac_stereo"] += "aac/2ch" in entry["audio"]
+    subs = entry["subtitles"]
+    embedded = summary["embedded_subtitles"]
+    embedded["text_files"] += subs["text"] > 0
+    embedded["bitmap_files"] += subs["bitmap"] > 0
+    embedded["bitmap_only_files"] += subs["bitmap"] > 0 and not subs["text"]
+
+
+def audit_media(roots, limit, verbose):
     if not shutil.which("ffprobe"):
         sys.exit("Media audit requires ffprobe.")
-    unindexed, sidecars, profiles = Counter(), Counter(), Counter()
-    result = dict(symlinks_skipped=0, unindexed_video_extensions=unindexed,
-                  sidecar_subtitles=sidecars, probe_failed=0, indexed_files=0,
-                  unprobed_containers=0)
-
-    for path in media_files(roots, result):
-        ext = path.suffix[1:].lower()
-        if ext in UNINDEXED:
-            unindexed[ext] += 1
-        elif ext in SIDECARS:
-            sidecars[ext] += 1
-        elif ext in INDEXED and path.is_file():
-            result["indexed_files"] += 1
-            if ext not in PROBED:
-                result["unprobed_containers"] += 1
-            entry = probe(path, ext)
-            if entry:
-                profiles[json.dumps(entry)] += 1
-            else:
+    summary = dict(containers=Counter(), video_codecs=Counter(), video_tags=Counter(),
+                   video_depth=Counter(), resolutions=Counter(), audio_codecs=Counter(),
+                   has_aac_stereo=0, h264_10bit=0,
+                   embedded_subtitles=dict(text_files=0, bitmap_files=0, bitmap_only_files=0))
+    result = dict(symlinks_skipped=0, unindexed_video_extensions=Counter(),
+                  sidecar_subtitles=Counter(), probe_failed=0, indexed_files=0,
+                  probed_files=0, unprobed_containers=0, summary=summary)
+    profiles = Counter()
+    for root in roots:
+        paths = sorted(media_files(root, result))
+        count = min(limit, len(paths)) if limit else len(paths)
+        for i in range(count):
+            # Midpoint of each equal slice, including when only one probe is requested.
+            path = paths[(2 * i + 1) * len(paths) // (2 * count)]
+            result["probed_files"] += 1
+            entry = probe(path, path.suffix[1:].lower())
+            if entry is None:
                 result["probe_failed"] += 1
-            if result["indexed_files"] == limit:
-                break
-    result["profiles"] = [dict(count=n, **json.loads(key)) for key, n in profiles.most_common()]
+                continue
+            summarize(summary, entry)
+            if verbose:
+                profiles[json.dumps(entry)] += 1
+    if verbose:
+        result["profiles"] = [dict(count=n, **json.loads(key)) for key, n in profiles.most_common()]
     return result
 
 
@@ -337,30 +462,48 @@ def signals(report):
     db = report.get("db", {})
     users = db.get("users", {})
     ratings = db.get("ratings", {})
+    items = db.get("items_by_type", {})
+    streams = db.get("streams", {})
     media = report.get("media", {})
+    summary = media.get("summary", {})
+    # Prefer full-library metrics where available. Never add sampled counts to them.
+    video = streams.get("video_codecs", summary.get("video_codecs", {}))
+    tags = streams.get("hevc_tags", summary.get("video_tags", {}))
+    subs = summary.get("embedded_subtitles", {})
     logs = report.get("logs", {})
+    vod, live = logs.get("vod", {}), logs.get("live_tv", {})
+    admins = users.get("admins", 0)
     flags = {
         "legacy_db_schema": db.get("schema") == "legacy_split",
-        "has_multiple_admins": users.get("admins", 0) > 1,
-        "has_disabled_users": users.get("disabled"),
-        "has_live_tv_restrictions": users.get("live_tv_restricted"),
-        "has_folder_restrictions": users.get("folder_restricted"),
-        "has_preference_restrictions": users.get("preference_restricted"),
-        "has_non_us_ratings_with_capped_users": users.get("with_rating_cap") and ratings.get("unrecognized_label"),
-        "has_unrated_with_capped_users": users.get("with_rating_cap") and ratings.get("missing_or_unrated"),
-        "has_path_mismatch": db.get("path_match", {}).get("unmatched"),
-        "has_unprobed_containers": media.get("unprobed_containers"),
-        "has_symlinks": media.get("symlinks_skipped"),
-        "has_unindexed_video": media.get("unindexed_video_extensions"),
-        "has_sidecar_subtitles": media.get("sidecar_subtitles"),
-        "has_probe_failures": media.get("probe_failed"),
-        "has_bitmap_subtitles": any(p["subtitles"]["bitmap"] for p in media.get("profiles", [])),
+        "no_logs_in_window": logs.get("total_logs") == 0,
+        "multiple_admins": admins if admins > 1 else 0,
+        "disabled_users": users.get("disabled"),
+        "live_tv_restricted_users": users.get("live_tv_restricted"),
+        "folder_restricted_users": users.get("folder_restricted"),
+        "active_folder_restricted_users": users.get("active_folder_restricted"),
+        "preference_restricted_users": users.get("preference_restricted"),
+        "non_us_ratings_with_capped_users": users.get("with_rating_cap") and ratings.get("unrecognized_label"),
+        "unrated_with_capped_users": users.get("with_rating_cap") and ratings.get("missing_or_unrated"),
+        "path_mismatch_unmatched": db.get("path_match", {}).get("unmatched"),
+        "boxsets": items.get("BoxSet"),
+        "audio_items": items.get("Audio"),
+        "dvr_recordings": items.get("Recording"),
+        "unprobed_containers": media.get("unprobed_containers"),
+        "symlinks_skipped": media.get("symlinks_skipped"),
+        "unindexed_video": sum(media.get("unindexed_video_extensions", {}).values()),
+        "non_vtt_srt_sidecars": sum(n for ext, n in media.get("sidecar_subtitles", {}).items()
+                                    if ext not in ("srt", "vtt")),
+        "probe_failures": media.get("probe_failed"),
+        "bitmap_subtitles": streams.get("bitmap_subtitle_files", subs.get("bitmap_files")),
+        "hev1_tags": tags.get("hev1") or summary.get("video_tags", {}).get("hev1"),
+        "h264_10bit": streams.get("h264_10bit", summary.get("h264_10bit")),
+        "av1_or_vc1": video.get("av1", 0) + video.get("vc1", 0),
+        "vod_video_transcodes": vod.get("video_encode"),
+        "vod_audio_only_transcodes": vod.get("audio_encode_only"),
+        "live_tv_transcodes": live.get("video_encode", 0) + live.get("audio_encode_only", 0),
+        "unknown_logs": vod.get("unknown", 0) + live.get("unknown", 0),
     }
-    for mode, key in (("video_encode", "has_video_transcodes"),
-                      ("audio_encode_only", "has_audio_only_transcodes"),
-                      ("unknown", "has_unknown_logs")):
-        flags[key] = any(logs.get(group, {}).get(mode) for group in ("vod", "live_tv"))
-    return {key: True for key, value in flags.items() if value}
+    return {key: value for key, value in flags.items() if value}
 
 
 class Parser(argparse.ArgumentParser):
@@ -376,9 +519,11 @@ def main():
     parser.add_argument("--logs", type=Path, metavar="PATH")
     parser.add_argument("--days", type=int, default=30, help="UTC lookback (default 30)")
     parser.add_argument("--media", type=Path, action="append", metavar="PATH")
-    parser.add_argument("--max-files", type=int, metavar="N", help="stop after N indexed files across all roots")
+    parser.add_argument("--max-files", type=int, default=25, metavar="N",
+                        help="probe N indexed files per root (default 25, 0 for all)")
+    parser.add_argument("--verbose", action="store_true", help="include detailed media profiles")
     args = parser.parse_args()
-    if args.days < 1 or (args.max_files is not None and args.max_files < 1):
+    if args.days < 1 or args.max_files < 0:
         parser.error("positive integers required")
     now = datetime.now(timezone.utc)
     since = now - timedelta(days=args.days)
@@ -388,7 +533,7 @@ def main():
     if args.logs:
         report["logs"] = audit_logs(args.logs, since.timestamp(), now.timestamp())
     if args.media:
-        report["media"] = audit_media(args.media, args.max_files)
+        report["media"] = audit_media(args.media, args.max_files, args.verbose)
     report["signals"] = signals(report)
     print(json.dumps(report, indent=2, sort_keys=True))
 

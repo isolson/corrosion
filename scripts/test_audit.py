@@ -37,6 +37,7 @@ class AuditTest(unittest.TestCase):
         if fail:
             self.assertNotEqual(p.returncode, 0)
             self.assertEqual(p.stdout, "")
+            self.assertTrue(p.stderr)
             self.assertNotIn("Traceback", p.stderr)
             return p.stderr
         self.assertEqual(p.returncode, 0, p.stderr)
@@ -65,7 +66,7 @@ class AuditTest(unittest.TestCase):
                 db.executescript("""
                     CREATE TABLE Permissions(UserId,Kind,Value);
                     INSERT INTO Permissions VALUES ('PrivateID',0,1),('b',0,1),('b',2,1),
-                        ('b',6,0),('b',15,0),('b',16,0),('PrivateID',16,1);
+                        ('b',6,0),('b',15,0),('b',16,1),('PrivateID',16,0);
                     CREATE TABLE Preferences(UserId,Kind,Value);
                     INSERT INTO Preferences VALUES ('PrivateID',0,'False'),('PrivateID',12,' '),
                         ('b',10,'true'),('b',12,'PrivateToken');
@@ -92,7 +93,7 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(db["schema"], "unified")
         self.assertEqual(db["users"], dict(total=2, active_in_window=1, with_rating_cap=1,
                          admins=2, disabled=1, live_tv_restricted=1, folder_restricted=1,
-                         preference_restricted=1))
+                         active_folder_restricted=1, preference_restricted=1))
         self.assertEqual(db["devices"], dict(total=3, active_in_window=2,
                                              apps_in_window={"Swiftfin": 1, "other": 1}))
         window = db["activity_window"]
@@ -105,14 +106,81 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(db["ratings"], dict(us_recognized=2, unrecognized_label=1,
                                              missing_or_unrated=2))
         self.assertEqual(db["extras"], dict(trickplay_items=1, media_segments=2, items_with_path=8))
-        self.assertEqual(db["path_match"], dict(matched=5, unmatched=2))
-        for flag in ("has_path_mismatch", "has_folder_restrictions", "has_multiple_admins",
-                     "has_non_us_ratings_with_capped_users", "has_unrated_with_capped_users"):
-            self.assertIs(result["signals"][flag], True)
+        self.assertEqual(db["path_match"], dict(matched=5, unmatched=2, ratio=0.7143))
+        self.assertNotIn("playback_30d", db)
+        self.assertNotIn("streams", db)
+        self.assertEqual(result["signals"], dict(
+            multiple_admins=2, disabled_users=1, live_tv_restricted_users=1,
+            folder_restricted_users=1, active_folder_restricted_users=1,
+            preference_restricted_users=1, non_us_ratings_with_capped_users=1,
+            unrated_with_capped_users=2, path_mismatch_unmatched=2, boxsets=1))
         short = self.cli("--db", self.db, "--days", "2")["db"]
         self.assertNotIn("path_match", short)
         self.assertEqual(short["activity_window"]["by_type"], {})
         self.assertEqual(short["devices"]["active_in_window"], 0)
+
+    def test_playback_and_streams(self):
+        self.snapshot()
+        with closing(sqlite3.connect(self.db)) as db:
+            db.executescript("""
+                ALTER TABLE BaseItems ADD COLUMN Id;
+                UPDATE BaseItems SET Id=rowid;
+                INSERT INTO BaseItems(Type,Id) VALUES ('MediaBrowser.LiveTvChannel',20),
+                    ('Program',21),('Audio',22),('Recording',23);
+                ALTER TABLE ActivityLogs ADD COLUMN ItemId;
+                UPDATE ActivityLogs SET ItemId=1;
+                INSERT INTO ActivityLogs VALUES
+                    ('VideoPlayback',datetime('now','-4 days'),20),
+                    ('VideoPlayback',datetime('now','-4 days'),21),
+                    ('VideoPlayback',datetime('now','-4 days'),'PrivateID'),
+                    ('VideoPlayback',datetime('now','-4 days'),8);
+                CREATE TABLE MediaStreamInfos(ItemId,StreamType,Codec,CodecTag,PixelFormat,
+                                              Channels,DvProfile);
+                INSERT INTO MediaStreamInfos VALUES
+                    (1,1,'h264','PrivateType','yuv420p10le',NULL,NULL),
+                    (1,0,'aac',NULL,NULL,2,NULL),(1,0,'aac',NULL,NULL,6,NULL),
+                    (1,2,'pgs',NULL,NULL,NULL,NULL),(1,2,'dvd_subtitle',NULL,NULL,NULL,NULL),
+                    (2,1,'vc1',NULL,NULL,NULL,NULL),
+                    (3,'Video','HEVC','hev1',NULL,NULL,5),
+                    (4,'Video','hevc','PrivateType',NULL,NULL,NULL),
+                    (8,'Video','av1',NULL,NULL,NULL,NULL),
+                    (8,'Audio','PrivateToken',NULL,NULL,6,NULL);
+            """)
+        result = self.cli("--db", self.db, "--days", "2")
+        db = result["db"]
+        self.assertEqual(db["playback_30d"], dict(total=5, vod=2, live_tv=2, missing_item=1))
+        self.assertEqual(db["activity_window"]["by_type"], {})
+        self.assertEqual(db["streams"], dict(
+            files_with_streams=4, video_codecs=dict(h264=1, hevc=2, av1=1),
+            audio_codecs=dict(aac=1, other=1), h264_10bit=1, has_aac_stereo=1,
+            hevc_tags=dict(hev1=1, other=1), dv_profile_5=1, bitmap_subtitle_files=1))
+        for key in ("audio_items", "dvr_recordings", "hev1_tags", "av1_or_vc1",
+                    "h264_10bit", "bitmap_subtitles"):
+            self.assertEqual(result["signals"][key], 1)
+
+    def test_partial_stream_schema(self):
+        self.snapshot()
+        def update(sql):
+            with closing(sqlite3.connect(self.db)) as db:
+                db.executescript(sql)
+            return self.cli("--db", self.db)["db"]
+
+        report = update("""
+            ALTER TABLE BaseItems ADD COLUMN Id;
+            UPDATE BaseItems SET Id=rowid;
+            CREATE TABLE MediaStreamInfos(ItemId,Codec);
+            INSERT INTO MediaStreamInfos VALUES (1,'h264'),(1,'ac3');
+        """)
+        self.assertEqual(report["streams"], dict(files_with_streams=1, video_codecs={"h264": 1},
+                                                audio_codecs={"ac3": 1}, bitmap_subtitle_files=0))
+        report = update("""
+            ALTER TABLE MediaStreamInfos ADD COLUMN BitDepth DEFAULT 10;
+            ALTER TABLE MediaStreamInfos ADD COLUMN VideoRangeType DEFAULT 'DOVI';
+        """)
+        self.assertEqual(report["streams"]["h264_10bit"], 1)
+        self.assertEqual(report["streams"]["dv_profile_5"], 0)
+        report = update("DROP TABLE MediaStreamInfos; CREATE TABLE MediaStreamInfos(Id);")
+        self.assertNotIn("streams", report)
 
     def test_ratings(self):
         for label in ("US: TV-MA-LSV", "APPROVED", "tv-y7-fv", "TV-PG-D", "TV-14-DV", "TV-X"):
@@ -166,7 +234,27 @@ class AuditTest(unittest.TestCase):
         self.assertEqual(logs["by_prefix"], dict(Transcode=2, Remux=1, DirectStream=1, other=2))
         self.assertEqual(logs["vod"], dict(video_encode=1, audio_encode_only=1, copy_remux=1, unknown=1))
         self.assertEqual(logs["live_tv"], dict(video_encode=1, audio_encode_only=0, copy_remux=1, unknown=0))
-        self.assertTrue(report["signals"]["has_video_transcodes"])
+        self.assertEqual(report["signals"], dict(vod_video_transcodes=1,
+                         vod_audio_only_transcodes=1, live_tv_transcodes=1, unknown_logs=1))
+
+    def test_empty_logs(self):
+        report = self.cli("--logs", self.root)
+        self.assertEqual(report["logs"]["total_logs"], 0)
+        self.assertIs(report["signals"]["no_logs_in_window"], True)
+
+    def test_unreadable_logs(self):
+        log = self.log("PrivateType", "PrivateToken")
+        nested = self.root / "PrivatePath"
+        nested.mkdir()
+        for path in (self.root, nested, log):
+            mode = path.stat().st_mode
+            path.chmod(0)
+            try:
+                if os.access(path, os.R_OK):
+                    self.skipTest("privileged account bypasses permission bits")
+                self.assertIn("Cannot read log", self.cli("--logs", self.root, fail=True))
+            finally:
+                path.chmod(mode)
 
     def test_profile(self):
         p = audit.profile("mp4", [
@@ -193,7 +281,7 @@ echo '{"streams":[{"codec_type":"video","codec_name":"PrivateType","codec_tag_st
         (self.root / "PrivateFile.srt").touch()
         (self.root / "PrivateFile.wmv").touch()
         (self.root / "link").symlink_to(FIXTURES)
-        media = self.cli("--media", self.root, env={"PATH": str(self.root)})["media"]
+        media = self.cli("--media", self.root, "--verbose", env={"PATH": str(self.root)})["media"]
         self.assertEqual(media["symlinks_skipped"], 1)
         self.assertEqual(media["sidecar_subtitles"], {"srt": 1})
         self.assertEqual(media["unindexed_video_extensions"], {"wmv": 1})
@@ -214,7 +302,7 @@ echo '{"streams":[{"codec_type":"video","codec_name":"PrivateType","codec_tag_st
         (self.root / "link.mp4").symlink_to(FIXTURES / "h264-aac.mp4")
         (self.root / "link").symlink_to(FIXTURES)
         result = self.cli("--db", self.db, "--logs", self.root,
-                          "--media", self.root, "--media", self.root / "link")
+                          "--media", self.root, "--media", self.root / "link", "--verbose")
         media = result["media"]
         self.assertEqual(media["symlinks_skipped"], 3)
         self.assertEqual(media["sidecar_subtitles"], {"srt": 1, "ass": 1})
@@ -226,11 +314,60 @@ echo '{"streams":[{"codec_type":"video","codec_name":"PrivateType","codec_tag_st
         self.assertTrue(profiles["mp4"]["probed_by_corrosion"])
         self.assertEqual(profiles["mp4"]["audio"], ["aac/2ch"])
         self.assertEqual(profiles["mp4"]["video"]["codec"], "h264")
-        self.assertTrue(result["signals"]["has_unprobed_containers"])
-        pilot = self.cli("--media", self.root, "--media", FIXTURES, "--max-files", "1")
-        self.assertEqual(pilot["media"]["indexed_files"], 1)
+        self.assertEqual(result["signals"]["unprobed_containers"], 1)
+        self.assertEqual(result["signals"]["probe_failures"], 1)
+        self.assertEqual(media["probed_files"], 3)
+        self.assertEqual(media["summary"]["has_aac_stereo"], 1)
+
+    def test_full_walk_and_per_root_sampling(self):
+        tool = self.root / "ffprobe"
+        tool.write_text("""#!/bin/sh
+for path do :; done
+case "$path" in
+  */middle.mp4) codec=h264 ;;
+  */middle.mkv) codec=hevc ;;
+  *) exit 1 ;;
+esac
+echo '{"streams":[{"codec_type":"video","codec_name":"'"$codec"'","pix_fmt":"yuv420p10le"},
+{"codec_type":"audio","codec_name":"aac","channels":2},
+{"codec_type":"subtitle","codec_name":"dvd_subtitle"}]}'
+""")
+        tool.chmod(0o700)
+        movies, shows = self.root / "PrivateFile", self.root / "PrivatePath"
+        for folder, middle, extra in [(movies, "middle.mp4", "z.iso"), (shows, "middle.mkv", "z.mpg")]:
+            folder.mkdir()
+            for name in ("a.ts", middle, "z.avi", extra, "z.srt", "z.vtt"):
+                (folder / name).touch()
+            (folder / "z.link").symlink_to(FIXTURES)
+        env = {"PATH": str(self.root)}
+        args = ("--media", movies, "--media", shows)
+        report = self.cli(*args, "--max-files", "1", env=env)
+        media = report["media"]
+        self.assertNotIn("profiles", media)
+        self.assertEqual(media["indexed_files"], 6)
+        self.assertEqual(media["probed_files"], 2)
+        self.assertEqual(media["unindexed_video_extensions"], dict(iso=1, mpg=1))
+        self.assertEqual(media["sidecar_subtitles"], dict(srt=2, vtt=2))
+        self.assertEqual(media["summary"], dict(
+            containers=dict(mp4=1, mkv=1), video_codecs=dict(h264=1, hevc=1),
+            video_tags=dict(none=2), video_depth={"10bit": 2}, resolutions={"<=720p": 2},
+            audio_codecs=dict(aac=2), has_aac_stereo=2, h264_10bit=1,
+            embedded_subtitles=dict(text_files=0, bitmap_files=2, bitmap_only_files=2)))
+        self.assertEqual(report["signals"], dict(unindexed_video=2, unprobed_containers=4,
+                         symlinks_skipped=2, h264_10bit=1, bitmap_subtitles=2))
+        (movies / "z.ass").touch()
+        (shows / "z.sub").touch()
+        all_files = self.cli(*args, "--max-files", "0", env=env)
+        self.assertEqual(all_files["media"]["probed_files"], 6)
+        self.assertEqual(all_files["signals"]["non_vtt_srt_sidecars"], 2)
+        for i in range(25):
+            (movies / f"{i}.mp4").touch()
+        default = self.cli(*args, env=env)["media"]
+        self.assertEqual(default["indexed_files"], 31)
+        self.assertEqual(default["probed_files"], 28)
 
     def test_redacted_errors(self):
+        self.cli("--max-files", "-1", fail=True)
         self.cli("--days", "PrivateToken", fail=True)
         self.cli("--db", self.db, fail=True)
         self.assertIn("ffprobe", self.cli("--media", self.root, fail=True, env={"PATH": ""}))

@@ -13,11 +13,17 @@ Run the commands locally. Share only redacted counts. Keep raw logs, paths, name
 
 ### Jellyfin snapshot and last 30 days
 
-Use a consistent backup at `/audit/jellyfin.db` with the write-ahead log (WAL) already checkpointed.
-Never copy a live database alone. If the snapshot has a non-empty `-wal`, `scripts/audit.py` refuses it; request a new checkpointed backup.
+Create a consistent, checkpointed snapshot of `jellyfin.db` first. Never copy a live WAL-mode database directly, and do not run `sqlite3` against a live WAL file from an account that lacks write permission to its `-shm` file (that fails with `attempt to write a readonly database`). On a Debian package install, run SQLite's online backup as the `jellyfin` service user into a private folder, and check permissions for `/var/log/jellyfin` and `/etc/jellyfin` (typically the `jellyfin` user or `adm` group):
+
+```sh
+umask 077
+mkdir -p /audit
+sudo -u jellyfin sqlite3 /var/lib/jellyfin/data/jellyfin.db ".backup '/audit/jellyfin.db'"
+```
+
 Full library auditing and `import` require Jellyfin 10.11+ (`jellyfin.db` with `BaseItems` and `UserData`). Jellyfin 10.10 and earlier split those tables into `library.db`; `scripts/audit.py` reports `schema: "legacy_split"` and still audits accounts, devices and 30-day activity logs.
 
-Run [scripts/audit.py](../scripts/audit.py) locally with Python 3 and `ffprobe`. It reads the snapshot in immutable read-only mode (no `-shm` written), skips symlinks, and prints **strictly redacted JSON counts** — never filenames, paths, usernames, device names, URLs, item IDs or raw log lines. Pass `--expect-root` for each media root you plan to configure in `server.json` to catch Docker or mount path mismatches before import. Preserve log modification times when copying `/audit/logs`.
+Run [scripts/audit.py](../scripts/audit.py) locally with Python 3 and `ffprobe`. It refuses a non-empty `-wal`, opens the snapshot in immutable read-only mode (no `-shm` written), fails closed if `--logs` is unreadable, walks the full media tree for extensions/symlinks/sidecars, and prints **compact, strictly redacted JSON counts** — never filenames, paths, usernames, device names, URLs, item IDs or raw log lines. Pass `--expect-root` for each media root you plan to configure in `server.json` to catch Docker or mount path mismatches before import. Preserve log modification times when copying `/audit/logs`, and check Jellyfin's log retention (a host keeping fewer than 30 days of logs will undercount transcodes).
 
 ```sh
 python3 scripts/audit.py \
@@ -27,26 +33,27 @@ python3 scripts/audit.py \
   --logs /audit/logs \
   --days 30 \
   --media /media/Movies \
-  --media /media/Shows \
-  --max-files 100
+  --media /media/Shows
 ```
 
-Each flag (`--db`, `--logs`, `--media`) works alone or together. Omit `--max-files` once a small pilot finishes cleanly on a busy NAS.
+Each flag (`--db`, `--logs`, `--media`) works alone or together. By default `--max-files 25` probes 25 evenly spaced files **per root** (finishing in seconds on a NAS while `db.streams` and the full-tree walk cover every file); pass `--max-files 0` to probe all files or `--verbose` to include per-profile breakdowns.
 
-What the report tells you:
+Also note five high-level server facts locally (redacted): Jellyfin version and native vs Docker install, Live TV tuner type (M3U vs HDHomeRun) and DVR schedules, reverse proxy and SSO setup, and whether a Corrosion instance already runs on the host.
 
-- **`db.activity_window` vs `logs`:** Compare 30-day `VideoPlayback` counts against `logs.vod` (`video_encode`, `audio_encode_only`, `copy_remux`, `unknown`) and `logs.live_tv`. Missing logs do not prove direct play by themselves; confirm unknowns [locally](#match-traffic-to-playback).
-- **`db.users` and `db.ratings`:** Counts active accounts, rating caps, multiple admins, disabled users, Live TV/folder/preference restrictions (`Permissions` and `Preferences`), and whether Movie/Series ratings match Corrosion's US rating table (`us_recognized`, `unrecognized_label`, `missing_or_unrated`).
-- **`db.items_by_type`, `db.extras` and `db.path_match`:** Flags BoxSets, music/audio, recordings, trickplay, media segments, and whether `BaseItems.Path` matches your `--expect-root` paths.
-- **`media`:** Counts `symlinks_skipped`, `unindexed_video_extensions` (`.wmv`, `.mpg`, `.m2ts`, `.iso`, etc.), `sidecar_subtitles` (`.srt`, `.vtt`, `.ass`, `.sub`, etc.), `unprobed_containers` (`.avi`, `.ts`), `probe_failed`, and grouped `profiles` with container, `probed_by_corrosion`, video codec, `hvc1`/`hev1`/`dvh1`/`dvhe` tag, `8bit`/`10bit` depth, resolution tier, audio `codec/Nch`, and embedded `text`/`bitmap` subtitle counts.
-- **`signals`:** Lists only triggered risk flags so an evaluator can apply the [decision rubric](#evaluation-rubric-and-gap-worksheet) without missing a blocker.
+What the compact report tells you:
+
+- **`db.playback_30d` vs `logs`:** Splits 30-day `VideoPlayback` into `vod`, `live_tv` and `missing_item` alongside `logs.vod` (`video_encode`, `audio_encode_only`, `copy_remux`, `unknown`) and `logs.live_tv`. `no_logs_in_window` means transcode history is unknown, never zero; confirm unknowns [locally](#match-traffic-to-playback).
+- **`db.users`, `db.ratings` and `db.streams`:** Counts active accounts, rating caps, multiple admins, disabled users, Live TV/folder/preference restrictions (including `active_folder_restricted`), US vs non-US/unrated Movie/Series ratings, and full-library codec/tag/10-bit/Dolby Vision/bitmap-subtitle counts from `MediaStreamInfos` in milliseconds.
+- **`db.items_by_type`, `db.extras` and `db.path_match`:** Flags BoxSets, audio items, DVR recordings, trickplay, media segments, and the `matched`/`unmatched`/`ratio` of `BaseItems.Path` against `--expect-root`.
+- **`media`:** Full-tree counts of `indexed_files`, `probed_files`, `unprobed_containers` (`.avi`/`.ts`), `symlinks_skipped`, `unindexed_video_extensions`, `sidecar_subtitles`, `probe_failed`, and a compact `summary` across sampled probes.
+- **`signals`:** Lists only non-zero counts (and `true` for `legacy_db_schema` / `no_logs_in_window`) so an evaluator can apply the [decision rubric](#evaluation-rubric-and-gap-worksheet) in seconds.
 
 ### Greenfield or no-agent-access codec audit
 
-Without Jellyfin — or to check media files alone — run only `--media` with Python 3 and `ffprobe` on the host that holds the files. Start with `--max-files 100` on a busy NAS. Only share the JSON output.
+Without Jellyfin — or to check media files alone — run only `--media` with Python 3 and `ffprobe` on the host that holds the files. The default `--max-files 25` probes 25 strided files per root while counting extensions and symlinks across the full tree. Only share the JSON output.
 
 ```sh
-python3 scripts/audit.py --media /media/Movies --media /media/Shows --max-files 100
+python3 scripts/audit.py --media /media/Movies --media /media/Shows
 ```
 
 `probe_failed` counts unreadable or invalid media files. `indexed_files: 0` gives no evidence; check the root, permissions and `ffprobe` locally.
@@ -117,28 +124,30 @@ Direct LAN traffic on `:8096` can bypass nginx. Short rotation and missing Media
 
 ### Evaluation rubric and gap worksheet
 
-Finish Phase 1 with one clear verdict before building, remuxing or touching live hosts:
+Keep the evaluation brief short (one screen, ~25–35 lines). Finish Phase 1 with one clear verdict before building, remuxing or touching live hosts:
 
 | Verdict | When it fits |
 |---|---|
-| **Migrate** | Primary devices direct-play the library (minimal 30-day VOD video transcodes), no hard blockers apply, and a one-device trial passes. |
-| **Remux first, then migrate** | Mismatches are container, audio or tag-only (MKV on Apple/Web, DTS/TrueHD/AC-3 without AAC 2.0, `hev1` HEVC MP4s, `.avi`/`.ts` without NFO) and video codecs already match target devices. |
-| **Run side-by-side with Jellyfin** | Main living-room TVs direct-play, while some browsers, older sticks or WAN bitrate-capped devices still need transcoding — or you still use Jellyfin for Collections, music or DVR. |
-| **Stay on Jellyfin** | Primary users require features Corrosion leaves out: per-folder or tag VOD isolation, pervasive video transcoding (e.g. AV1/10-bit H.264 on unsupported hardware), Live TV DVR/HDHomeRun, or non-US parental ratings on capped accounts without converting ratings. |
+| **Worth testing alongside Jellyfin before migrating** | Primary devices direct-play the library (minimal 30-day VOD video transcodes) and no hard blockers apply to target users. Trial Corrosion on one TV alongside Jellyfin for faster start, browse and Live TV before cutting over completely. |
+| **Remux first, then test alongside Jellyfin** | Mismatches are container, audio or tag-only (MKV on Apple/Web, DTS/TrueHD/AC-3 without AAC 2.0, `hev1` HEVC MP4s, `.avi`/`.ts` without NFO) and video codecs already match target devices. |
+| **Stay on Jellyfin** | Required users or devices hit hard blockers: mandatory per-folder or tag VOD isolation for active accounts, pervasive runtime video transcoding (e.g. AV1/10-bit H.264 on unsupported hardware), required Live TV DVR/HDHomeRun, or non-US parental ratings on capped accounts without converting ratings. |
 
-Map triggered `signals` from `scripts/audit.py` before deciding:
+Map non-zero `signals` from `scripts/audit.py` in context (weigh counts against library/account totals):
 
 | Signal | Impact | Action |
 |---|---|---|
 | `legacy_db_schema` | Jellyfin 10.10 or older splits `library.db`; `import` requires Jellyfin 10.11+ unified `jellyfin.db`. | Upgrade Jellyfin to 10.11+ before importing, or start fresh with `.nfo` metadata. |
-| `has_folder_restrictions` / `has_preference_restrictions` | Corrosion has no per-folder or tag VOD isolation; `import` blocks Live TV on restricted accounts but exposes all VOD folders. | Hard blocker if accounts must stay isolated to specific folders; otherwise verify household acceptability. |
-| `has_non_us_ratings_with_capped_users` / `has_unrated_with_capped_users` | Capped users cannot see non-US or unrated movies/series. | Add US `<mpaa>` ratings in `.nfo` or Jellyfin before moving capped accounts. |
-| `has_path_mismatch` | `import` matches by exact absolute path (common Docker vs host mount difference). | Align `movies`/`shows` paths with Jellyfin's paths before running `import`. |
-| `has_multiple_admins` | `import` never copies Jellyfin admin flags. | Not a blocker; re-grant administrator access in `#/admin` after import. |
-| `has_video_transcodes` | Indicates clients or files requiring runtime video encoding (check VOD vs Live TV). | Correlate device and file; keep Jellyfin side-by-side for those devices or upgrade the player. |
-| `has_audio_only_transcodes` / `hev1` tag / `has_unprobed_containers` | Container, audio or tag mismatch (or `.avi`/`.ts` lacking `.nfo` streams). | Plan an off-peak dry run of `remux-direct-play.sh` on staged copies. |
-| `has_symlinks` / `has_unindexed_video` | Symlinks (`O_NOFOLLOW`) and `.wmv`/`.mpg`/`.m2ts`/`.iso` files are not indexed. | Replace symlinks with real mounts/hardlinks or remux unindexed files. |
-| `has_bitmap_subtitles` / sidecar `.ass` | Embedded text subs convert to WebVTT; PGS/VobSub have no `DeliveryUrl` and sidecar `.ass`/`.ssa` are skipped. | Use OCR or `.srt`/`.vtt` replacements, or a native player (such as Infuse) that decodes embedded PGS directly. |
+| `no_logs_in_window` / `unknown_logs` | Missing, short-retention or ambiguous FFmpeg logs; transcode rate is unknown, not zero. | Check log retention and permissions, or test playback directly on one device. |
+| `folder_restricted_users` / `active_folder_restricted_users` / `preference_restricted_users` | Corrosion has no per-folder or tag VOD isolation; `import` blocks Live TV on restricted accounts but exposes all VOD folders. | Hard blocker if active accounts must stay isolated to specific folders; otherwise confirm household acceptability. |
+| `live_tv_restricted_users` | Accounts with channel or Live TV restrictions lose Live TV entirely on import (no per-channel allowlists). | Confirm whether those accounts need specific channels or none at all. |
+| `disabled_users` / `multiple_admins` | `import` skips disabled accounts and does not copy Jellyfin admin flags. | Not blockers; re-grant extra administrators in `#/admin` after import. |
+| `non_us_ratings_with_capped_users` / `unrated_with_capped_users` | Capped users cannot see non-US or unrated movies/series. | Add US `<mpaa>` ratings in `.nfo` or Jellyfin before moving capped accounts. |
+| `path_mismatch_unmatched` | `import` matches by exact absolute path (check `path_match.ratio`: 1 stale item in 8,000 is noise; low ratio means a Docker/host mount mismatch). | Align `movies`/`shows` paths with Jellyfin before running `import`. |
+| `vod_video_transcodes` / `live_tv_transcodes` / `av1_or_vc1` / `h264_10bit` | Runtime video encoding or codecs many TVs reject. | Correlate device and file; upgrade the player or stay on Jellyfin for those clients. |
+| `vod_audio_only_transcodes` / `hev1_tags` / `unprobed_containers` | Container, audio or tag mismatch (or `.avi`/`.ts` lacking `.nfo` streams). | Plan an off-peak dry run of `remux-direct-play.sh` on staged copies. |
+| `symlinks_skipped` / `unindexed_video` / `probe_failures` | Symlinks (`O_NOFOLLOW`), `.wmv`/`.mpg`/`.m2ts`/`.iso` files and corrupt files are skipped or unprobed. | Replace symlinks with real mounts/hardlinks, remux unindexed files, or check bad files. |
+| `bitmap_subtitles` / `non_vtt_srt_sidecars` | Sidecar `.srt`/`.vtt` and embedded text subs work as is; PGS/VobSub have no `DeliveryUrl` and sidecar `.ass`/`.ssa` are skipped. | Use OCR or `.srt`/`.vtt` replacements, or a native player (such as Infuse) that decodes embedded PGS directly. |
+| `boxsets` / `audio_items` / `dvr_recordings` | Collections, music libraries and Live TV DVR recordings stay out of Corrosion. | Confirm whether household relies on them or handles music elsewhere (e.g. Navidrome). |
 
 Use one row per observed behavior to track remaining unknowns against [FEATURES.md](../FEATURES.md). Mark each requirement supported, blocked or unknown.
 

@@ -74,20 +74,21 @@ Hand this prompt to a coding agent with a local checkout and it will audit your 
 ```text
 1. Explain this limit first. Corrosion never transcodes VOD video or audio
    and never remuxes on the fly. Each device must decode the stored file.
-   Plan a one-time off-peak remux at idle priority if needed. Keep Jellyfin
-   for runtime conversion. Ask which TV apps and browsers we use, and whether
-   we run Jellyfin (which version) or start from scratch.
+   Plan a one-time off-peak remux at idle priority if needed. Ask which TV
+   apps and browsers we use, and whether we run Jellyfin (which version) or
+   start from scratch.
 
 2. Read FEATURES.md and docs/HOW-TO-USE.md. Get approval before inspection.
    Ask only for redacted counts. Never request filenames, paths, usernames,
    raw logs, URLs, IDs or secrets.
 
    With Jellyfin, have me run `python3 scripts/audit.py` locally against a
-   read-only WAL-checkpointed `jellyfin.db` snapshot (`--db`, plus
-   `--expect-root` for each configured media root to check Docker/host path
-   matching), 30 days of `FFmpeg.*.log` files (`--logs`), and media roots
-   (`--media`, using `--max-files` first on a busy NAS). Share only its
-   redacted JSON output.
+   clean WAL-checkpointed `jellyfin.db` snapshot (`--db`, plus `--expect-root`
+   for each configured media root), 30 days of `FFmpeg.*.log` files (`--logs`),
+   and media roots (`--media`; defaults to a fast 25-file strided probe per
+   root while summarizing the full library from the DB and full-tree walk).
+   Check high-level server facts too (tuner type, DVR, proxy, any running
+   Corrosion instance — redacted).
 
    Without Jellyfin, flag three requirements before the audit, then have me
    run `python3 scripts/audit.py --media ...`:
@@ -101,18 +102,19 @@ Hand this prompt to a coding agent with a local checkout and it will audit your 
      as Swiftfin, Infuse or Neptune (the first-party Apple/Android apps are
      preview).
 
-3. Deliver a structured evaluation before changing anything:
-   - Compare 30-day FFmpeg encode/copy counts against the 30-day
-     `VideoPlayback` denominator (separating VOD from Live TV).
-   - Estimate direct-play and `NoCompatibleStream` shares per device. Flag
-     `hev1` MP4s, 10-bit H.264, bitmap subtitles, unprobed `.avi`/`.ts`
-     containers, unindexed extensions and symlinks. Mark unknowns clearly.
-   - Check every triggered flag in `signals` against the rubric in
-     docs/HOW-TO-USE.md (legacy 10.10 split DB, per-folder/tag restrictions,
-     non-US/unrated titles with capped accounts, path mismatches, extra
-     admins, BoxSets, DVR/music).
-   - Give one clear verdict: Migrate, Remux first, Run side-by-side, or
-     Stay on Jellyfin — and wait for my go-ahead before building or remuxing.
+3. Deliver a concise, one-screen evaluation brief (target 25–35 lines, never
+   dump raw JSON) before changing anything:
+   - **Verdict (1–2 sentences):** Choose one:
+     - Worth testing alongside Jellyfin before migrating
+     - Remux first, then test alongside Jellyfin
+     - Stay on Jellyfin
+   - **Key counts:** Active accounts/devices, 30-day VOD vs Live TV plays and
+     FFmpeg transcode/remux counts (`no_logs_in_window` = unknown, not zero),
+     direct-play and `NoCompatibleStream` estimates per primary device, and
+     only the triggered `signals` that materially affect this server.
+   - **Unknowns & next step (3–5 bullets):** Missing checks (such as log
+     permissions, tuner type, or one-device testing) and recommended Cargo
+     features. Wait for my go-ahead before building, remuxing or deploying.
 
 4. Only after approval:
    - For remuxable mismatches, plan a dry run of `remux-direct-play.sh` on
@@ -126,8 +128,9 @@ Hand this prompt to a coding agent with a local checkout and it will audit your 
      needed, and `jellyfin-import` only for a one-time Jellyfin 10.11+ import
      (passing `METADATA_DIR` when importing from a moved snapshot).
    - Get separate approval for live changes. Use private state, read-only
-     media, a separate port and origin, and keep Jellyfin running. Test one
-     device, inspect `requests.jsonl`, and report results, gaps and rollback.
+     media, a separate port and origin, and leave Jellyfin running during
+     the trial. Test one device, inspect `requests.jsonl`, and report
+     results, gaps and rollback.
 ```
 
 </details>

@@ -50,6 +50,8 @@ The token is sealed with an AES-GCM Android Keystore key in `noBackupFilesDir`. 
 
 Guide: a time grid with a muted live preview. The preview tunes the focused channel after 2 s; Select plays it full screen on the same lease. Right at the last block pages 30 minutes forward, Left at the first block pages back to now.
 
+Above the grid sit only the preview, the focused programme and, under it, the group pills from the M3U `group-title` (shown with two or more groups, All first). Up from the top row moves to the selected pill. The Search key, `/` on a keyboard or Up from the pills opens a search field in the pills row; typing filters the grid by channel and show. Back clears the term, then closes the field and returns to the grid. Admins refresh channels from the web Admin portal.
+
 Live player: D-pad Up / Channel Up = next channel, Down / Channel Down = previous (both wrap). Left or the Last Channel key returns to the previous channel. Right opens the channel strip along the bottom; Select tunes. Select, Guide or Menu opens the Guide drawer. Back closes the strip or drawer, then the player.
 
 VOD player: the title, episode or year, and description show with the controls. The CC button lists every subtitle track the server delivers.

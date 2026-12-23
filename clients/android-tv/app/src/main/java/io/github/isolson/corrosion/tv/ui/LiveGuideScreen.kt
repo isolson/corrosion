@@ -46,7 +46,9 @@ import io.github.isolson.corrosion.tv.domain.GuideRow
 import io.github.isolson.corrosion.tv.domain.loadGuide
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
@@ -134,7 +136,7 @@ private val clock = DateTimeFormatter.ofPattern("h:mm a")
 fun timeOf(s: String?): String = GuideComposer.instant(s)?.atZone(ZoneId.systemDefault())?.format(clock).orEmpty()
 
 @Composable
-fun LiveGuideScreen(nav: Nav, session: Session) {
+fun LiveGuideScreen(nav: Nav, session: Session, searchKey: Flow<Unit> = emptyFlow()) {
     val vm: LiveGuideViewModel = viewModel(key = "guide-${session.userId}") { LiveGuideViewModel(nav.graph) }
     val ui by vm.ui.collectAsState()
     val api = nav.graph.api
@@ -155,7 +157,7 @@ fun LiveGuideScreen(nav: Nav, session: Session) {
             }
             !ui.loading && !ui.failed && ui.rows.isEmpty() ->
                 EmptyLine(if (session.isAdmin) "No channels. Check the tuner on the server." else "No channels available.")
-            !compact -> GuideGridView(nav, vm, ui)
+            !compact -> GuideGridView(nav, vm, ui, searchKey)
             else -> LazyColumn(contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ui.rows, key = { it.channel.id }, contentType = { "channel" }) { row ->
                     ChannelRow(row, api, ui.now) { nav.push(Route.LivePlayer(row.channel.id)) }

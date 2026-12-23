@@ -19,12 +19,16 @@ import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.input.key.KeyEventType
+import androidx.compose.ui.input.key.onKeyEvent
+import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
@@ -38,6 +42,7 @@ import androidx.compose.ui.graphics.vector.ImageVector
 import io.github.isolson.corrosion.tv.R
 import io.github.isolson.corrosion.tv.data.Session
 import io.github.isolson.corrosion.tv.domain.HomeTab
+import kotlinx.coroutines.flow.MutableSharedFlow
 
 private enum class TopTab(val label: String, val icon: ImageVector) {
     Movies("Movies", Icons.Filled.Movie),
@@ -53,11 +58,20 @@ fun MainScreen(nav: Nav, session: Session) {
     val tabs = TopTab.entries.filter { it != TopTab.Live || session.liveTv }
     var selected by rememberSaveable { mutableIntStateOf(0) }
     val tab = tabs[selected.coerceIn(0, tabs.lastIndex)]
-    Box(Modifier.fillMaxSize()) {
+    // The remote's Search key and `/` open the guide's own search while Live TV shows. A focused text
+    // field consumes `/` first, so this bubbling handler only sees it when nobody is typing.
+    val liveSearch = remember { MutableSharedFlow<Unit>(extraBufferCapacity = 1) }
+    Box(
+        Modifier.fillMaxSize().onKeyEvent { e ->
+            if (tab != TopTab.Live || liveSearch.subscriptionCount.value == 0 || !isGuideSearchKey(e.nativeKeyEvent)) return@onKeyEvent false
+            if (e.type == KeyEventType.KeyDown) liveSearch.tryEmit(Unit)
+            true
+        },
+    ) {
         when (tab) {
             TopTab.Movies -> HomeScreen(nav, HomeTab.Movies, session)
             TopTab.Shows -> HomeScreen(nav, HomeTab.Shows, session)
-            TopTab.Live -> LiveGuideScreen(nav, session)
+            TopTab.Live -> LiveGuideScreen(nav, session, liveSearch)
             TopTab.Search -> SearchScreen(nav)
             TopTab.Settings -> SettingsScreen(nav, session)
         }

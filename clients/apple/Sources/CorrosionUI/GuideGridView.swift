@@ -271,7 +271,7 @@ struct GuideGridView: View {
     /// Full screen. The preview hands over its lease when it already shows this channel.
     private func play(_ channel: Item) async {
         if preview.tune?.channel.id == channel.id, let tune = await preview.handOff() {
-            playback.screen = .live(tune, channels: model.channels)
+            playback.presentLive(tune, channels: model.channels, client: account.client)
             return
         }
         await preview.stop()

@@ -104,7 +104,7 @@ struct LibraryGridView: View {
                     .padding(.horizontal, Theme.safeInset).padding(.top, 24)
                 letters
                 if let error = model.error, model.items.isEmpty {
-                    ErrorRow(text: error) { Task { await model.loadMore() } }
+                    ErrorRow(text: error) { Task { await loadMoreCheckingAuth() } }
                 } else if model.items.isEmpty, !model.loading {
                     EmptyRow(text: model.letter == "All" ? "No titles yet." : "No titles start with \(model.letter).")
                 } else {
@@ -121,7 +121,7 @@ struct LibraryGridView: View {
                             .cardStyle()
                             .itemContextMenu(item)
                             .onAppear {
-                                if item.id == model.items.last?.id, model.hasMore { Task { await model.loadMore() } }
+                                if item.id == model.items.last?.id, model.hasMore { Task { await loadMoreCheckingAuth() } }
                             }
                         }
                     }
@@ -131,32 +131,38 @@ struct LibraryGridView: View {
             }
             .padding(.bottom, Theme.sectionGap)
         }
-        .refreshable {
-            await model.refresh()
-            if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
-        }
+        .refreshable { await refreshCheckingAuth() }
         .scrollIndicators(.hidden)
         .background(Theme.canvas.ignoresSafeArea())
         .task {
-            if model.items.isEmpty {
-                await model.loadMore()
-                if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
-            }
+            if model.items.isEmpty { await loadMoreCheckingAuth() }
         }
         .onChange(of: playback.generation) { _, _ in
             guard !model.items.isEmpty else { return }
-            Task {
-                await model.refresh()
-                if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
-            }
+            Task { await refreshCheckingAuth() }
         }
+    }
+
+    private func refreshCheckingAuth() async {
+        await model.refresh()
+        if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+    }
+
+    private func loadMoreCheckingAuth() async {
+        await model.loadMore()
+        if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
     }
 
     private var letters: some View {
         ScrollView(.horizontal) {
             HStack(spacing: 6) {
                 ForEach(HomeComposer.letters, id: \.self) { letter in
-                    Button(letter) { Task { await model.select(letter) } }
+                    Button(letter) {
+                        Task {
+                            await model.select(letter)
+                            if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+                        }
+                    }
                         .buttonStyle(LetterStyle(selected: letter == model.letter))
                 }
             }

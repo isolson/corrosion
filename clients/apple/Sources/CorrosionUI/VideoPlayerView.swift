@@ -150,7 +150,7 @@ final class PlayerModel {
                 guard !Task.isCancelled else { return }
                 self.episodes = episodes
                 nextEpisode = EpisodeOrder.next(after: presentation.item, in: episodes)
-                bindRemoteCommands()
+                bindRemoteCommands(claimOwnership: false)
             }
         }
     }
@@ -173,7 +173,7 @@ final class PlayerModel {
         }
     }
 
-    private func bindRemoteCommands() {
+    private func bindRemoteCommands(claimOwnership: Bool = true) {
         let nextHandler: (@MainActor () -> Void)?
         if let next = nextEpisode, let cb = onRemoteNextEpisode {
             nextHandler = { cb(next) }
@@ -186,7 +186,8 @@ final class PlayerModel {
             onToggle: { [weak self] in self?.togglePlay() },
             onSkip: { [weak self] delta in self?.skip(by: delta) },
             onSeek: { [weak self] seconds in self?.seek(to: seconds) },
-            onNextEpisode: nextHandler
+            onNextEpisode: nextHandler,
+            claimOwnership: claimOwnership
         )
     }
 
@@ -505,8 +506,9 @@ struct VideoPlayerView: View {
             guard let value = countdown else { return }
             if value == 0 {
                 if let next = model.nextEpisode {
-                    countdown = nil
-                    await advance(to: next)
+                    // Launch advancement outside `.task(id: countdown)` so clearing `countdown`
+                    // never cancels the in-flight `PlaybackInfo` request.
+                    play(next)
                 }
                 return
             }

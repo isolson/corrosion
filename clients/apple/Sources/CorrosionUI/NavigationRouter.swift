@@ -259,7 +259,7 @@ public final class NavigationRouter {
                         await Task { try? await account.client.closeLiveStream(tune.leaseId) }.value
                         return
                     }
-                    playback.screen = .live(tune, channels: channels.isEmpty ? [target] : channels)
+                    playback.presentLive(tune, channels: channels.isEmpty ? [target] : channels, client: account.client)
                 } catch {
                     guard isCurrent() else { return }
                     session.report(error)

@@ -116,9 +116,11 @@ final class LiveModel {
             channels = []
             gridFetchedAt = nil
             gridEpoch += 1
+            failure = nil
             await refresh()
         } catch {
             self.error = (error as? CorrosionError)?.message ?? "Couldn't refresh channels."
+            self.failure = error
         }
     }
 }
@@ -176,7 +178,10 @@ struct LiveGuideView: View {
                     Spacer()
                     if account.user.policy.isAdministrator {
                         Button {
-                            Task { await model.refreshChannels() }
+                            Task {
+                                await model.refreshChannels()
+                                if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+                            }
                         } label: {
                             Label("Refresh channels", systemImage: "arrow.clockwise")
                         }
@@ -186,7 +191,12 @@ struct LiveGuideView: View {
                 }
                 .padding(.horizontal, Theme.safeInset).padding(.top, 24)
                 if let error = model.error {
-                    ErrorRow(text: error) { Task { await model.refresh() } }
+                    ErrorRow(text: error) {
+                        Task {
+                            await model.refresh()
+                            if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+                        }
+                    }
                 }
                 if model.loaded, model.rows.isEmpty, model.error == nil {
                     EmptyRow(text: account.user.policy.isAdministrator ? "No channels. Check the tuner on the server." : "No channels available.")

@@ -25,8 +25,26 @@ public final class PlaybackCoordinator {
     /// Bumped when playback ends so lists refresh resume state.
     public var generation = 0
     private var liveTeardowns: [UUID: @MainActor () async -> Void] = [:]
+    /// Tracks a newly negotiated Live TV lease before `LivePlayerView` mounts and claims ownership.
+    private var unmountedLiveLease: (leaseId: String, client: CorrosionClient)?
+    /// Tracks an in-flight `onDisappear` teardown so a rapid re-tune awaits completion.
+    private var pendingLiveTeardowns: [Task<Void, Never>] = []
 
     public init() {}
+
+    /// Presents a newly tuned Live TV stream while immediately recording its lease so any
+    /// teardown triggered before `LivePlayerView` appears still closes the lease.
+    public func presentLive(_ tune: LiveTune, channels: [Item], client: CorrosionClient) {
+        unmountedLiveLease = (tune.leaseId, client)
+        screen = .live(tune, channels: channels)
+    }
+
+    /// Transfers lease ownership from the pre-mount slot to the mounted `LivePlayerView`.
+    public func claimLiveLease(_ leaseId: String) {
+        if unmountedLiveLease?.leaseId == leaseId {
+            unmountedLiveLease = nil
+        }
+    }
 
     /// Registers an awaitable Live TV teardown callback (active live player or tvOS guide preview)
     /// so inbound deep-link tunes always close the prior lease before opening a new one.
@@ -41,11 +59,31 @@ public final class PlaybackCoordinator {
         liveTeardowns.removeValue(forKey: id)
     }
 
-    /// Awaits teardown of any active Live TV player or guide preview before opening a new lease.
+    /// Keeps an asynchronous `onDisappear` teardown awaitable until its lease-close completes,
+    /// then removes its registration.
+    public func trackPendingLiveTeardown(_ task: Task<Void, Never>, unregistering id: UUID?) {
+        pendingLiveTeardowns.append(task)
+        Task { @MainActor in
+            await task.value
+            if let id { liveTeardowns.removeValue(forKey: id) }
+            pendingLiveTeardowns.removeAll { $0 == task }
+        }
+    }
+
+    /// Awaits teardown of any in-flight dismissal, active Live TV player, tvOS guide preview,
+    /// or pre-mount negotiated lease before opening a new lease.
     public func teardownActiveLive() async {
+        let pending = pendingLiveTeardowns
+        for task in pending {
+            await task.value
+        }
         let handlers = Array(liveTeardowns.values)
         for handler in handlers {
             await handler()
+        }
+        if let unmounted = unmountedLiveLease {
+            unmountedLiveLease = nil
+            await Task { try? await unmounted.client.closeLiveStream(unmounted.leaseId) }.value
         }
         if case .live = screen {
             screen = nil
@@ -343,7 +381,7 @@ enum Navigation {
                 await Task { try? await account.client.closeLiveStream(tune.leaseId) }.value
                 return
             }
-            playback.screen = .live(tune, channels: channels)
+            playback.presentLive(tune, channels: channels, client: account.client)
         } catch {
             guard session.account?.stored.accountKey == account.stored.accountKey else { return }
             session.report(error)

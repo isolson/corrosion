@@ -491,11 +491,14 @@ import Testing
         let ch1 = Item(id: "c1", name: "News", type: .tvChannel, number: "1")
         let ch2 = Item(id: "c2", name: "Sports", type: .tvChannel, number: "2")
         let t = ScriptedTransport()
-        t.delay("POST", "/LiveStreams/Close", by: .milliseconds(50))
+        t.delay("POST", "/LiveStreams/Close", by: .milliseconds(60))
         t.respond("POST", "/LiveStreams/Close", status: 204, body: "")
         t.respond("GET", "/LiveTv/Channels", body: #"{"Items":[{"Id":"c1","Name":"News","Type":"TvChannel","Number":"1"},{"Id":"c2","Name":"Sports","Type":"TvChannel","Number":"2"}],"TotalRecordCount":2}"#)
         t.respond("POST", "/Items/c2/PlaybackInfo", body: """
             {"PlaySessionId":"p2","MediaSources":[{"Id":"c2","LiveStreamId":"lease-2","TranscodingUrl":"/Videos/c2/live.m3u8?LiveStreamId=lease-2"}]}
+            """)
+        t.respond("POST", "/Items/c2/PlaybackInfo", body: """
+            {"PlaySessionId":"p3","MediaSources":[{"Id":"c2","LiveStreamId":"lease-3","TranscodingUrl":"/Videos/c2/live.m3u8?LiveStreamId=lease-3"}]}
             """)
 
         let (session, _, _) = makeSession(t)
@@ -505,19 +508,29 @@ import Testing
         let playback = PlaybackCoordinator()
         let router = NavigationRouter()
 
-        let active = LiveTune(channel: ch1, leaseId: "lease-1", url: URL(string: "http://tv.test/Videos/c1/live.m3u8?LiveStreamId=lease-1")!, playSessionId: "p1")
-        let liveModel = LivePlayerModel(tune: active, channels: [ch1, ch2], account: account)
-        playback.screen = .live(active, channels: [ch1, ch2])
-        let token = playback.registerLiveTeardown { await liveModel.stop() }
-        defer { playback.unregisterLiveTeardown(token) }
-
+        // Case 1: Pre-mount lease (LivePlayerView has not appeared yet) still closes BEFORE new PlaybackInfo.
+        let unmounted = LiveTune(channel: ch1, leaseId: "lease-premount", url: URL(string: "http://tv.test/Videos/c1/live.m3u8?LiveStreamId=lease-premount")!, playSessionId: "p0")
+        playback.presentLive(unmounted, channels: [ch1, ch2], client: account.client)
         await router.perform(.tune(channelId: "c2"), account: account, session: session, playback: playback)
-        let calls = t.snapshotCalls()
-        let closeIndex = try #require(calls.firstIndex { $0.hasPrefix("POST /LiveStreams/Close") && $0.contains("lease-1") })
-        let newTuneIndex = try #require(calls.firstIndex { $0.hasPrefix("POST /Items/c2/PlaybackInfo") })
-        #expect(closeIndex < newTuneIndex)
+        let callsAfterPremount = t.snapshotCalls()
+        let premountClose = try #require(callsAfterPremount.firstIndex { $0.hasPrefix("POST /LiveStreams/Close") && $0.contains("lease-premount") })
+        let tune2 = try #require(callsAfterPremount.firstIndex { $0.hasPrefix("POST /Items/c2/PlaybackInfo") })
+        #expect(premountClose < tune2)
+
+        // Case 2: Disappearing player's async stop must FINISH closing before the next tune starts.
+        let active = LiveTune(channel: ch1, leaseId: "lease-disappearing", url: URL(string: "http://tv.test/Videos/c1/live.m3u8?LiveStreamId=lease-disappearing")!, playSessionId: "p1")
+        let liveModel = LivePlayerModel(tune: active, channels: [ch1, ch2], account: account)
+        let token = playback.registerLiveTeardown { await liveModel.stop() }
+        var closeFinished = false
+        let disappearTask = Task { @MainActor in
+            await liveModel.stop()
+            closeFinished = true
+        }
+        playback.trackPendingLiveTeardown(disappearTask, unregistering: token)
+        await router.perform(.tune(channelId: "c2"), account: account, session: session, playback: playback)
+        #expect(closeFinished == true)
         if case .live(let next, _) = playback.screen {
-            #expect(next.leaseId == "lease-2")
+            #expect(next.leaseId == "lease-3")
         } else {
             Issue.record("Expected new live tune screen")
         }

@@ -131,10 +131,7 @@ fn is_valid_apple_app_id(app_id: &str) -> bool {
             .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
     let valid_bundle = bundle.contains('.')
         && bundle.split('.').all(|seg| {
-            !seg.is_empty()
-                && seg
-                    .bytes()
-                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+            !seg.is_empty() && seg.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
         });
     valid_team && valid_bundle
 }
@@ -142,9 +139,7 @@ fn is_valid_android_package(pkg: &str) -> bool {
     pkg.contains('.')
         && pkg.split('.').all(|seg| {
             let mut bytes = seg.bytes();
-            bytes
-                .next()
-                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+            bytes.next().is_some_and(|b| b.is_ascii_alphabetic())
                 && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
         })
 }

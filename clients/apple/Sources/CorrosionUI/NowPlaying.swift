@@ -103,37 +103,45 @@ final class NowPlayingController {
         onToggle: @escaping @MainActor () -> Void,
         onSkip: @escaping @MainActor (Double) -> Void,
         onSeek: @escaping @MainActor (Double) -> Void,
-        onNextEpisode: (@MainActor () -> Void)?
+        onNextEpisode: (@MainActor () -> Void)?,
+        claimOwnership: Bool = true
     ) {
-        claimOwnership()
+        if claimOwnership {
+            self.claimOwnership()
+        }
+        let isOwner = Self.activeOwner === self
         clearCommands(disableWhenOwner: false)
         let center = MPRemoteCommandCenter.shared()
-        register(center.playCommand) { _ in onPlay(); return .success }
-        register(center.pauseCommand) { _ in onPause(); return .success }
-        register(center.togglePlayPauseCommand) { _ in onToggle(); return .success }
-        center.skipForwardCommand.preferredIntervals = [10]
-        register(center.skipForwardCommand) { event in
+        register(center.playCommand, enable: isOwner) { _ in onPlay(); return .success }
+        register(center.pauseCommand, enable: isOwner) { _ in onPause(); return .success }
+        register(center.togglePlayPauseCommand, enable: isOwner) { _ in onToggle(); return .success }
+        if isOwner {
+            center.skipForwardCommand.preferredIntervals = [10]
+            center.skipBackwardCommand.preferredIntervals = [10]
+        }
+        register(center.skipForwardCommand, enable: isOwner) { event in
             let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
             onSkip(interval)
             return .success
         }
-        center.skipBackwardCommand.preferredIntervals = [10]
-        register(center.skipBackwardCommand) { event in
+        register(center.skipBackwardCommand, enable: isOwner) { event in
             let interval = (event as? MPSkipIntervalCommandEvent)?.interval ?? 10
             onSkip(-interval)
             return .success
         }
-        register(center.changePlaybackPositionCommand) { event in
+        register(center.changePlaybackPositionCommand, enable: isOwner) { event in
             guard let pos = (event as? MPChangePlaybackPositionCommandEvent)?.positionTime else { return .commandFailed }
             onSeek(pos)
             return .success
         }
         if let onNextEpisode {
-            register(center.nextTrackCommand) { _ in onNextEpisode(); return .success }
-        } else {
+            register(center.nextTrackCommand, enable: isOwner) { _ in onNextEpisode(); return .success }
+        } else if isOwner {
             center.nextTrackCommand.isEnabled = false
         }
-        center.previousTrackCommand.isEnabled = false
+        if isOwner {
+            center.previousTrackCommand.isEnabled = false
+        }
     }
 
     func bindLive(
@@ -146,11 +154,11 @@ final class NowPlayingController {
         claimOwnership()
         clearCommands(disableWhenOwner: false)
         let center = MPRemoteCommandCenter.shared()
-        register(center.playCommand) { _ in onPlay(); return .success }
-        register(center.pauseCommand) { _ in onPause(); return .success }
-        register(center.togglePlayPauseCommand) { _ in onToggle(); return .success }
-        register(center.nextTrackCommand) { _ in onNextChannel(); return .success }
-        register(center.previousTrackCommand) { _ in onPreviousChannel(); return .success }
+        register(center.playCommand, enable: true) { _ in onPlay(); return .success }
+        register(center.pauseCommand, enable: true) { _ in onPause(); return .success }
+        register(center.togglePlayPauseCommand, enable: true) { _ in onToggle(); return .success }
+        register(center.nextTrackCommand, enable: true) { _ in onNextChannel(); return .success }
+        register(center.previousTrackCommand, enable: true) { _ in onPreviousChannel(); return .success }
         center.skipForwardCommand.isEnabled = false
         center.skipBackwardCommand.isEnabled = false
         center.changePlaybackPositionCommand.isEnabled = false
@@ -173,6 +181,14 @@ final class NowPlayingController {
     }
 
     private func restoreActiveOwnership() {
+        let center = MPRemoteCommandCenter.shared()
+        for cmd in [
+            center.playCommand, center.pauseCommand, center.togglePlayPauseCommand,
+            center.skipForwardCommand, center.skipBackwardCommand, center.changePlaybackPositionCommand,
+            center.nextTrackCommand, center.previousTrackCommand,
+        ] {
+            cmd.isEnabled = false
+        }
         for entry in registeredTargets {
             entry.command.isEnabled = true
         }
@@ -202,8 +218,10 @@ final class NowPlayingController {
         MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
-    private func register(_ command: MPRemoteCommand, handler: @escaping @MainActor (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus) {
-        command.isEnabled = true
+    private func register(_ command: MPRemoteCommand, enable: Bool, handler: @escaping @MainActor (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus) {
+        if enable {
+            command.isEnabled = true
+        }
         let target = command.addTarget { [weak self] event in
             MainActor.assumeIsolated {
                 guard let self, Self.activeOwner === self else { return .noActionableNowPlayingItem }

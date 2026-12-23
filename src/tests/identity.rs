@@ -1117,10 +1117,12 @@ fn invalid_passkey_association_config_is_rejected() {
         json!({"apple_app_ids": ["TEAM123456.single"]}),
         json!({"apple_app_ids": ["short.io.example.app"]}),
         json!({"apple_app_ids": ["TEAM123456.io..app"]}),
+        json!({"apple_app_ids": ["TEAM123456.io.bad_bundle"]}),
         json!({"apple_app_ids": ["TEAM123456.with space"]}),
         json!({"android_apps": [{"package_name": "", "sha256_cert_fingerprints": [valid_fp]}]}),
         json!({"android_apps": [{"package_name": "nodot", "sha256_cert_fingerprints": [valid_fp]}]}),
         json!({"android_apps": [{"package_name": "io.1bad.app", "sha256_cert_fingerprints": [valid_fp]}]}),
+        json!({"android_apps": [{"package_name": "io._bad.app", "sha256_cert_fingerprints": [valid_fp]}]}),
         json!({"android_apps": [{"package_name": "io.example.app", "sha256_cert_fingerprints": []}]}),
         json!({"android_apps": [{"package_name": "io.example.app", "sha256_cert_fingerprints": ["not-hex"]}]}),
         // Arbitrarily placed colons must be rejected even if stripping them yields 64 hex chars.

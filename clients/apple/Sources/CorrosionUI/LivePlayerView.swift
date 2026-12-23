@@ -537,6 +537,7 @@ struct LivePlayerView: View {
             teardownToken = playback.registerLiveTeardown {
                 await liveModel.stop()
             }
+            playback.claimLiveLease(initial.leaseId)
             model.start()
         }
         #if !os(tvOS)
@@ -570,16 +571,15 @@ struct LivePlayerView: View {
             }
         }
         .onDisappear {
-            if let token = teardownToken {
-                playback.unregisterLiveTeardown(token)
-                teardownToken = nil
-            }
+            let token = teardownToken
+            teardownToken = nil
             let model = model
             let playback = playback
-            Task {
+            let stopTask = Task { @MainActor in
                 await model.stop()
                 playback.generation += 1
             }
+            playback.trackPendingLiveTeardown(stopTask, unregistering: token)
         }
         .contentShape(Rectangle())
         .modifier(StageInput(model: model, focus: $focus, close: close, stageBottom: clamshell?.band.minY))

@@ -24,6 +24,8 @@ pub struct User {
     // Set by import for Jellyfin users without full Live TV or library access.
     #[serde(default)]
     pub deny_live_tv: bool,
+    #[serde(default)]
+    pub admin: bool,
 }
 impl User {
     pub fn named(s: &str) -> Self {
@@ -31,6 +33,9 @@ impl User {
             name: s.into(),
             ..Default::default()
         }
+    }
+    pub fn is_admin(&self, k: &str) -> bool {
+        k == ADMIN || self.admin
     }
     pub fn has_passkey(&self) -> bool {
         !self.keys.is_empty()
@@ -47,7 +52,7 @@ impl User {
                 "OrderedViews":[], "MyMediaExcludes":[], "GroupedFolders":[], "LatestItemsExcludes":[]
             },
             "Policy": {
-                "IsAdministrator": k==ADMIN, "IsDisabled":false, "IsHidden":false,
+                "IsAdministrator": self.is_admin(k), "IsDisabled":false, "IsHidden":false,
                 "EnableAllFolders":true, "EnableAllDevices":true, "EnableAllChannels":true,
                 "EnabledFolders":[], "EnabledDevices":[], "EnabledChannels":[], "BlockedTags":[],
                 "EnableLiveTvAccess":a.live_enabled() && self.live_access(), "EnableMediaPlayback":true,
@@ -103,6 +108,25 @@ impl Db {
             }
             Err(_) => panic!("cannot read state"),
         }
+    }
+    pub fn is_admin(&self, uid: &str) -> bool {
+        uid == ADMIN || self.users.get(uid).is_some_and(|u| u.admin)
+    }
+    // Admin privileges require a passkey, OIDC, or loopback API-key session — never an app password or Quick Connect.
+    pub fn admin_session(&self, a: &Server, r: &Call, uid: &str) -> bool {
+        if !self.is_admin(uid) {
+            return false;
+        }
+        let owner = hash(r.token());
+        if owner == hash(&a.cfg.api_key) {
+            return true;
+        }
+        self.devices.get(&owner).is_some_and(|d| {
+            matches!(
+                d.kind,
+                Kind::PasskeyWeb | Kind::PasskeyNative | Kind::OidcWeb | Kind::ApiKey
+            )
+        })
     }
     fn add_key(&mut self, uid: &str, key: Passkey) -> Result<()> {
         if self
@@ -519,7 +543,7 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
     };
     match (r.method.as_str(), p) {
         (_, ["account", "invites", rest @ ..]) => {
-            r.admin(web_access()?)?;
+            a.admin(r, web_access()?)?;
             auth.invites.lock().unwrap().manage(a, r, rest)
         }
         ("POST", ["auth", "invite", action @ ("inspect" | "start" | "finish")]) => {
@@ -530,7 +554,7 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             if r.public() || !r.ip.is_loopback() {
                 return Err(NO);
             }
-            r.admin(web_access()?)?;
+            a.admin(r, web_access()?)?;
             setup::mint(a)
         }
         ("POST", ["auth", "setup", "start"]) => setup::start(a, r),
@@ -540,9 +564,11 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
         }
         ("GET", ["account", "devices"]) => {
             let k = uid.ok_or(NO)?;
+            let db = a.db.lock().unwrap();
+            let is_admin = db.admin_session(a, r, k);
             // `all=1` gives an admin the hub's device list without the user list.
-            let hub = k == ADMIN && r.get("all") == "1";
-            ok(V::Array(a.db.lock().unwrap().devices_for(a, k, hub)))
+            let hub = is_admin && r.get("all") == "1";
+            ok(V::Array(db.devices_for(a, k, is_admin, hub)))
         }
         ("GET", ["Users", "Public"]) => ok(json!([])),
         ("GET", ["Users", "Me"]) => {
@@ -583,7 +609,7 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
                 .or_else(|| r.q.get("user_id").or(r.q.get("userid")).map(String::as_str))
                 .unwrap_or(caller);
             if caller != user {
-                r.admin(caller)?
+                a.admin(r, caller)?
             }
             if !a.db.lock().unwrap().users.contains_key(user) {
                 return Err(MISS);
@@ -726,8 +752,9 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             let k = uid.ok_or(NO)?;
             let db = a.db.lock().unwrap();
             let me = db.users.get(k).ok_or(NO)?;
+            let is_admin = db.admin_session(a, r, k);
             // The caller always appears; other users fill the rest in name order.
-            let (users, total) = if k == ADMIN {
+            let (users, total) = if is_admin {
                 let mut users: Vec<_> = ranked(&db, "")
                     .into_iter()
                     .filter(|(id, _)| *id != k)
@@ -740,11 +767,11 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
                 (vec![(k, me)], 1)
             };
             let users: Vec<_> = users.iter().map(|(id, u)| u.public(a, id)).collect();
-            let devices = db.devices_for(a, k, true);
+            let devices = db.devices_for(a, k, is_admin, true);
             ok(json!({"User":me.public(a,k),"Users":users,"UsersTotal":total,"Devices":devices}))
         }
         ("GET", ["account", "users"]) => {
-            r.admin(web_access()?)?;
+            a.admin(r, web_access()?)?;
             let q = r.get("q").trim();
             let q = q[..q.floor_char_boundary(128)].to_lowercase();
             let limit = r.get("limit").parse().unwrap_or(20usize).clamp(1, 100);
@@ -760,7 +787,8 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             ok(json!({"Total": hits.len(), "Items": items}))
         }
         ("POST", ["account", "users"]) => {
-            r.admin(web_access()?)?;
+            let caller = web_access()?;
+            a.admin(r, caller)?;
             if name.trim().is_empty() {
                 return Err(BAD);
             }
@@ -779,12 +807,35 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
                 if let Some(cap) = b.get("MaxParentalRatingScore") {
                     u.cap = serde_json::from_value(cap.clone()).map_err(|_| BAD)?;
                 }
+                if let Some(val) = b.get("IsAdministrator") {
+                    let grant = val.as_bool().ok_or(BAD)?;
+                    if !grant && (k == ADMIN || k == caller) {
+                        return Err(DENY);
+                    }
+                    u.admin = grant;
+                }
                 ok(u.public(a, &k))
+            })
+        }
+        ("POST", ["account", "users", k, "admin"]) => {
+            let caller = web_access()?;
+            a.admin(r, caller)?;
+            let grant = b["admin"]
+                .as_bool()
+                .or_else(|| b["IsAdministrator"].as_bool())
+                .ok_or(BAD)?;
+            if !grant && (*k == ADMIN || *k == caller) {
+                return Err(DENY);
+            }
+            change(a, |db| {
+                let u = db.users.get_mut(*k).ok_or(MISS)?;
+                u.admin = grant;
+                ok(u.public(a, k))
             })
         }
         // The provider's stream limit changes. Set it without a restart.
         ("POST", ["account", "tuner"]) => {
-            r.admin(web_access()?)?;
+            a.admin(r, web_access()?)?;
             if !a.live_enabled() {
                 return Err(MISS);
             }
@@ -803,8 +854,9 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             ok(json!({"Limit": db.tuner_slots}))
         }
         ("DELETE", ["account", "users", k]) => {
-            r.admin(web_access()?)?;
-            if *k == ADMIN {
+            let caller = web_access()?;
+            a.admin(r, caller)?;
+            if *k == ADMIN || *k == caller {
                 return Err(DENY);
             }
             change(a, |db| {
@@ -817,7 +869,7 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             let k = web_access()?;
             let target = target(b)?.unwrap_or(k);
             if k != target {
-                r.admin(k)?
+                a.admin(r, k)?
             }
             let label = b["device_label"]
                 .as_str()
@@ -832,8 +884,9 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
         ("DELETE", ["account", "devices", key]) => {
             let k = web_access()?;
             change(a, |db| {
+                let is_admin = db.admin_session(a, r, k);
                 db.devices.retain(|_, d| {
-                    (d.uid != k && k != ADMIN)
+                    (d.uid != k && !is_admin)
                         || (d.id != *key && d.app_password_id.as_deref() != Some(*key))
                 });
                 empty()

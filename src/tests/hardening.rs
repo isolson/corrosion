@@ -362,23 +362,37 @@ async fn account_writes_need_a_browser_session_and_omitted_caps_persist() {
     let tv = native(&s, &viewer).await;
     for token in [&admin, &tv] {
         for (method, path) in [
+            ("GET", "/account/users"),
             ("POST", "/account/users"),
+            ("POST", "/account/users/x/admin"),
             ("POST", "/account/passwords"),
             ("POST", "/account/invites"),
             ("DELETE", "/account/devices/x"),
             ("DELETE", "/account/users/x"),
             ("POST", "/QuickConnect/Authorize"),
+            ("GET", "/Sessions"),
+            ("POST", "/Library/Refresh"),
         ] {
             expect(
                 s.public(method, path)
                     .bearer_auth(token)
-                    .json(&json!({"Username":"intruder"})),
+                    .json(&json!({"Username":"intruder","admin":true})),
                 403,
             )
             .await;
         }
-        // Reads still work for native apps.
-        expect(s.public("GET", "/account").bearer_auth(token), 200).await;
+        // Reads still work for native apps, scoped only to the caller's own account and devices.
+        let own = value(s.public("GET", "/account").bearer_auth(token)).await;
+        assert_eq!(own["UsersTotal"], 1);
+        assert_eq!(own["Users"].as_array().unwrap().len(), 1);
+        let own_devices = value(s.public("GET", "/account/devices?all=1").bearer_auth(token)).await;
+        assert!(
+            own_devices
+                .as_array()
+                .unwrap()
+                .iter()
+                .all(|d| d["UserId"] == own["User"]["Id"])
+        );
     }
     assert!(
         !fs::read_to_string(&s.app.cfg.state)

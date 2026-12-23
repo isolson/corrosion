@@ -437,7 +437,7 @@ async fn invite_is_private_bound_to_one_user_and_single_use() {
     assert_eq!(link["user_id"], user["Id"]);
     let expiry =
         chrono::DateTime::parse_from_rfc3339(link["expires_at"].as_str().unwrap()).unwrap();
-    assert!((890..=900).contains(&(expiry.to_utc() - chrono::Utc::now()).num_seconds()));
+    assert!((86390..=86400).contains(&(expiry.to_utc() - chrono::Utc::now()).num_seconds()));
     let listed = s.get("/account/invites").await;
     assert_eq!(listed[0]["id"], link["id"]);
     assert!(!listed.to_string().contains(token));
@@ -550,10 +550,11 @@ async fn tv_password_is_exact_native_only_and_reports_use_and_playback() {
         .await;
     let pw = issued["Password"].as_str().unwrap();
     assert!(
-        pw.len() == 19
-            && pw.split('-').all(|g| g.len() == 4
+        pw.len() == 11
+            && pw.split('-').count() == 3
+            && pw.split('-').all(|g| g.len() == 3
                 && g.bytes()
-                    .all(|b| b"ABCDEFGHJKMNPQRSTUVWXYZ23456789".contains(&b)))
+                    .all(|b| b"abcdefghjkmnpqrstuvwxyz23456789".contains(&b)))
     );
     assert_eq!(issued["connected"], false);
     assert!(issued["last_used_at"].is_null() && issued["created_at"].is_string());
@@ -565,11 +566,19 @@ async fn tv_password_is_exact_native_only_and_reports_use_and_playback() {
             r#"MediaBrowser Client="Jellyfin Android", Device="Bike""#,
         )
     };
+    let wrong_first = if pw.starts_with('x') { 'y' } else { 'x' };
     expect(
-        login().json(&json!({"Username":"admin","Pw":format!("x{}",&pw[1..])})),
+        login().json(&json!({"Username":"admin","Pw":format!("{wrong_first}{}",&pw[1..])})),
         401,
     )
     .await;
+    if pw.bytes().any(|b| b.is_ascii_lowercase()) {
+        expect(
+            login().json(&json!({"Username":"admin","Pw":pw.to_ascii_uppercase()})),
+            401,
+        )
+        .await;
+    }
     expect(login().json(&json!({"Username":"other","Pw":pw})), 401).await;
     expect(s.public("GET", "/Users/Me").bearer_auth(pw), 401).await;
     let reply = expect(login().json(&body), 200).await;
@@ -1137,4 +1146,93 @@ fn invalid_passkey_association_config_is_rejected() {
             "expected config rejection for {case}"
         );
     }
+}
+
+#[tokio::test]
+async fn admin_can_grant_and_revoke_administrator_access() {
+    let s = Site::new(json!({})).await;
+    let alice = s.post("/account/users", json!({"Username":"Alice"})).await;
+    let bob = s.post("/account/users", json!({"Username":"Bob"})).await;
+    let alice_id = alice["Id"].as_str().unwrap();
+    let bob_id = bob["Id"].as_str().unwrap();
+    assert_eq!(alice["Policy"]["IsAdministrator"], false);
+
+    let alice_cookie = browser(&s, &alice["Id"]).await;
+    let as_alice = |method: &str, path: &str| {
+        s.public(method, path)
+            .header("cookie", &alice_cookie)
+            .header("origin", &s.app.cfg.origin)
+    };
+
+    // Non-admin cannot access admin endpoints or promote anyone.
+    expect(as_alice("GET", "/account/users"), 403).await;
+    expect(
+        as_alice("POST", &format!("/account/users/{bob_id}/admin")).json(&json!({"admin":true})),
+        403,
+    )
+    .await;
+
+    // Grant admin to Alice.
+    let promoted = s
+        .post(
+            &format!("/account/users/{alice_id}/admin"),
+            json!({"admin":true}),
+        )
+        .await;
+    assert_eq!(promoted["Policy"]["IsAdministrator"], true);
+
+    // Promoted admin can list users, mint invites, and promote/demote another user.
+    assert_eq!(
+        value(as_alice("GET", "/Users/Me")).await["Policy"]["IsAdministrator"],
+        true
+    );
+    expect(as_alice("GET", "/account/users"), 200).await;
+    expect(
+        as_alice("POST", "/account/invites").json(&json!({"user_id":bob_id})),
+        200,
+    )
+    .await;
+    expect(
+        as_alice("POST", &format!("/account/users/{bob_id}/admin")).json(&json!({"admin":true})),
+        200,
+    )
+    .await;
+    expect(
+        as_alice("POST", &format!("/account/users/{bob_id}/admin")).json(&json!({"admin":false})),
+        200,
+    )
+    .await;
+
+    // Cannot demote self, cannot demote or delete the primary admin, cannot delete self.
+    expect(
+        as_alice("POST", &format!("/account/users/{alice_id}/admin")).json(&json!({"admin":false})),
+        403,
+    )
+    .await;
+    expect(
+        as_alice("POST", &format!("/account/users/{ADMIN}/admin")).json(&json!({"admin":false})),
+        403,
+    )
+    .await;
+    expect(as_alice("DELETE", &format!("/account/users/{ADMIN}")), 403).await;
+    expect(
+        as_alice("DELETE", &format!("/account/users/{alice_id}")),
+        403,
+    )
+    .await;
+
+    // Revoke admin from Alice: admin access ends immediately.
+    let demoted = s
+        .post(
+            &format!("/account/users/{alice_id}/admin"),
+            json!({"admin":false}),
+        )
+        .await;
+    assert_eq!(demoted["Policy"]["IsAdministrator"], false);
+    expect(as_alice("GET", "/account/users"), 403).await;
+    expect(
+        as_alice("POST", "/account/invites").json(&json!({"user_id":bob_id})),
+        403,
+    )
+    .await;
 }

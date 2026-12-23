@@ -1428,7 +1428,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
         }
         ("GET", ["DisplayPreferences", "livetv"]) => ok(json!({"Id":"livetv","CustomPrefs":{}})),
         ("GET", ["LiveTv", "Status"]) => {
-            r.admin(uid)?;
+            a.admin(r, uid)?;
             let cat = l.cat.read().unwrap();
             let leases = l.leases.lock().unwrap();
             let (limit, used) = l.slots.usage();
@@ -1445,7 +1445,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             }))
         }
         ("POST", ["LiveTv", "Refresh"]) => {
-            r.admin(uid)?;
+            a.admin(r, uid)?;
             l.refresh().await?;
             empty()
         }

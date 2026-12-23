@@ -1117,10 +1117,63 @@ h1.logo img {
   white-space: nowrap;
 }
 
-/* ---- account, quick connect ---- */
-#account {
+/* ---- account, admin portal, quick connect ---- */
+#account,
+#admin {
   max-width: 1160px;
   margin: 0 auto;
+}
+body[data-view="admin"] [data-ui="nav"],
+body[data-view="admin"] [data-ui="account-entry"],
+body[data-view="admin"] [data-ui="search-entry"],
+body[data-view="admin"] .nav-connect,
+body[data-view="admin"] .brand {
+  display: none;
+}
+#admin {
+  padding: calc(max(16px, env(safe-area-inset-top)) + 16px) var(--inset) 96px;
+}
+.admin-head {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 14px;
+  margin-bottom: 24px;
+}
+.admin-head-title {
+  flex: 1 1 160px;
+  min-width: 0;
+}
+.admin-head-title h1 {
+  font-size: var(--t-detail);
+  font-weight: 800;
+  letter-spacing: -0.03em;
+}
+.admin-head-title .meta {
+  margin: 2px 0 0;
+}
+.user-row {
+  flex-wrap: wrap;
+  gap: 10px 14px;
+}
+.row-info {
+  display: grid;
+  gap: 2px;
+  min-width: 0;
+  flex: 1 1 140px;
+}
+.row-info strong {
+  overflow-wrap: anywhere;
+  font-weight: 600;
+}
+.row-role {
+  color: var(--text-2);
+  font-size: 13px;
+}
+.row-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 .account-head {
   display: flex;
@@ -1160,7 +1213,7 @@ h1.logo img {
   gap: 20px;
   grid-template-columns: repeat(2, minmax(0, 1fr));
 }
-#operator {
+#adminEntry {
   grid-column: 1 / -1;
 }
 .panel {

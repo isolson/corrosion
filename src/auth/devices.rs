@@ -84,7 +84,7 @@ pub(super) struct Device {
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub(super) app_password_id: Option<String>,
     #[serde(default)]
-    kind: Kind,
+    pub(super) kind: Kind,
     #[serde(default)]
     client: Client,
     #[serde(default)]
@@ -94,10 +94,10 @@ pub(super) struct Device {
 }
 
 fn password() -> String {
-    const ALPHABET: &[u8] = b"ABCDEFGHJKMNPQRSTUVWXYZ23456789";
-    let mut out = String::with_capacity(19);
-    for i in 0..16 {
-        if i > 0 && i % 4 == 0 {
+    const ALPHABET: &[u8] = b"abcdefghjkmnpqrstuvwxyz23456789";
+    let mut out = String::with_capacity(11);
+    for i in 0..9 {
+        if i > 0 && i % 3 == 0 {
             out.push('-');
         }
         out.push(ALPHABET[OsRng.gen_range(0..ALPHABET.len())] as char);
@@ -330,7 +330,7 @@ impl Db {
         )
     }
 
-    pub(super) fn devices_for(&self, a: &App, uid: &str, legacy: bool) -> Vec<V> {
+    pub(super) fn devices_for(&self, a: &App, uid: &str, all: bool, legacy: bool) -> Vec<V> {
         let playing = a.playback();
         let active: std::collections::HashSet<_> = self
             .devices
@@ -340,7 +340,7 @@ impl Db {
         self.devices
             .values()
             .chain(self.api.iter().filter(|_| !legacy))
-            .filter(|d| uid == ADMIN || d.uid == uid)
+            .filter(|d| all || d.uid == uid)
             .filter_map(|d| {
                 let title = playing
                     .iter()

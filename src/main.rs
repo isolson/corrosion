@@ -329,6 +329,13 @@ impl Server {
             _ => Err(DENY),
         }
     }
+    fn admin(&self, r: &Call, uid: &str) -> Result<()> {
+        if self.db.lock().unwrap().admin_session(self, r, uid) {
+            Ok(())
+        } else {
+            Err(DENY)
+        }
+    }
     fn oidc_enabled(&self) -> bool {
         #[cfg(feature = "oidc")]
         return self.cfg.oidc.is_some();
@@ -623,9 +630,6 @@ impl Call {
     fn public(&self) -> bool {
         !self.header("x-corrosion-public").is_empty()
     }
-    fn admin(&self, uid: &str) -> Result<()> {
-        if uid == ADMIN { Ok(()) } else { Err(DENY) }
-    }
 }
 fn telemetry(r: &Call) -> V {
     // Only emit known vocabulary. Never record an arbitrary path or client-supplied identifier.
@@ -672,6 +676,7 @@ fn telemetry(r: &Call) -> V {
             | "oidc"
             | "invite"
             | "invites"
+            | "admin"
             | "inspect"
             | "start"
             | "finish"
@@ -1070,14 +1075,14 @@ async fn dispatch(a: &App, r: &Call) -> Result {
             .ok_or(NO)?
             .public(a, &uid)),
         ("GET", ["Sessions"]) => {
-            r.admin(&uid)?;
+            a.admin(r, &uid)?;
             ok(V::Array(a.db.lock().unwrap().sessions(a)))
         }
         (
             "POST",
             ["Library", "Refresh"] | ["Library", "Media", "Updated"] | ["Items", _, "Refresh"],
         ) => {
-            r.admin(&uid)?;
+            a.admin(r, &uid)?;
             a.rescan().await?;
             empty()
         }

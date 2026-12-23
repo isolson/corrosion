@@ -95,7 +95,7 @@
             </div>
           </details>
           <p class="sheet-foot">
-            No passkey on this device? Ask a family member for an invite link.
+            Need access? Ask an administrator for an invite link.
           </p>
           <button
             type="button"
@@ -297,7 +297,7 @@
               <article class="panel more">
                 <h2>More ways to connect</h2>
                 <p class="hint">
-                  App passwords, invites and connected devices.
+                  App passwords and connected devices.
                 </p>
                 <button data-ui="connect-entry" class="btn primary fx wide">
                   <svg viewBox="0 0 24 24" aria-hidden="true">
@@ -307,67 +307,105 @@
                   Connect a TV
                 </button>
               </article>
-              <section id="operator" class="cards" hidden>
-                <article class="panel">
-                  <h2 id="usersTitle">Users</h2>
-                  <form id="user" class="inline">
-                    <input
-                      id="newname"
-                      aria-label="Account name"
-                      placeholder="New or existing name"
-                      required
-                    />
-                    <input
-                      id="cap"
-                      type="number"
-                      min="0"
-                      placeholder="Rating cap"
-                      aria-label="Rating cap"
-                    />
-                    <button class="btn glass fx" data-icon="check">Save user</button>
-                  </form>
+              <article id="adminEntry" class="panel more" data-ui="admin-entry-card" hidden>
+                <div class="picker-head">
+                  <h2>Admin</h2>
+                  <span class="badge admin-only" data-ui="admin-only">Admin</span>
+                </div>
+                <p class="hint">
+                  Manage users, send invites and check server status.
+                </p>
+                <button type="button" data-ui="admin-entry" data-icon="layers" class="btn glass fx wide">
+                  Open Admin
+                </button>
+              </article>
+            </div>
+          </section>
+          <section id="admin" data-ui="admin" hidden>
+            <header class="hub-head admin-head">
+              <button
+                type="button"
+                class="icon-btn glass fx"
+                data-ui="admin-back"
+                aria-label="Back to viewer"
+              >
+                <svg viewBox="0 0 24 24" aria-hidden="true">
+                  <path d="m15 5-7 7 7 7" />
+                </svg>
+              </button>
+              <div class="admin-head-title">
+                <h1 data-ui="admin-title">Admin</h1>
+                <p class="meta" id="adminWho"></p>
+              </div>
+              <button
+                type="button"
+                class="btn primary fx"
+                data-ui="invite-open"
+                data-icon="userplus"
+              >
+                Invite user
+              </button>
+            </header>
+            <div class="cards">
+              <article class="panel">
+                <h2 id="usersTitle">Users</h2>
+                <form id="user" class="inline">
                   <input
-                    id="usersSearch"
-                    type="search"
-                    data-ui="users-search"
-                    aria-label="Search users"
-                    autocomplete="off"
-                    hidden
+                    id="newname"
+                    aria-label="Username"
+                    placeholder="Username"
+                    required
                   />
-                  <div id="users" class="rows" data-ui="users"></div>
-                  <button
-                    type="button"
-                    id="usersMore"
-                    data-ui="users-more"
-                    data-icon="down"
-                    class="btn glass fx wide"
-                    hidden
-                  >
-                    Show more
+                  <input
+                    id="cap"
+                    type="number"
+                    min="0"
+                    placeholder="Rating limit (optional)"
+                    aria-label="Rating limit"
+                  />
+                  <button class="btn glass fx" data-icon="check">Save</button>
+                </form>
+                <input
+                  id="usersSearch"
+                  type="search"
+                  data-ui="users-search"
+                  aria-label="Search users"
+                  autocomplete="off"
+                  hidden
+                />
+                <div id="users" class="rows" data-ui="users"></div>
+                <button
+                  type="button"
+                  id="usersMore"
+                  data-ui="users-more"
+                  data-icon="down"
+                  class="btn glass fx wide"
+                  hidden
+                >
+                  Show more
+                </button>
+              </article>
+              <article class="panel">
+                <h2>Server</h2>
+                <div class="actions">
+                  <button id="scan" data-icon="refresh" class="btn glass fx">
+                    Refresh library
                   </button>
-                </article>
-                <article class="panel">
-                  <h2>Server</h2>
-                  <div class="actions">
-                    <button id="scan" data-icon="refresh" class="btn glass fx">
-                      Refresh library
-                    </button>
-                    <button id="refresh" {{live}} data-icon="refresh" class="btn glass fx">
-                      Refresh guide
-                    </button>
-                    <button
-                      id="check" {{live}}
-                      data-ui="check-status"
-                      data-icon="pulse"
-                      class="btn glass fx"
-                    >
-                      Check status
-                    </button>
-                  </div>
-                  <div id="status" {{live}} data-ui="server-status"></div>
-                  <div id="sessions" class="rows"></div>
-                </article>
-              </section>
+                  <button id="refresh" {{live}} data-icon="refresh" class="btn glass fx">
+                    Refresh guide
+                  </button>
+                  <button
+                    id="check" {{live}}
+                    data-ui="check-status"
+                    data-icon="pulse"
+                    class="btn glass fx"
+                  >
+                    Check status
+                  </button>
+                </div>
+                <div id="status" {{live}} data-ui="server-status"></div>
+                <div id="sessions" class="rows"></div>
+              </article>
             </div>
           </section>
           <section id="connect" data-ui="connect" hidden>
@@ -560,12 +598,12 @@
                   <div class="owner" id="ownerRow" data-ui="owner" hidden>
                     <label class="signs-in">
                       <span>Account</span>
-                      <span class="badge admin-only" data-ui="admin-only">Admin only</span>
+                      <span class="badge admin-only" data-ui="admin-only">Admin</span>
                       <select id="owner" aria-label="Account"></select>
                     </label>
                     <div id="ownerPicker"></div>
                     <p class="admin-note">
-                      Only administrators can create an app password for another user.
+                      Choose which account this app password belongs to.
                     </p>
                   </div>
                   <button
@@ -580,18 +618,6 @@
               <div id="creds" class="creds" hidden></div>
             </div>
             <div class="list-rows" data-ui="connect-rows" data-group="v">
-              <button
-                type="button"
-                class="list-row fx"
-                data-ui="invite-open"
-                data-icon="userplus"
-                id="inviteRow"
-                hidden
-              >
-                <span>Invite someone with a Passkey</span>
-                <span class="badge admin-only" data-ui="admin-only">Admin only</span>
-                <svg class="chev" viewBox="0 0 24 24" aria-hidden="true"><path d="m9 5 7 7-7 7" /></svg>
-              </button>
               <button
                 type="button"
                 class="list-row fx"

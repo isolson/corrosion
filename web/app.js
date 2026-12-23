@@ -2,7 +2,7 @@ import { $, api, message, session } from "./api.js";
 import { errorState, initFx, transition } from "./ui.js";
 import { homeData, renderHome } from "./browse.js";
 import { detailData, renderDetail } from "./detail.js";
-import { accountData, renderAccount, setupOpen, showSetup, signIn } from "./account.js";
+import { accountData, renderAccount, renderAdmin, setupOpen, showSetup, signIn } from "./account.js";
 import { closeInvite, connectData, connectLink, leaveConnect, renderConnect } from "./connect.js";
 import { focusSearch, leaveSearch, renderSearch } from "./search.js";
 import { stop } from "./player.js";
@@ -17,6 +17,7 @@ const route = () => {
   if (item) return { item: item[1] };
   const connect = hash.match(/^#\/?connect\/?(?:\?(.*))?$/);
   if (connect) return { connect: true, link: connect[1] === undefined ? null : new URLSearchParams(connect[1]) };
+  if (/^#\/?admin\/?$/.test(hash)) return { admin: true };
   if (/^#\/?setup\/?$/.test(hash)) return { setup: true };
   if (hash.startsWith("#/play/")) return { play: true };
   if (/^#\/live\/?$/.test(hash)) return { live: true };
@@ -38,6 +39,7 @@ const views = {
   search: $("search"),
   live: $("live"),
   account: $("account"),
+  admin: $("admin"),
   connect: $("connect"),
 };
 const LOADERS = {
@@ -113,9 +115,10 @@ async function navigate(t) {
     if (view !== "browse" || e.status === 401) throw e;
   }
   if (g !== gen) return;
-  const fromOverlay = !views.detail.hidden || !views.connect.hidden || !views.search.hidden;
+  const fromOverlay = !views.detail.hidden || !views.connect.hidden || !views.search.hidden || !views.admin.hidden;
   leaveConnect();
   leaveSearch();
+  closeInvite();
   setTab(t);
   returnTo = null;
   if (location.hash) history.replaceState(null, "", location.pathname);
@@ -207,6 +210,37 @@ async function closeConnect() {
   }, "back");
 }
 
+async function openAdmin(push = true) {
+  if (!session.admin) {
+    if (location.hash) history.replaceState(null, "", location.pathname);
+    return;
+  }
+  if (!views.admin.hidden) return;
+  const g = ++gen;
+  const data = await accountData();
+  if (g !== gen) return;
+  if (!returnTo) returnTo = { view: current(), y: scrollY, tab };
+  if (push) history.pushState({ admin: true }, "", "#/admin");
+  else if (location.hash !== "#/admin") history.replaceState(history.state, "", "#/admin");
+  await transition(() => {
+    renderAdmin(data);
+    show("admin");
+    window.scrollTo(0, 0);
+  }, "detail");
+}
+async function closeAdmin() {
+  if (views.admin.hidden) return;
+  const back = returnTo || { view: LOADERS[tab][2], y: 0, tab };
+  returnTo = null;
+  gen++;
+  closeInvite();
+  await transition(() => {
+    if (back.tab) setTab(back.tab);
+    show(back.view);
+    window.scrollTo(0, back.y);
+  }, "back");
+}
+
 // Search is a history entry like the Connect hub: Back (or Escape) returns to the screen it was opened from.
 async function openSearch(push = true) {
   if (!views.search.hidden) return focusSearch();
@@ -250,6 +284,10 @@ document.addEventListener("close-item", () =>
   history.state?.item ? history.back() : guard(closeItem()),
 );
 document.addEventListener("open-connect", () => guard(openConnect()));
+document.addEventListener("open-admin", () => guard(openAdmin()));
+document.addEventListener("close-admin", () =>
+  history.state?.admin ? history.back() : guard(closeAdmin()),
+);
 document.addEventListener("open-search", () => guard(openSearch()));
 document.addEventListener("close-search", () =>
   history.state?.search ? history.back() : guard(closeSearch()),
@@ -280,11 +318,13 @@ async function sync() {
   if (r.item) {
     if (views.detail.hidden || $("detail").dataset.id !== r.item) await openItem(r.item, null, false);
   } else if (r.connect) await openConnect(false, r.link);
+  else if (r.admin) await openAdmin(false);
   else if (r.search) {
     if (!views.detail.hidden) await closeItem();
     else await openSearch(false);
   } else if (!views.detail.hidden) await closeItem();
   else if (!views.connect.hidden) await closeConnect();
+  else if (!views.admin.hidden) await closeAdmin();
   else if (!views.search.hidden) await closeSearch();
 }
 window.addEventListener("popstate", () => guard(sync()));
@@ -296,6 +336,7 @@ document.addEventListener("keydown", (e) => {
   ) {
     if (!views.detail.hidden) document.dispatchEvent(new CustomEvent("close-item"));
     else if (!views.connect.hidden) document.dispatchEvent(new CustomEvent("close-connect"));
+    else if (!views.admin.hidden) document.dispatchEvent(new CustomEvent("close-admin"));
     else if (!views.search.hidden) document.dispatchEvent(new CustomEvent("close-search"));
   }
   // `/` opens Search from anywhere that is not a text field or the player.
@@ -318,6 +359,11 @@ for (const b of document.querySelectorAll("[data-ui=connect-entry]"))
 document
   .querySelector("[data-ui=connect-back]")
   .addEventListener("click", () => document.dispatchEvent(new CustomEvent("close-connect")));
+for (const b of document.querySelectorAll("[data-ui=admin-entry]"))
+  b.addEventListener("click", () => document.dispatchEvent(new CustomEvent("open-admin")));
+document
+  .querySelector("[data-ui=admin-back]")
+  .addEventListener("click", () => document.dispatchEvent(new CustomEvent("close-admin")));
 
 addEventListener("offline", () => message("You're offline.", true));
 addEventListener("online", () => {
@@ -353,6 +399,7 @@ account
     if (start.item) await openItem(start.item, null, true);
     // A signed-out visitor keeps the fragment: passkey sign-in reloads the page and lands here.
     else if (start.connect) await openConnect(true, start.link);
+    else if (start.admin) await openAdmin(true);
     else if (start.search) await openSearch(true);
     indicator(true);
   })

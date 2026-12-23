@@ -715,9 +715,12 @@ async function phones({ browser, origin, state, vodOnly, shots }) {
       await page.goto(origin);
       await page.locator("#grid").waitFor();
       await page.locator('[data-tab="Account"]:visible').first().tap();
-      await page.locator("#users .row, #users > *").first().waitFor();
+      await page.locator('[data-ui="admin-entry"]').waitFor();
       await check(page, vp, "settings");
-      await typing(page, vp, "#newname", "settings-new-user");
+      await page.locator('[data-ui="admin-entry"]').tap();
+      await page.locator("#users .row, #users > *").first().waitFor();
+      await check(page, vp, "admin");
+      await typing(page, vp, "#newname", "admin-new-user");
       await page.goto(origin + "/#/connect");
       await page.locator('[data-ui="connect"]').waitFor();
       await check(page, vp, "connect");
@@ -875,7 +878,7 @@ async function crowdedPickers({ browser, origin, state }) {
     await page.route("**/QuickConnect/Authorize", (route) => (seen.approve.push(route.request().postDataJSON()), route.fulfill({ json: true })));
     await page.route("**/account/passwords", (route) => {
       seen.passwords.push(route.request().postDataJSON());
-      return route.fulfill({ json: { id: "p1", Password: "ABCD-EFGH-JKMN-PQRS", username: "alice-005" } });
+      return route.fulfill({ json: { id: "p1", Password: "abc-def-ghj", username: "alice-005" } });
     });
     let inviteGate = null;
     await page.route("**/account/invites**", async (route) => {
@@ -900,10 +903,10 @@ async function crowdedPickers({ browser, origin, state }) {
     await page.locator('[data-ui="connect"]').waitFor();
     await page.fill("#code", "123456");
     const profile = page.locator('[data-ui="qc-profile"]');
-    await profile.locator('[data-ui="admin-only"]').getByText("Admin only").waitFor();
-    await profile.getByText("Only administrators can connect a TV for another user.").waitFor();
+    await profile.locator('[data-ui="admin-only"]').getByText("Admin").waitFor();
+    await profile.getByText("Choose which account this TV signs in to.").waitFor();
     assert.equal(await profile.locator('[data-ui="qc-profile-option"]').count(), 0);
-    assert.equal(await profile.locator('[data-ui="user-pill"]').textContent(), "You · " + me.Name + "Administrator");
+    assert.equal(await profile.locator('[data-ui="user-pill"]').textContent(), "You · " + me.Name + "Admin");
     const search = profile.locator('[data-ui="user-search"]');
     assert.equal(await search.getAttribute("role"), "combobox");
     assert.equal(await search.getAttribute("aria-autocomplete"), "list");
@@ -947,7 +950,7 @@ async function crowdedPickers({ browser, origin, state }) {
     await page.getByRole("tab", { name: "App Password" }).click();
     const owner = page.locator('[data-ui="owner"]');
     await owner.locator('[data-ui="admin-only"]').waitFor();
-    await owner.getByText("Only administrators can create an app password for another user.").waitFor();
+    await owner.getByText("Choose which account this app password belongs to.").waitFor();
     assert.ok(await page.locator("#owner").isHidden());
     const ownerSearch = owner.locator('[data-ui="user-search"]');
     // With a label filled the form is valid, so only the combobox stops Enter from minting for the old owner.
@@ -965,7 +968,10 @@ async function crowdedPickers({ browser, origin, state }) {
     await tidy("app password");
     await page.locator("#creds").getByRole("button", { name: "Done" }).click();
 
-    // Invite: nothing is minted until the admin picks someone; switching or cancelling revokes it.
+    // Admin portal: invites and the 1,000-user list live separately from the viewer.
+    await page.goto(origin + "/#/admin");
+    await page.locator('[data-ui="admin"]').waitFor();
+    assert.ok(await page.locator('[data-ui="nav"]').isHidden());
     await page.locator('[data-ui="invite-open"]').click();
     const sheet = page.locator('[data-ui="invite"]');
     await sheet.locator('[data-ui="admin-only"]').waitFor();
@@ -1002,9 +1008,7 @@ async function crowdedPickers({ browser, origin, state }) {
     for (let i = 0; i < 20 && seen.revoked.length < 3; i++) await page.waitForTimeout(50);
     assert.deepEqual(seen.revoked.map((u) => u.split("/").pop()), ["inv1", "inv2", "inv3"]);
 
-    // Account → Users: a count, a search box and pages of 25.
-    await page.goto(origin + "/");
-    await page.click('[data-tab="Account"]');
+    // Admin → Users: a count, a search box and pages of 25.
     await page.locator("#usersTitle").getByText("Users · 1,000").waitFor();
     const rows = page.locator("#users .row");
     await page.waitForFunction(() => document.querySelectorAll("#users .row").length === 25);
@@ -1014,7 +1018,7 @@ async function crowdedPickers({ browser, origin, state }) {
     assert.equal(await page.locator('[data-ui="users-search"]').getAttribute("placeholder"), "Search 1,000 users…");
     await page.fill('[data-ui="users-search"]', "alice-74");
     await page.waitForFunction(() => document.querySelectorAll("#users .row").length === 10);
-    assert.match(await rows.first().textContent(), /^alice-740 · No cap/);
+    assert.match(await rows.first().textContent(), /^alice-740Standard/);
     assert.ok(await page.locator('[data-ui="users-more"]').isHidden());
     assert.ok(seen.lookups.some((q) => q === "q=alice-74&limit=25&offset=0"));
     assert.deepEqual(errors, []);
@@ -2062,12 +2066,15 @@ async function test() {
     if (!process.env.VOD_ONLY)
       await liveGuide({ browser, origin, state: await page.context().storageState() });
     await page.click('[data-tab="Account"]');
+    await page.click('[data-ui="admin-entry"]');
+    await page.locator('[data-ui="admin"]').waitFor();
+    assert.ok(await page.locator('[data-ui="nav"]').isHidden());
     if (process.env.VOD_ONLY) {
       await page.locator("#scan").waitFor();
       for (const selector of ['[data-tab="Live"]', "#refresh", "#check", "#status"])
         assert.ok(await page.locator(selector).isHidden());
       assert.deepEqual(liveRequests, []);
-      // Admin sessions render without Live TV: report a VOD session, then reopen Account.
+      // Admin sessions render without Live TV: report a VOD session, then reopen Admin.
       const blue = await page.request
         .get(origin + "/Items?Recursive=true&SearchTerm=Blue")
         .then((r) => r.json());
@@ -2075,8 +2082,8 @@ async function test() {
         data: { ItemId: blue.Items.find((i) => i.Name === "Blue").Id, PositionTicks: 0 },
       });
       assert.equal(progress.status(), 204);
-      await page.click('[data-tab="Movie"]');
-      await page.click('[data-tab="Account"]');
+      await page.click('[data-ui="admin-back"]');
+      await page.click('[data-ui="admin-entry"]');
       await page.locator("#sessions").getByText(/Playing Blue/).waitFor();
       assert.ok(await page.locator("#status").isHidden());
       assert.deepEqual(liveRequests, []);
@@ -2102,10 +2109,15 @@ async function test() {
     await page.fill("#newname", "Viewer");
     await page.fill("#cap", "13");
     await page.click("#user button");
-    await page
-      .locator("#users")
-      .getByText(/Viewer/)
-      .waitFor();
+    const viewerRow = page.locator("#users .user-row").filter({ hasText: "Viewer" });
+    await viewerRow.waitFor();
+    // Grant and revoke admin right from the Admin portal.
+    await viewerRow.getByRole("button", { name: "Make admin" }).click();
+    await page.getByText("Viewer is now an admin.").waitFor();
+    await viewerRow.getByRole("button", { name: "Remove admin" }).click();
+    await page.getByText("Removed admin access from Viewer.").waitFor();
+    // Return to Account before opening the Connect a TV hub.
+    await page.click('[data-ui="admin-back"]');
     // App passwords and devices live in the Connect a TV hub.
     await page.locator('[data-ui="connect-entry"]:visible').first().click();
     await page.locator('[data-ui="connect"]').waitFor();
@@ -2115,7 +2127,7 @@ async function test() {
     await page.fill("#label", "Test screen");
     await page.click('[data-ui="app-password-create"]');
     await page.waitForFunction(() =>
-      /^[A-HJKMNP-Z2-9]{4}(-[A-HJKMNP-Z2-9]{4}){3}$/.test(
+      /^[a-hjkmnp-z2-9]{3}(-[a-hjkmnp-z2-9]{3}){2}$/.test(
         document.querySelector("#generated")?.textContent ?? "",
       ),
     );
@@ -2176,7 +2188,9 @@ async function test() {
       [],
     );
     await page.click('[data-tab="Account"]');
+    await page.click('[data-ui="admin-entry"]');
     await page.getByText(/0 viewers/).waitFor();
+    await page.click('[data-ui="admin-back"]');
     const channels = await page.request
       .get(origin + "/LiveTv/Channels")
       .then((r) => r.json());
@@ -2226,8 +2240,8 @@ async function test() {
     assert.ok(await preview.isHidden());
     await page.fill("#code", qc.Code);
     await preview.waitFor();
-    // A small household keeps one-tap chips under an explicit Admin only label.
-    await page.locator('[data-ui="qc-profile"] [data-ui="admin-only"]').getByText("Admin only").waitFor();
+    // A small household keeps one-tap chips under an explicit Admin label.
+    await page.locator('[data-ui="qc-profile"] [data-ui="admin-only"]').getByText("Admin").waitFor();
     assert.equal(await page.locator('[data-ui="qc-profile-option"]').count(), 2);
     assert.equal(await page.locator('[data-ui="qc-profile"] [data-ui="user-search"]').count(), 0);
     await page

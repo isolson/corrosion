@@ -1,7 +1,7 @@
 import { $, api, button, message, on } from "./api.js";
 import { errorState, h, icon } from "./ui.js";
 import { stop } from "./player.js";
-import { MANY, mountQuickConnect, roleText, usersTotal } from "./connect.js";
+import { MANY, mountQuickConnect, openInvite, roleText, setConnectData, usersTotal } from "./connect.js";
 
 // WebAuthn registration for invites, "Add passkey" and first-boot setup. `options` is the server's
 // PublicKeyCredentialCreationOptions wrapper ({ publicKey }).
@@ -140,14 +140,14 @@ export async function signIn(token) {
   const info = await api("/auth/invite/inspect", "POST", { token }).catch(() => null);
   if (!info?.username)
     return redeem([
-      h("h1", { text: "Invite unavailable" }),
-      h("p", { class: "sheet-sub", text: "This invite has expired or was already used." }),
+      h("h1", { text: "Invite expired" }),
+      h("p", { class: "sheet-sub", text: "This invite link has expired or was already used. Ask an administrator for a new one." }),
       h("button", { class: "btn glass fx wide", onclick: () => signIn() }, icon("back"), "Back to sign in"),
     ]);
   redeem([
     h("span", { class: "avatar big", "aria-hidden": "true", text: info.username.slice(0, 1).toUpperCase() }),
-    h("h1", { text: "You're invited" }),
-    h("p", { class: "sheet-sub", text: info.username + ", create a passkey to sign in on this device." }),
+    h("h1", { text: "Welcome, " + info.username }),
+    h("p", { class: "sheet-sub", text: "Create a passkey to sign in to Corrosion on this device." }),
     h(
       "button",
       {
@@ -268,22 +268,69 @@ async function sessions() {
     );
 }
 // Up to MANY users: the whole list. More: search and "Show more" pages from /account/users.
+const PRIMARY_ADMIN = "fe33aa1c45244eff8b212fe6dbd319cb";
 const PAGE = 25;
 let usersSeq = 0,
   usersLoaded = 0,
-  usersTimer;
+  usersTimer,
+  currentAdmin = null;
 function userRow(u) {
-  row(
-    "users",
-    u.Name + " · " + roleText(u),
-    u.Policy.IsAdministrator
-      ? null
-      : async () => {
-          if (confirm("Remove this user and their devices?")) {
-            await api("/account/users/" + u.Id, "DELETE");
-            await account();
-          }
-        },
+  const me = currentAdmin;
+  const locked = u.Id === PRIMARY_ADMIN || u.Id === me?.Id;
+  const isAdmin = !!u.Policy?.IsAdministrator;
+  const actions = h(
+    "div",
+    { class: "row-actions" },
+    h(
+      "button",
+      {
+        type: "button",
+        class: "btn glass small fx",
+        data: { ui: "user-invite" },
+        onclick: (e) => openInvite(e.currentTarget, u).catch((err) => message(err.message, true)),
+      },
+      icon("userplus"),
+      "Invite",
+    ),
+    !locked
+      ? button(
+          isAdmin ? "Remove admin" : "Make admin",
+          async () => {
+            await api("/account/users/" + u.Id + "/admin", "POST", { admin: !isAdmin });
+            message(isAdmin ? "Removed admin access from " + u.Name + "." : u.Name + " is now an admin.");
+            await refreshAdmin();
+          },
+          "btn glass small fx",
+          icon(isAdmin ? "ban" : "key"),
+        )
+      : null,
+    !locked
+      ? button(
+          "Remove",
+          async () => {
+            if (confirm("Remove " + u.Name + " and sign out all their devices?")) {
+              await api("/account/users/" + u.Id, "DELETE");
+              message("Removed " + u.Name + ".");
+              await refreshAdmin();
+            }
+          },
+          "btn glass small fx",
+          icon("trash"),
+        )
+      : null,
+  );
+  $("users").append(
+    h(
+      "div",
+      { class: "row user-row", data: { ui: "user-row" } },
+      h(
+        "div",
+        { class: "row-info" },
+        h("strong", { text: u.Name }),
+        h("span", { class: "row-role", text: roleText(u) }),
+      ),
+      actions,
+    ),
   );
 }
 async function loadUsers(reset) {
@@ -310,13 +357,21 @@ export async function accountData() {
   return api("/account");
 }
 export async function renderAccount(d) {
-  const { User, Users } = d;
+  const { User } = d;
   $("username").textContent = User.Name;
+  $("account").querySelector(".account-head .meta").textContent = User.Policy?.IsAdministrator ? "Signed in · Admin" : "Signed in";
   document.querySelector(".avatar").textContent = User.Name.slice(
     0,
     1,
   ).toUpperCase();
   mountQuickConnect($("accountQc"), d);
+  $("adminEntry").hidden = !User.Policy?.IsAdministrator;
+}
+export async function renderAdmin(d) {
+  const { User, Users } = d;
+  currentAdmin = User;
+  setConnectData(d);
+  $("adminWho").textContent = "Signed in as " + User.Name;
   const total = usersTotal(d);
   const many = User.Policy.IsAdministrator && total > MANY;
   $("usersTitle").textContent = "Users · " + total.toLocaleString();
@@ -328,16 +383,13 @@ export async function renderAccount(d) {
   $("users").replaceChildren();
   if (many) await loadUsers(true);
   else Users.forEach(userRow);
-  $("operator").hidden = !User.Policy.IsAdministrator;
-  if (User.Policy.IsAdministrator) {
-    // Without Live TV access the guide controls would only answer 403.
-    if (User.Policy.EnableLiveTvAccess === false)
-      for (const id of ["refresh", "check", "status"]) $(id).hidden = true;
-    else if (User.Policy.EnableLiveTvAccess) await status();
-    await sessions();
-  }
+  // Without Live TV access the guide controls would only answer 403.
+  if (User.Policy.EnableLiveTvAccess === false)
+    for (const id of ["refresh", "check", "status"]) $(id).hidden = true;
+  else if (User.Policy.EnableLiveTvAccess) await status();
+  await sessions();
 }
-export const account = async () => renderAccount(await accountData());
+const refreshAdmin = async () => renderAdmin(await accountData());
 
 on(
   $("user"),
@@ -346,7 +398,10 @@ on(
       Username: $("newname").value,
       MaxParentalRatingScore: $("cap").valueAsNumber,
     });
-    await account();
+    $("newname").value = "";
+    $("cap").value = "";
+    message("User saved.");
+    await refreshAdmin();
   },
   "submit",
 );

@@ -45,7 +45,7 @@ impl Invites {
                 let invite = Invite {
                     id: id(),
                     uid: uid.into(),
-                    expires: Utc::now() + chrono::Duration::minutes(15),
+                    expires: Utc::now() + chrono::Duration::hours(24),
                     registration: None,
                 };
                 let mut data = invite.metadata(user);

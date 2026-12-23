@@ -32,8 +32,8 @@ export const MANY = 8;
 export const usersTotal = (d = data) => d.UsersTotal ?? d.Users.length;
 const many = () => usersTotal() > MANY;
 export const roleText = (u) =>
-  u.Policy?.IsAdministrator ? "Administrator" : u.Policy?.MaxParentalRatingScore != null ? "Rating cap " + u.Policy.MaxParentalRatingScore : "No cap";
-const adminOnly = () => h("span", { class: "badge admin-only", data: { ui: "admin-only" }, text: "Admin only" });
+  u.Policy?.IsAdministrator ? "Admin" : u.Policy?.MaxParentalRatingScore != null ? "Rating limit " + u.Policy.MaxParentalRatingScore : "Standard";
+const adminOnly = () => h("span", { class: "badge admin-only", data: { ui: "admin-only" }, text: "Admin" });
 const count = (n) => n.toLocaleString();
 const whoText = (u) => (u.Id === data.User.Id ? "You · " + u.Name : u.Name);
 // Calls `run` 150 ms after the last change; a slower, older response never overwrites a newer one.
@@ -319,7 +319,7 @@ function show(tv) {
   qcPicker = null;
   if (admin()) {
     qcPicker = userPicker({
-      label: "Approve as",
+      label: "Sign in as",
       selected: data.User,
       chip: (u, on, pick) =>
         h(
@@ -331,8 +331,8 @@ function show(tv) {
         ),
     });
     ui.profile.replaceChildren(
-      h("div", { class: "picker-head" }, h("span", { class: "qc-profile-label", text: "Approve as" }), adminOnly()),
-      h("p", { class: "admin-note", text: "Only administrators can connect a TV for another user." }),
+      h("div", { class: "picker-head" }, h("span", { class: "qc-profile-label", text: "Sign in as" }), adminOnly()),
+      h("p", { class: "admin-note", text: "Choose which account this TV signs in to." }),
       qcPicker.el,
     );
   }
@@ -494,7 +494,7 @@ function creds(pw) {
   const badge = h("p", { class: "status", data: { ui: "connect-status", state: "waiting" } }, h("i", { class: "pulse" }), h("span", { text: "Waiting for device…" }));
   const box = $("creds");
   box.replaceChildren(
-    h("p", { class: "pane-help", text: "In your app, add a Jellyfin server using these three details." }),
+    h("p", { class: "pane-help", text: "In your app, sign in to a Jellyfin server with these details." }),
     copyRow("Server URL", location.origin),
     copyRow("Username", pw.username || data.User.Name),
     copyRow("App Password", pw.Password, "generated"),
@@ -518,7 +518,7 @@ function creds(pw) {
         $("generated").dataset.used = "";
         $("generated").closest(".copy-field").querySelector("button")?.remove();
       } else if (Date.now() - started > 60000)
-        badge.querySelector("span").textContent = "Still waiting? Check the Server URL on the TV.";
+        badge.querySelector("span").textContent = "Still waiting? Check that the Server URL matches on the TV.";
     } catch {
       /* keep waiting */
     }
@@ -558,22 +558,22 @@ function closeSheet() {
   if (opener?.isConnected) opener.focus({ preventScroll: true });
 }
 let opening = false;
-async function openInvite(opener) {
+export async function openInvite(opener, preselect = null) {
   // One invite at a time: ignore taps while the sheet is open or an invite is being created.
   if (sheet || opening) return;
   opening = true;
   try {
-    await mountInvite(opener);
+    await mountInvite(opener, preselect);
   } finally {
     opening = false;
   }
 }
-async function mountInvite(opener) {
+async function mountInvite(opener, preselect = null) {
   // Many users: nobody is preselected and no invite exists until the admin picks someone.
   const others = data.Users.filter((u) => u.Id !== data.User.Id);
-  let target = many() ? null : others[0] || data.User,
+  let target = preselect || (many() ? null : others[0] || data.User),
     current = null;
-  const title = h("h2", { id: "inviteTitle", text: "Invite someone" });
+  const title = h("h2", { id: "inviteTitle", text: "Invite a user" });
   const tile = h("div", { class: "qr-tile", data: { ui: "invite-qr" } });
   const link = h("p", { class: "invite-link", data: { ui: "invite-link" } });
   const foot = h("p", { class: "invite-foot" });
@@ -586,7 +586,7 @@ async function mountInvite(opener) {
     onPick: (u) => ((target = u), make()),
     chip: (u, on, pick) => h("button", { type: "button", class: "chip fx", "aria-pressed": on, onclick: pick }, icon("user"), u.Name),
   });
-  const note = h("p", { class: "admin-note", text: "Only administrators can invite someone or pick who the invite is for." });
+  const note = h("p", { class: "admin-note", text: "Send this one-time link so they can create a passkey and sign in." });
   const body = h(
     "div",
     { class: "sheet-body" },
@@ -623,7 +623,7 @@ async function mountInvite(opener) {
       tile.classList.remove("loading");
       link.textContent = location.host + "/#invite=" + made.token.slice(0, 5) + "…" + made.token.slice(-4);
       const at = new Date(made.expires_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
-      foot.textContent = "Single use · expires in 15 minutes (" + at + ")";
+      foot.textContent = "Single-use link · expires in 24 hours (" + at + ")";
     } catch (err) {
       closeSheet();
       message(err.message, true);
@@ -635,7 +635,7 @@ async function mountInvite(opener) {
     setTimeout(() => copy.isConnected && copy.replaceChildren(icon("copy"), "Copy link"), 1500);
   });
   share.addEventListener("click", () => {
-    const text = "Join our home cinema on Corrosion: " + url();
+    const text = "You're invited to Corrosion. Open this link to set up your passkey: " + url();
     if (navigator.share) navigator.share({ title: "Corrosion invite", text, url: url() }).catch(() => {});
     else location.href = "mailto:?subject=" + encodeURIComponent("Corrosion invite") + "&body=" + encodeURIComponent(text);
   });
@@ -666,9 +666,9 @@ async function mountInvite(opener) {
     if (!current) return;
   } else {
     copy.disabled = share.disabled = true;
-    tile.replaceChildren(h("span", { class: "qr-empty", text: "Pick who the invite is for." }));
+    tile.replaceChildren(h("span", { class: "qr-empty", text: "Choose a user to create an invite link." }));
     link.textContent = "";
-    foot.textContent = "Search " + count(usersTotal()) + " users, then share the single-use link.";
+    foot.textContent = "Search " + count(usersTotal()) + " users to create a single-use invite link.";
   }
   // Listen only once the sheet is mounted, so a failed creation cannot leak the key handler.
   document.addEventListener("keydown", onKey, true);
@@ -815,6 +815,9 @@ devicesRow.addEventListener("click", () => {
 });
 $("devices").addEventListener("animationend", () => $("devices").classList.remove("fade-in"));
 
+export function setConnectData(d) {
+  data = d;
+}
 export function mountQuickConnect(slot, d) {
   data = d;
   if ($("qcCard").parentElement !== slot) slot.append($("qcCard"));
@@ -841,7 +844,6 @@ export function renderConnect(d) {
         onPick: (u) => owner.replaceChildren(new Option(u.Name, u.Id, true, true)),
       }).el,
     );
-  $("inviteRow").hidden = !admin();
   devicesRow.setAttribute("aria-expanded", "false");
   $("devices").hidden = true;
   renderDevices(d.Devices);

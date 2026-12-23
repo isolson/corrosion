@@ -34,6 +34,20 @@ public final class PlaybackCoordinator {
             trackPendingLiveTeardown(closeTask, unregistering: nil)
         }
     }
+    #if os(macOS)
+    // Keep the first tune serialized too. An abandoned PlaybackInfo reply
+    // still owns a server slot until its lease has been explicitly closed.
+    private var presenting = false
+    private(set) var cancelled = false
+    func beginPresentation() -> Bool {
+        guard !presenting, screen == nil else { return false }
+        presenting = true
+        cancelled = false
+        return true
+    }
+    func cancelPresentation() { if presenting { cancelled = true } }
+    func endPresentation() { presenting = false }
+    #endif
     /// Bumped when playback ends so lists refresh resume state.
     public var generation = 0
     private var liveTeardowns: [UUID: @MainActor () async -> Void] = [:]
@@ -141,8 +155,13 @@ public struct RootView: View {
             case .signedOut:
                 SignInView(session: session)
             case .signedIn(let account):
+                #if os(macOS)
+                MacShell(account: account)
+                    .id(account.stored.accountKey)
+                #else
                 MainTabs(account: account)
                     .id(account.stored.accountKey)
+                #endif
             }
             ToastView(toast: $session.toast)
         }
@@ -332,9 +351,7 @@ struct PlayerPresentationModifier: ViewModifier {
     func body(content: Content) -> some View {
         @Bindable var playback = playback
         #if os(macOS)
-        content.sheet(item: $playback.screen) { screen in
-            PlayerScreen(screen: screen).frame(minWidth: 960, minHeight: 540)
-        }
+        content
         #else
         content.fullScreenCover(item: $playback.screen) { screen in
             PlayerScreen(screen: screen)
@@ -403,12 +420,19 @@ enum Navigation {
     }
 
     static func play(_ item: Item, account: SessionModel.Account, session: SessionModel, playback: PlaybackCoordinator, fromStart: Bool = false) async {
+        #if os(macOS)
+        guard playback.beginPresentation() else { return }
+        defer { playback.endPresentation() }
+        #endif
         do {
             guard let screen = try await negotiatePlay(item, account: account, fromStart: fromStart) else {
                 guard session.account?.stored.accountKey == account.stored.accountKey else { return }
                 session.toast = Toast("No episodes available.")
                 return
             }
+            #if os(macOS)
+            guard !playback.cancelled else { return }
+            #endif
             guard session.account?.stored.accountKey == account.stored.accountKey else { return }
             playback.screen = screen
         } catch {
@@ -418,8 +442,18 @@ enum Navigation {
     }
 
     static func tune(_ channel: Item, channels: [Item], account: SessionModel.Account, session: SessionModel, playback: PlaybackCoordinator) async {
+        #if os(macOS)
+        guard playback.beginPresentation() else { return }
+        defer { playback.endPresentation() }
+        #endif
         do {
             let tune = try await account.client.tune(channel)
+            #if os(macOS)
+            if playback.cancelled {
+                await Task { try? await account.client.closeLiveStream(tune.leaseId) }.value
+                return
+            }
+            #endif
             guard session.account?.stored.accountKey == account.stored.accountKey else {
                 await Task { try? await account.client.closeLiveStream(tune.leaseId) }.value
                 return

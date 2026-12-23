@@ -18,6 +18,7 @@ One SwiftUI codebase, three app targets, direct play through the system player. 
 swift build                          # kit, UI and the macOS app
 ./scripts/test.sh                    # swift test; adds the Command Line Tools' Swift Testing paths when Xcode is absent
 ./scripts/test.sh --filter E2ETests  # real-server journeys; needs `cargo build` first (see ../e2e/README.md)
+./scripts/check-mac-sandbox.sh       # XcodeGen, sandbox, privacy strings and linked APIs
 swift run CorrosionMac               # the Mac app from the package, unsigned
 ```
 
@@ -54,11 +55,32 @@ A session saved on one device appears on the person's other Apple devices throug
 
 | | Apple TV | iPhone and iPad | Mac |
 |---|---|---|---|
-| Navigation | Top tab bar ending in Search, Settings behind a gear in the top-trailing corner. Borderless lockups with the system highlight; season tabs select on focus. Only the focused button is white and it lifts with a shadow; labels never wrap; Start Over, Watched and Favorite are round glyphs that open into labeled pills on focus | Bottom tabs on iPhone, sidebar on iPad | Sidebar window, hover physics |
-| VOD player | `AVPlayerViewController` with title and Info metadata and a Subtitles menu, full-screen cover | System `VideoPlayer`, Subtitles menu over it | System player in a sheet with Close |
+| Navigation | Top tab bar ending in Search, Settings behind a gear in the top-trailing corner. Borderless lockups with the system highlight; season tabs select on focus. Only the focused button is white and it lifts with a shadow; labels never wrap; Start Over, Watched and Favorite are round glyphs that open into labeled pills on focus | Bottom tabs on iPhone, sidebar on iPad | Top tabs, trackpad focus in fullscreen |
+| VOD player | `AVPlayerViewController` with title and Info metadata and a Subtitles menu, full-screen cover | System `VideoPlayer`, Subtitles menu over it | In-window player with a focusable HUD in Couch Mode |
 | Live TV guide | Time grid: channels down, 30-minute slots across, muted preview of the focused channel after 2 s | Channel cards | Channel cards |
 | Foldable iPhone | — | Clamshell (iOS 27.1+): video on the upper half; the lower half holds scrubber, transport, captions, audio, speed, AirPlay, chapters and episodes, or the Live TV channel list | — |
 | Live TV | Custom HUD: the first swipe or D-pad press up/down reveals a channel picker, later swipes step it and it tunes 1.2 s after the last one (click tunes at once), swipe left or right opens the Guide drawer, hold Select for the last channel, Play/Pause. In the drawer, Full guide or moving left past its edge expands the time grid. Menu steps back: picker, full guide to drawer, drawer, then the player | Swipe up/down zaps, swipe left opens the Guide | ↑/↓ zap, Space pauses, G guide, L last channel, Esc closes |
+
+## Mac Couch Mode
+
+Sign in first. Enter fullscreen to hide the cursor and navigate by focus. To use the same controls in a window, turn on **Settings → Trackpad → Couch Mode outside fullscreen**. Preferences belong to the current macOS user. A restricted account can use the keyboard on screen without Accessibility permission or an administrator password.
+
+| Trackpad gesture | Result |
+|---|---|
+| Swipe one finger | Move focus. Flick to cross a shelf. During playback, swipe horizontally to seek 10 seconds (one second with the progress bar focused) or vertically to change live channels. |
+| Click one finger | Select the highlighted control. With the player controls hidden, toggle playback. |
+| Tap two fingers | Go back. Dismiss input, clear a filter, close the guide or exit playback. |
+| Click two fingers | Play or pause, including while the guide is open. |
+| Swipe two fingers left or right | Toggle the live guide or recall the previous channel. |
+| Swipe two fingers up or down | Adjust player volume only after enabling it under Trackpad. Leave it off for external volume and TV control. The app then posts public local distributed notifications (`userInfo: nil`) that a separate utility can listen for: `io.github.isolson.corrosion.volumeGesture` (`up` or `down`), `io.github.isolson.corrosion.tvWake` (when Couch Mode activates, playback starts, or Home is triggered), `io.github.isolson.corrosion.tvStandby`, and `io.github.isolson.corrosion.tvPowerQuery`. When a utility replies on `io.github.isolson.corrosion.tvPowerStatus` (`on`, `standby`, `waking`, `entering-standby`, or `unknown`), Settings displays TV status with Wake TV and TV standby actions. |
+| Force click or tap three fingers | Start on-device voice search or filter Live TV. |
+| Click three fingers | Return to Movies and release playback. |
+| Tap four fingers | Open the keyboard. Select the search field for the same keyboard. |
+| Click four fingers | Switch between the clickpad and the normal pointer. |
+
+Use the bundled Mac app for voice. Approve Microphone and Speech Recognition for the viewing account if allowed. Corrosion opens the keyboard when a mic, permission or local recognition is unavailable. The bare SwiftPM executable also takes this path. Back cancels listening. The app does not send audio to the media server. Search text uses the same hints request as typed text.
+
+The app handles events delivered to its active window. System gestures and account restrictions can reserve some trackpad gestures. Switching apps, opening a sheet or leaving fullscreen restores the pointer. The arrow keys, Return, Space, Escape, G, L and / remain available.
 
 ## Verification status
 
@@ -66,4 +88,4 @@ A session saved on one device appears on the person's other Apple devices throug
 |---|---|
 | tvOS | Compiles for device and Simulator with Xcode 26.3 (tvOS 26.2 SDK) and Xcode 27.3 (tvOS 27.3 SDK). Kit and UI tests pass on the tvOS 26.2 and 27.3 Simulators. Installs, signs and launches on an Apple TV 4K (AppleTV6,2) on tvOS 27. |
 | iOS | Compiles for device with Xcode 27.3 (iOS 27.3 SDK). Not yet run on an iPhone. |
-| macOS | `swift build` and all 77 tests, E2E included, pass on macOS 27.3. The E2E live-window test needs `ffmpeg` on the host. A macOS 15 host compiles the tests but cannot load them, because the deployment target is macOS 26. |
+| macOS | `swift build` and local tests, E2E included, pass on macOS 27.3. The E2E live-window test needs `ffmpeg` on the host. A macOS 15 host compiles the tests but cannot load them, because the deployment target is macOS 26. |

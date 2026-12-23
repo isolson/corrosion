@@ -4,14 +4,38 @@ import SwiftUI
 struct SettingsView: View {
     var account: SessionModel.Account
     @Environment(SessionModel.self) private var session
+    #if os(macOS)
+    @Environment(\.couch) private var remote
+    @AppStorage("couchMode") private var couchMode = false
+    @AppStorage("trackpadVolume") private var trackpadVolume = false
+    #endif
     @State private var refreshing = false
 
     private let languages: [(String?, String)] = [(nil, "Off"), ("eng", "English"), ("spa", "Spanish"), ("fra", "French"), ("deu", "German"), ("por", "Portuguese"), ("jpn", "Japanese")]
+
+    #if os(macOS)
+    private func remoteToggle(_ title: String, _ value: Binding<Bool>) -> some View {
+        Button { value.wrappedValue.toggle() } label: {
+            Label(title, systemImage: value.wrappedValue ? "checkmark.square.fill" : "square")
+        }
+    }
+    #endif
 
     var body: some View {
         @Bindable var session = session
         NavigationStack {
             Form {
+                #if os(macOS)
+                Section("Trackpad") {
+                    remoteToggle("Couch Mode outside fullscreen", $couchMode)
+                    remoteToggle("Two-finger volume in Corrosion", $trackpadVolume)
+                    if !trackpadVolume, let status = remote?.externalTVStatus {
+                        LabeledContent("TV", value: status.label).readOnlyRow()
+                        Button { remote?.requestTVWake() } label: { Label("Wake TV", systemImage: "tv") }
+                        Button { remote?.requestTVStandby() } label: { Label("TV standby", systemImage: "moon") }
+                    }
+                }
+                #endif
                 Section("Account") {
                     LabeledContent("Signed in as", value: account.user.name).readOnlyRow()
                     LabeledContent("Server", value: account.client.host).readOnlyRow()
@@ -27,12 +51,22 @@ struct SettingsView: View {
                     Button(role: .destructive) { session.signOut() } label: { Label("Sign out", systemImage: "rectangle.portrait.and.arrow.right") }
                 }
                 Section("Playback") {
+                    #if os(macOS)
+                    remoteToggle("Play next episode automatically", $session.settings.autoplayNextEpisode)
+                    Button {
+                        let current = languages.firstIndex { $0.0 == session.settings.preferredSubtitleLanguage } ?? 0
+                        session.settings.preferredSubtitleLanguage = languages[(current + 1) % languages.count].0
+                    } label: {
+                        Text("Subtitles · " + (languages.first { $0.0 == session.settings.preferredSubtitleLanguage }?.1 ?? "Off"))
+                    }
+                    #else
                     Toggle("Play next episode automatically", isOn: $session.settings.autoplayNextEpisode)
                     Picker("Subtitles", selection: $session.settings.preferredSubtitleLanguage) {
                         ForEach(languages, id: \.0) { code, name in
                             Text(name).tag(code)
                         }
                     }
+                    #endif
                 }
                 Section("Connect another TV") {
                     Text("On the TV, choose Connect with a code. On your phone, open \(account.client.connectAddress) and enter it.")
@@ -63,6 +97,17 @@ struct SettingsView: View {
                     LabeledContent("This device", value: session.identity.deviceName).readOnlyRow()
                 }
             }
+            #if os(macOS)
+            .remoteStyle(CardButtonStyle())
+            .onAppear { remote?.queryTVPower() }
+            .onChange(of: trackpadVolume) { _, inApp in
+                if inApp {
+                    remote?.externalTVStatus = nil
+                } else {
+                    remote?.queryTVPower()
+                }
+            }
+            #endif
             #if !os(tvOS)
             .formStyle(.grouped)
             .scrollContentBackground(.hidden)

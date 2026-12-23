@@ -85,6 +85,12 @@ All list requests omit `UserId`; the token identifies the user. Pages: `StartInd
 6. Reporting: `POST /Sessions/Playing`, `POST /Sessions/Playing/Progress` every 15 s and on pause or seek, `POST /Sessions/Playing/Stopped` on exit, each with `{ItemId, PositionTicks, PlaySessionId, MediaSourceId, IsPaused}`. The server marks an item played at 90 %. Resume starts at `UserData.PlaybackPositionTicks`.
 7. Episodes auto-advance to the next episode in series order (season, then episode number). A setting turns this off.
 
+### Mac trackpad controls
+
+[Mac Couch Mode](../clients/apple/README.md#mac-couch-mode) uses AppKit events in the signed-in window. Fullscreen enables it automatically. The player overlays the browser in that window so system sheets can release the cursor. Live zaps and recall share the same serialized lease handling as keyboard commands. An IOKit display assertion follows AVPlayer’s playing state.
+
+Voice input requires local Speech recognition. Partial and final results update the same query as the in-app keyboard. A restricted account can use the keyboard when microphone or Speech access is blocked. Player volume gestures default to off.
+
 ## 6. Live TV
 
 1. Guide: `GET /LiveTv/Channels` (sorted by `Number`).

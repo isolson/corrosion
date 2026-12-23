@@ -127,6 +127,9 @@ final class LiveModel {
 
 struct LiveGuideView: View {
     var account: SessionModel.Account
+    #if os(macOS)
+    @Environment(\.couch) private var remote
+    #endif
     @State private var model: LiveModel
     @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
@@ -156,6 +159,16 @@ struct LiveGuideView: View {
             .background(Theme.canvas.ignoresSafeArea())
             .hideNavigationBar()
         }
+        #if os(macOS)
+        .onAppear {
+            remote?.attach($model.query)
+            remote?.clearFilter = {
+                guard !model.query.isEmpty || model.group != nil else { return false }
+                model.clearFilter()
+                return true
+            }
+        }
+        #endif
         .task(id: scenePhase) {
             guard scenePhase != .background else { return }
             while !Task.isCancelled {

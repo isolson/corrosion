@@ -92,6 +92,7 @@ final class LivePlayerModel {
     func row(for channelId: String) -> GuideRow? { rowsByChannelId[channelId] }
 
     func start() {
+        guard !stopped else { return }
         player.allowsExternalPlayback = true
         audio.start(
             isPlaying: { [weak self] in !(self?.paused ?? true) },
@@ -524,6 +525,9 @@ struct LivePlayerView: View {
     enum Focus: Hashable { case stage, drawer, expand }
     @FocusState private var focus: Focus?
     @FocusState private var drawerFocus: String?
+    #if os(macOS)
+    @Environment(\.couch) private var remote
+    #endif
     @State private var drawerQuery = ""
     @State private var clamshell: Clamshell?
     @State private var teardownToken: UUID?
@@ -568,7 +572,11 @@ struct LivePlayerView: View {
                 bannerView(banner).transition(.move(edge: .top).combined(with: .opacity))
             }
             if clamshell == nil, model.guideOpen {
-                guideDrawer.transition(.move(edge: .trailing))
+                guideDrawer
+                    #if os(macOS)
+                    .environment(\.remoteLayer, 11)
+                    #endif
+                    .transition(.move(edge: .trailing))
             }
             #if os(tvOS)
             if let target = model.surfTarget {
@@ -580,6 +588,9 @@ struct LivePlayerView: View {
             #endif
             if let error = model.error {
                 errorCard(error)
+                    #if os(macOS)
+                    .environment(\.remoteLayer, 12)
+                    #endif
             }
         }
         .animation(.easeInOut(duration: 0.25), value: model.hudVisible)
@@ -601,6 +612,13 @@ struct LivePlayerView: View {
         }
         .onChange(of: model.pip.isActive) { _, _ in
             model.handleBackgroundState(isBackgrounded: scenePhase == .background)
+        }
+        #endif
+        #if os(macOS)
+        .modifier(MacPlayback(player: model.player))
+        .onAppear {
+            remote?.player = handleRemote
+            remote?.unobstructed = { !model.hudVisible && !model.guideOpen && model.error == nil }
         }
         #endif
         .task {
@@ -632,6 +650,13 @@ struct LivePlayerView: View {
         }
         #endif
         .onChange(of: model.guideOpen) { _, open in
+            #if os(macOS)
+            if !open {
+                remote?.cancelInput()
+                remote?.field = remote?.browsingField
+            }
+            Task { @MainActor in remote?.focusDefault() }
+            #endif
             if open {
                 focus = .drawer
                 Task { @MainActor in drawerFocus = model.channel.id }
@@ -665,9 +690,43 @@ struct LivePlayerView: View {
         .modifier(StageInput(model: model, focus: $focus, close: close, stageBottom: clamshell?.band.minY))
     }
 
+    #if os(macOS)
+    private func handleRemote(_ action: RemoteAction) -> Bool {
+        guard let remote else { return false }
+        switch action {
+        case .back where model.guideOpen:
+            if !drawerQuery.isEmpty || model.drawerGroup != nil { drawerQuery = ""; model.drawerGroup = nil }
+            else { model.guideOpen = false }
+        case .home, .back: remote.leave(action, playback: playback) { await model.stop() }
+        case .guide: model.guideOpen.toggle()
+        case .voiceSearch, .keyboard, .search:
+            model.guideOpen = true
+            remote.attach($drawerQuery)
+            remote.input(action)
+        case .playPause: model.togglePause()
+        case .louder, .quieter: model.player.adjustVolume(action)
+        case .lastChannel: Task { await model.channelCommand(action) }
+        case .up, .down:
+            guard !model.guideOpen, model.error == nil else { return false }
+            Task { await model.channelCommand(action) }
+        case .left, .right:
+            guard !model.guideOpen else { return false }
+            model.showHUD()
+            return false
+        case .select where !model.hudVisible && !model.guideOpen && model.error == nil: model.togglePause()
+        default: return false
+        }
+        return true
+    }
+    #endif
+
     private func close() {
+        #if os(macOS)
+        remote?.leave(.back, playback: playback) { await model.stop() }
+        #else
         playback.screen = nil
         dismiss()
+        #endif
     }
 
     private var hud: some View {
@@ -702,6 +761,7 @@ struct LivePlayerView: View {
                 Button { Task { await model.zap(step: 1) } } label: { Image(systemName: "chevron.down") }.glassPillStyle().accessibilityLabel("Next channel")
                 Button { Task { await model.lastChannel() } } label: { Label("Last", systemImage: "arrow.uturn.backward") }.glassPillStyle()
                 Button { model.togglePause() } label: { Image(systemName: model.paused ? "play.fill" : "pause.fill") }.glassPillStyle()
+                    .remotePriority(2)
                     .accessibilityLabel(model.paused ? "Play" : "Pause")
                 Spacer()
                 Button { model.guideOpen.toggle() } label: { Label("Guide", systemImage: "list.bullet.rectangle") }.glassPillStyle()
@@ -867,6 +927,7 @@ struct LivePlayerView: View {
         .focused($drawerFocus, equals: row.channel.id)
         #else
         .cardStyle()
+        .remotePriority(current ? 3 : 1)
         #endif
         .id(row.channel.id)
     }
@@ -1111,7 +1172,7 @@ struct StageInput: ViewModifier {
             .onKeyPress(characters: .init(charactersIn: "lL")) { _ in
                 playerShortcut { Task { await model.lastChannel() } }
             }
-            .onContinuousHover { _ in model.showHUD() }
+            .onContinuousHover { phase in if case .active = phase { model.showHUD() } }
         #else
         content
             .onTapGesture { model.showHUD() }

@@ -161,6 +161,8 @@ targets:
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         LSMinimumSystemVersion: "26.0"
+        NSMicrophoneUsageDescription: Corrosion listens while you use voice search.
+        NSSpeechRecognitionUsageDescription: Corrosion transcribes searches on this Mac.
         LSApplicationCategoryType: public.app-category.entertainment
         ITSAppUsesNonExemptEncryption: false
         NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted Corrosion media server on your local network.
@@ -176,6 +178,7 @@ targets:
       path: Generated/macOS/Corrosion.entitlements
       properties:
         com.apple.security.app-sandbox: true
+        com.apple.security.device.audio-input: true
         com.apple.security.network.client: true
         com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)$(CFBundleIdentifier)
         # For native in-app passkeys without a browser sheet, add your server's host here

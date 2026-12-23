@@ -94,6 +94,9 @@ struct HomeView: View {
     @Environment(PlaybackCoordinator.self) private var playback
     @Environment(NavigationRouter.self) private var router
     @State private var model: HomeModel
+    #if os(macOS)
+    @Environment(\.couch) private var remote
+    #endif
     @State private var path = NavigationPath()
 
     init(tab: LibraryTab, account: SessionModel.Account) {
@@ -118,6 +121,9 @@ struct HomeView: View {
             }
             .hideNavigationBar()
         }
+        #if os(macOS)
+        .modifier(RemoteNavigation(path: $path))
+        #endif
         .task(id: playback.generation) {
             await reload()
         }
@@ -168,6 +174,7 @@ struct HomeView: View {
                     HeroView(slides: model.hero, client: account.client,
                              onPlay: { item in Task { await Navigation.play(item, account: account, session: session, playback: playback) } },
                              onInfo: { item in path.append(Route.item(item)) })
+                        .remotePriority(1)
                 }
                 if !model.upNext.isEmpty {
                     ShelfView(title: "Up Next", items: model.upNext) { item in

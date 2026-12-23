@@ -2071,7 +2071,7 @@ async function test() {
   let browser;
   try {
     browser = await chromium.launch({
-      args: ["--disable-background-networking"],
+      args: ["--disable-background-networking", "--mute-audio"],
     });
     const page = await browser.newPage({
       viewport: { width: 390, height: 844 },

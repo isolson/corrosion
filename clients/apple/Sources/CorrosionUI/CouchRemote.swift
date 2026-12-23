@@ -51,6 +51,7 @@ final class CouchRemote {
     @ObservationIgnored weak var playback: PlaybackCoordinator?
     @ObservationIgnored var pendingInput: RemoteAction?
     @ObservationIgnored let targets = NSHashTable<FocusTarget>.weakObjects()
+    @ObservationIgnored private var focusPending = false
     @ObservationIgnored private var speechTask: Task<Void, Never>?
     @ObservationIgnored private var repeatTask: Task<Void, Never>?
     @ObservationIgnored private var speech: any SpeechSource
@@ -275,11 +276,17 @@ final class CouchRemote {
         return all.filter { $0.layerIndex == layer }
     }
 
-    var scrubberFocused: Bool { current?.priority == 4 && current?.layerIndex == 10 }
+    var scrubberFocused: Bool {
+        guard let target = current else { return false }
+        return target.priority == 4 && target.layerIndex == 10
+    }
 
     private var current: FocusTarget? {
-        let choices = available
-        return choices.first { $0.id == selection } ?? preferred(choices)
+        current(in: available)
+    }
+
+    private func current(in choices: [FocusTarget]) -> FocusTarget? {
+        choices.first { $0.id == selection } ?? preferred(choices)
     }
 
     private func preferred(_ choices: [FocusTarget]) -> FocusTarget? {
@@ -287,6 +294,17 @@ final class CouchRemote {
             if $0.priority != $1.priority { return $0.priority > $1.priority }
             let a = $0.rect, b = $1.rect
             return a.maxY == b.maxY ? a.minX < b.minX : a.maxY > b.maxY
+        }
+    }
+
+    // A grid can attach many buttons in one layout pass. Resolve focus once after layout.
+    func scheduleFocus() {
+        guard !focusPending else { return }
+        focusPending = true
+        Task { @MainActor [weak self] in
+            guard let self else { return }
+            focusPending = false
+            focusDefault(force: false)
         }
     }
 
@@ -300,7 +318,8 @@ final class CouchRemote {
     }
 
     private func move(_ direction: RemoteAction) {
-        guard let from = current else { return }
+        let choices = available
+        guard let from = current(in: choices) else { return }
         let origin = from.rect
         let vertical = direction == .up || direction == .down
         func score(_ target: FocusTarget) -> CGFloat {
@@ -314,7 +333,6 @@ final class CouchRemote {
             if !vertical && (r.maxY < origin.minY || r.minY > origin.maxY) { return .infinity }
             return abs(forward) + cross * 0.65
         }
-        let choices = available
         if let next = choices.min(by: { score($0) < score($1) }), score(next).isFinite {
             next.choose()
         } else if !vertical && from.layerIndex == 10 {
@@ -355,7 +373,7 @@ final class FocusTarget: NSView {
     }
     override func viewDidMoveToWindow() {
         super.viewDidMoveToWindow()
-        Task { @MainActor [weak remote] in remote?.focusDefault(force: false) }
+        remote?.scheduleFocus()
     }
 }
 
@@ -368,7 +386,7 @@ private struct TargetView: NSViewRepresentable {
         let remote = view.remote
         remote?.targets.remove(view)
         if remote?.selection == view.id {
-            Task { @MainActor [weak remote] in remote?.focusDefault(force: false) }
+            remote?.scheduleFocus()
         }
         view.trigger = {}
         view.focus = {}

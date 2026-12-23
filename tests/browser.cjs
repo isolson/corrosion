@@ -398,9 +398,11 @@ async function composeRules({ browser, origin, state }) {
       start,
       end,
     );
+    const airingById = m.airingByChannel([{ ChannelId: "c1", Id: "first" }, { ChannelId: "c1", Id: "later" }]);
     const cells = (row) => row.cells.map((c) => [c.program?.Id ?? "gap", (c.end - c.start) / 60e3, c.continued]);
     const a = rows[0].cells[0];
     return {
+      indexed: [airingById.get("c1").Id, airingById.has("c2")],
       shuffles: ["2026-12-20|Action", "2026-12-21|Action", "2026-12-20|Science Fiction", "2026-12-20|Comédie"].map((seed) => m.shuffle(ids, seed).join(",")),
       shelves: shelves("2026-12-20"),
       again: JSON.stringify(shelves("2026-12-20")) === JSON.stringify(shelves("2026-12-20")),
@@ -419,6 +421,7 @@ async function composeRules({ browser, origin, state }) {
       names: ["US: ESPN", "USA | Nick Jr", "UK:BBC One", "USA NICK JR", "Peacock 1:", "US: "].map(m.displayName),
     };
   });
+  assert.deepEqual(r.indexed, ["first", false]);
   // Shared rank vectors (HomeComposer.rank, Android TV, server Seed): a new title takes its own spot.
   assert.deepEqual(r.ranks, ["13204314138053317407", "14845257111727424823", "9941058526492039250", "14087677454934409008"]);
   assert.deepEqual(r.drama, [

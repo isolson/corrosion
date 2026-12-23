@@ -1,4 +1,5 @@
 import { $, api, message } from "./api.js";
+import { airingByChannel } from "./compose.js";
 import { channelLogo, channelText, elapsed, h, icon, timeLeft } from "./ui.js";
 
 const player = $("player"),
@@ -347,14 +348,14 @@ function mediaFailed(mine, url) {
 // Series: resume an episode in progress, else the next unwatched one, else the first.
 export async function playSeries(series) {
   const [resume, next] = await Promise.all([
-    api("/UserItems/Resume"),
-    api("/Shows/NextUp"),
+    api("/UserItems/Resume?EnableChapters=false"),
+    api("/Shows/NextUp?EnableChapters=false"),
   ]);
   const mine = (e) => e.SeriesId === series.Id;
   const episode =
     resume.Items.find(mine) ||
     next.Items.find(mine) ||
-    (await api("/Shows/" + series.Id + "/Episodes")).Items[0];
+    (await api("/Shows/" + series.Id + "/Episodes?EnableChapters=false")).Items[0];
   if (!episode) throw Error("No episodes available.");
   return play(episode);
 }
@@ -513,7 +514,8 @@ function ensureLineup() {
     .then(([c, p]) => {
       if (lineup.length) return;
       lineup = c.Items;
-      programOf = (id) => p.Items.find((x) => x.ChannelId === id);
+      const airing = airingByChannel(p.Items);
+      programOf = (id) => airing.get(id);
       // Tuned straight from Search: the open deck or drawer was drawn before the lineup arrived.
       if (live && "open" in player.dataset) {
         if (deckOn()) renderDeck();

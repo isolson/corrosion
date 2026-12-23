@@ -191,7 +191,7 @@ hero().addEventListener("focusout", () => (hovering = false));
 const paged = (r) => r.Items || r || [];
 export const PAGE = 60;
 // `/Items` is the authenticated user's listing (same as `/Users/{id}/Items`); the route label in the server log stays `/Items`.
-const libraryUrl = () => "/Items?Recursive=true";
+const libraryUrl = () => "/Items?Recursive=true&EnableChapters=false";
 
 // Library listing state per tab: the sort, the jump letter and what has been shown so far.
 const views = new Map();

@@ -74,7 +74,7 @@ final class PlayerModel {
         player.allowsExternalPlayback = true
         let item = AVPlayerItem(url: presentation.url)
         #if os(tvOS)
-        describe(item)
+        item.externalMetadata = PlayerMetadata.items(for: PlayerInfo(item: presentation.item))
         #endif
         audio.start(
             isPlaying: { [weak self] in self?.playing ?? false },
@@ -83,7 +83,8 @@ final class PlayerModel {
         )
         player.replaceCurrentItem(with: item)
         player.play()
-        refreshNowPlaying(fetchArtwork: true)
+        refreshNowPlaying()
+        loadArtwork(for: item)
         bindRemoteCommands()
         // The first periodic report comes 15 s after the start report.
         schedule = ReportSchedule(startedAt: Date())
@@ -172,16 +173,21 @@ final class PlayerModel {
         }
     }
 
-    private func refreshNowPlaying(fetchArtwork: Bool = false) {
+    private func refreshNowPlaying() {
         guard !stopped else { return }
         let meta = NowPlayingMetadata.vod(item: presentation.item, position: position, duration: duration, playing: playing, rate: rate)
         nowPlaying.update(meta)
-        guard fetchArtwork else { return }
+    }
+
+    private func loadArtwork(for item: AVPlayerItem) {
         artworkTask?.cancel()
         guard let artURL = account.client.posterURL(presentation.item, width: 600) else { return }
-        artworkTask = Task { [weak self] in
+        artworkTask = Task { [weak self, weak item] in
             guard let (data, _) = try? await URLSessionTransport.defaultSession.data(from: artURL),
-                  !Task.isCancelled, let self, !self.stopped else { return }
+                  !Task.isCancelled, let self, !self.stopped, let item, self.player.currentItem === item else { return }
+            #if os(tvOS)
+            item.externalMetadata.append(PlayerMetadata.artwork(data))
+            #endif
             let current = NowPlayingMetadata.vod(
                 item: self.presentation.item, position: self.position, duration: self.duration,
                 playing: self.playing, rate: self.rate
@@ -255,18 +261,6 @@ final class PlayerModel {
     }
 
     #if os(tvOS)
-    /// Fills the title line and Info tab, then adds the poster when it arrives.
-    private func describe(_ item: AVPlayerItem) {
-        let shown = presentation.item
-        item.externalMetadata = PlayerMetadata.items(for: PlayerInfo(item: shown))
-        guard let poster = account.client.posterURL(shown, width: 600) else { return }
-        watchers.append(Task { [weak item] in
-            guard let (data, _) = try? await URLSessionTransport.defaultSession.data(from: poster), !Task.isCancelled,
-                  let item else { return }
-            item.externalMetadata.append(PlayerMetadata.artwork(data))
-        })
-    }
-
     /// Overrides system legible criteria (including Closed Captions + SDH) while our menu owns subtitles.
     static func legibleSelectionCriteria(tracks: [SubtitleTrack]) -> AVPlayerMediaSelectionCriteria? {
         tracks.isEmpty ? nil : AVPlayerMediaSelectionCriteria(preferredLanguages: [], preferredMediaCharacteristics: [])

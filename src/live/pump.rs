@@ -153,13 +153,12 @@ async fn ts(
                 })
             {
                 let cut = extra + join.at - base;
-                let (keep, tail) = transport::split_tail(&segment[cut..], join.tracks.video);
+                let tail = &mut segment[cut..];
                 let mut next = Vec::with_capacity((join.tables.len() + tail.len()).max(seg_cap));
                 next.extend_from_slice(&join.tables);
-                next.extend_from_slice(&tail);
-                segment.truncate(cut);
+                let kept = transport::split_tail(tail, join.tracks.video, &mut next);
+                segment.truncate(cut + kept);
                 if let Some((tracks, pts)) = open.take() {
-                    segment.extend_from_slice(&keep);
                     seg_cap = segment.len().min(MAX);
                     let duration = length(pts, join.pts, elapsed, target);
                     out.publish(
@@ -644,7 +643,7 @@ mod tests {
         let a_new_start = pkt(257, true, 3);
         let a_new_cont = pkt(257, false, 4);
         let v_cont = pkt(256, false, 5);
-        let tail = [
+        let mut tail = [
             &v_start[..],
             &a_prev_cont,
             &a_new_start,
@@ -652,11 +651,13 @@ mod tests {
             &v_cont,
         ]
         .concat();
-        let (keep, next) = transport::split_tail(&tail, 256);
-        assert_eq!(keep, a_prev_cont);
+        let tables = pkt(0, true, 0);
+        let mut next = tables.to_vec();
+        let kept = transport::split_tail(&mut tail, 256, &mut next);
+        assert_eq!(tail[..kept], a_prev_cont);
         assert_eq!(
             next,
-            [&v_start[..], &a_new_start, &a_new_cont, &v_cont].concat()
+            [&tables[..], &v_start, &a_new_start, &a_new_cont, &v_cont].concat()
         );
     }
 }

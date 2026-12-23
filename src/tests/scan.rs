@@ -1168,6 +1168,33 @@ fn chapters_come_from_the_default_matroska_edition_and_the_mp4_chapter_list() {
     assert_eq!(probe.ticks, 600_000_000);
 }
 
+#[tokio::test]
+async fn web_lists_can_skip_chapters_without_changing_playback_metadata() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    fixture("h264-aac-chapters.mp4", &movies.join("Film.mp4"));
+    let app = Server::new(config(dir.path(), &movies));
+    app.scan_now();
+    let base = serve(app.clone().router()).await;
+    let http = Client::new();
+    let get = |path: &str| {
+        http.get(format!("{base}{path}"))
+            .header("x-emby-token", &app.cfg.api_key)
+    };
+    let path = "/Items?Recursive=true&IncludeItemTypes=Movie";
+    let full = value(get(path)).await;
+    let mut expected = full.clone();
+    let item = &mut expected["Items"][0];
+    let chapters = item.as_object_mut().unwrap().remove("Chapters").unwrap();
+    let id = item["Id"].as_str().unwrap();
+    let detail = value(get(&format!("/Items/{id}?EnableChapters=false"))).await;
+    assert_eq!(detail["Chapters"], chapters);
+    assert_eq!(
+        value(get(&format!("{path}&EnableChapters=false"))).await,
+        expected
+    );
+}
+
 #[test]
 fn items_carry_chapters_only_when_the_file_has_them() {
     let dir = tempfile::tempdir().unwrap();

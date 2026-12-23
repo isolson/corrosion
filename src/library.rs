@@ -2320,6 +2320,7 @@ impl serde::Serialize for UserDataOut<'_> {
     }
 }
 struct ItemOut<'a> {
+    include_chapters: bool,
     data: &'a V,
     user_data: UserDataOut<'a>,
 }
@@ -2332,9 +2333,12 @@ impl serde::Serialize for ItemOut<'_> {
         let Some(obj) = self.data.as_object() else {
             return self.data.serialize(serializer);
         };
-        let mut map = serializer.serialize_map(Some(obj.len() + 1))?;
+        let skip_chapters = !self.include_chapters && obj.contains_key("Chapters");
+        let count =
+            obj.len() + usize::from(!obj.contains_key("UserData")) - usize::from(skip_chapters);
+        let mut map = serializer.serialize_map(Some(count))?;
         for (k, v) in obj {
-            if k != "UserData" {
+            if k != "UserData" && !(skip_chapters && k == "Chapters") {
                 map.serialize_entry(k, v)?;
             }
         }
@@ -2365,6 +2369,7 @@ fn render_items<'a>(
     uid: &str,
     watch_snapshot: Option<&Map<String, V>>,
     slice: &[&'a Item],
+    include_chapters: bool,
 ) -> Result<Vec<ItemOut<'a>>> {
     if slice.is_empty() {
         return Ok(vec![]);
@@ -2373,6 +2378,7 @@ fn render_items<'a>(
         return Ok(slice
             .iter()
             .map(|i| ItemOut {
+                include_chapters,
                 data: &i.data,
                 user_data: match w.get(&i.key) {
                     Some(state) => UserDataOut::Custom(user_data_dto(&i.key, state)),
@@ -2390,6 +2396,7 @@ fn render_items<'a>(
         .iter()
         .zip(states)
         .map(|(i, state)| ItemOut {
+            include_chapters,
             data: &i.data,
             user_data: match state {
                 Some(state) => UserDataOut::Custom(user_data_dto(&i.key, &state)),
@@ -2752,9 +2759,10 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             .and_then(|w| w.get(k))
             .unwrap_or(&unwatched)
     };
+    let include_chapters = !r.get("enablechapters").eq_ignore_ascii_case("false");
     let page_out = |slice: &[&Item], total: usize, start: usize| -> Result {
         ok_json(&PageOut {
-            items: render_items(a, uid, watch_snapshot.as_ref(), slice)?,
+            items: render_items(a, uid, watch_snapshot.as_ref(), slice, include_chapters)?,
             total,
             start,
         })
@@ -3280,7 +3288,13 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 chosen.push(shown);
             }
         }
-        return ok_json(&render_items(a, uid, watch_snapshot.as_ref(), &chosen)?);
+        return ok_json(&render_items(
+            a,
+            uid,
+            watch_snapshot.as_ref(),
+            &chosen,
+            include_chapters,
+        )?);
     }
     // Jellyfin name items. A genre ID matches its GenreItems ID.
     let name_entry = |name: &str, kind: &str| {
@@ -3419,7 +3433,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 .into_iter()
                 .find(|i| i.key == *k && keep(i))
                 .ok_or(MISS)?;
-            return ok_json(&render_items(a, uid, watch_snapshot.as_ref(), &[found])?[0]);
+            return ok_json(&render_items(a, uid, watch_snapshot.as_ref(), &[found], true)?[0]);
         }
         _ => return Err(MISS),
     };

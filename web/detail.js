@@ -8,8 +8,8 @@ export async function detailData(id) {
   const series = item.Type === "Series";
   const [seasons, episodes, similar] = await Promise.all([
     series ? api("/Shows/" + id + "/Seasons") : null,
-    series ? api("/Shows/" + id + "/Episodes") : null,
-    api("/Items/" + id + "/Similar").catch(() => ({ Items: [] })),
+    series ? api("/Shows/" + id + "/Episodes?EnableChapters=false") : null,
+    api("/Items/" + id + "/Similar?EnableChapters=false").catch(() => ({ Items: [] })),
   ]);
   return {
     item,

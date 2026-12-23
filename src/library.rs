@@ -140,7 +140,7 @@ pub struct Nfo {
 }
 pub type Nfos = Map<PathBuf, Nfo>;
 // Bump when NFO_TAGS or parsing changes.
-const NFO_VERSION: u32 = 2;
+const NFO_VERSION: u32 = 3;
 const NFO_TAGS: [&str; 10] = [
     "title",
     "mpaa",
@@ -153,6 +153,22 @@ const NFO_TAGS: [&str; 10] = [
     "premiered",
     "aired",
 ];
+// Sonarr writes one NFO for a multi-episode file as concatenated documents.
+// Drop each XML declaration and put the documents under one root.
+fn join_documents(xml: &str) -> String {
+    let mut rest = xml.trim_start_matches('\u{feff}');
+    let mut joined = String::from("<nfo>");
+    while let Some(start) = rest.find("<?xml") {
+        let Some(len) = rest[start..].find("?>") else {
+            break;
+        };
+        joined.push_str(&rest[..start]);
+        rest = &rest[start + len + 2..];
+    }
+    joined.push_str(rest);
+    joined.push_str("</nfo>");
+    joined
+}
 // Invalid XML yields no fields, exactly as a missing NFO.
 fn parse_nfo(xml: &str, size: u64, mtime: (i64, i64)) -> Nfo {
     let mut nfo = Nfo {
@@ -161,22 +177,64 @@ fn parse_nfo(xml: &str, size: u64, mtime: (i64, i64)) -> Nfo {
         version: NFO_VERSION,
         ..Default::default()
     };
-    let Ok(doc) = roxmltree::Document::parse(xml) else {
-        return nfo;
+    let joined;
+    let (doc, multiple) = match roxmltree::Document::parse(xml) {
+        Ok(doc) => (doc, false),
+        Err(_) => {
+            joined = join_documents(xml);
+            let Ok(doc) = roxmltree::Document::parse(&joined) else {
+                return nfo;
+            };
+            (doc, true)
+        }
     };
-    for tag in NFO_TAGS {
-        if let Some(n) = doc.descendants().find(|n| n.has_tag_name(tag)) {
-            let text = n.text().unwrap_or_default().trim();
-            nfo.fields.insert(tag.into(), text.into());
+    let mut roots = vec![doc.root_element()];
+    if multiple {
+        // Require two or more documents and no text between them.
+        let nodes = doc.root_element().children();
+        let text = |n: &roxmltree::Node| n.text().is_some_and(|t| !t.trim().is_empty());
+        roots = nodes.clone().filter(|n| n.is_element()).collect();
+        if roots.len() < 2 || nodes.filter(|n| n.is_text()).any(|n| text(&n)) {
+            return nfo;
         }
     }
-    nfo.genres = doc
+    let first = roots[0];
+    fn find<'a>(root: roxmltree::Node<'a, '_>, tag: &str) -> Option<&'a str> {
+        let node = root.descendants().find(|n| n.has_tag_name(tag))?;
+        Some(node.text().unwrap_or_default().trim())
+    }
+    // Fields come from the first episode, except the title and the rating.
+    for tag in NFO_TAGS {
+        let found = roots.iter().rev().filter_map(|r| find(*r, tag));
+        let value = match tag {
+            // Keep the strictest rating. An unknown label is unrated, the strictest.
+            "mpaa" => found
+                .max_by_key(|v| rating_score(v).unwrap_or(u32::MAX))
+                .map(str::to_owned),
+            "ratingscore" => found
+                .max_by_key(|v| v.parse::<u32>().unwrap_or(0))
+                .map(str::to_owned),
+            // Join the episode titles with " / ", as Jellyfin does.
+            "title" => {
+                let titles: Vec<_> = found.collect();
+                (!titles.is_empty()).then(|| {
+                    let titles = titles.into_iter().rev().filter(|t| !t.is_empty());
+                    titles.collect::<Vec<_>>().join(" / ")
+                })
+            }
+            _ => find(first, tag).map(str::to_owned),
+        };
+        if let Some(text) = value {
+            nfo.fields.insert(tag.into(), text);
+        }
+    }
+    nfo.genres = first
         .descendants()
         .filter(|n| n.has_tag_name("genre"))
         .filter_map(|n| n.text())
         .map(str::to_owned)
         .collect();
-    for node in doc
+    for node in first
         .descendants()
         .filter(|n| n.has_tag_name("video") || n.has_tag_name("audio"))
     {
@@ -3519,6 +3577,77 @@ mod tests {
             ("x", None),
         ] {
             assert_eq!(episode_numbers(stem), numbers, "{stem}");
+        }
+    }
+    #[test]
+    fn multi_episode_nfo_keeps_the_first_episode_and_the_strictest_rating() {
+        let episode = |n: u32, title: &str, mpaa: &str| {
+            format!(
+                "<episodedetails>\n  <title>{title}</title>\n  <season>13</season>\n  \
+                 <episode>{n}</episode>\n  <aired>2022-11-1{n}</aired>\n  \
+                 <plot>Plot {n}.</plot>\n  <mpaa>{mpaa}</mpaa>\n  <genre>Animation</genre>\n  \
+                 <fileinfo><streamdetails><video><codec>h264</codec><width>1920</width>\
+                 <height>1080</height></video></streamdetails></fileinfo>\n</episodedetails>"
+            )
+        };
+        let decl = "<?xml version=\"1.0\" encoding=\"utf-8\" standalone=\"yes\"?>\n";
+        let field = |nfo: &Nfo, tag: &str| nfo.fields.get(tag).cloned().unwrap_or_default();
+        // Sonarr writes a declaration before each document, or only before the first.
+        for xml in [
+            format!(
+                "\u{feff}{decl}{}\n{decl}{}\n",
+                episode(1, "First Half", "TV-Y7"),
+                episode(2, "Second Half", "TV-Y7")
+            ),
+            format!(
+                "{decl}{}\n{}",
+                episode(1, "First Half", "TV-Y7"),
+                episode(2, "Second Half", "TV-Y7")
+            ),
+        ] {
+            let nfo = parse_nfo(&xml, 0, (0, 0));
+            assert_eq!(field(&nfo, "title"), "First Half / Second Half");
+            assert_eq!(field(&nfo, "season"), "13");
+            assert_eq!(field(&nfo, "episode"), "1");
+            assert_eq!(field(&nfo, "aired"), "2022-11-11");
+            assert_eq!(field(&nfo, "plot"), "Plot 1.");
+            assert_eq!(field(&nfo, "mpaa"), "TV-Y7");
+            assert_eq!(nfo.genres, ["Animation"]);
+            assert_eq!(nfo.streams.len(), 1);
+        }
+        // The strictest rating wins. An unknown or empty label is unrated, the strictest.
+        for (first, second, want) in [
+            ("TV-PG", "TV-14", "TV-14"),
+            ("TV-14", "TV-PG", "TV-14"),
+            ("TV-PG", "TV-PG-V", "TV-PG"),
+            ("TV-G", "", ""),
+            ("Not Rated", "TV-MA", "Not Rated"),
+        ] {
+            let xml = format!(
+                "{decl}{}{decl}{}",
+                episode(1, "A", first),
+                episode(2, "B", second)
+            );
+            let nfo = parse_nfo(&xml, 0, (0, 0));
+            assert_eq!(field(&nfo, "mpaa"), want, "{first} {second}");
+        }
+        let scores = "<episodedetails><ratingscore>7</ratingscore></episodedetails>\
+                      <episodedetails><ratingscore>14</ratingscore></episodedetails>";
+        assert_eq!(field(&parse_nfo(scores, 0, (0, 0)), "ratingscore"), "14");
+        // One document parses as before. Invalid XML yields no fields.
+        let single = format!("{decl}{}", episode(1, "", "TV-G"));
+        let nfo = parse_nfo(&single, 0, (0, 0));
+        assert_eq!(field(&nfo, "title"), "");
+        assert!(nfo.fields.contains_key("title"));
+        assert_eq!(field(&nfo, "mpaa"), "TV-G");
+        for invalid in [
+            "not xml",
+            "<episodedetails><title>A</title>",
+            "<episodedetails/>trailing",
+            "<episodedetails><title>A</title></episodedetails>text<episodedetails/>",
+            "<?xml version=\"1.0\"?><!DOCTYPE x><episodedetails/><episodedetails/>",
+        ] {
+            assert!(parse_nfo(invalid, 0, (0, 0)).fields.is_empty(), "{invalid}");
         }
     }
     #[test]

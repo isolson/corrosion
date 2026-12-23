@@ -1459,3 +1459,199 @@ fn matroska_audio_reports_title_and_commentary_flag() {
         (&json!("Cast"), &json!(true))
     );
 }
+
+fn genre_config(root: &Path) -> Config {
+    let file = root.join("rules.json");
+    fs::write(
+        &file,
+        json!({
+            "overrides":[{"kind":"Series","title":"City Clinic","year":2021,"genre":"Medical"}],
+            "assignments":[
+                {"kind":"Movie","title":"Far Away","year":2001,"genre":"Adventure"},
+                {"kind":"Movie","title":"Far Away","year":2020,"genre":"Science Fiction"},
+                {"kind":"Series","title":"City Clinic","year":2021,"genre":"Comedy"}
+            ],
+            "rules":[
+                {"genre":"Family","all":["Animation","Family"]},
+                {"genre":"Mystery","any":["Mystery"],"phrases":["private detective"]},
+                {"genre":"Comedy","any":["Comedy"]}
+            ],
+            "fallback":"Unclassified"
+        })
+        .to_string(),
+    )
+    .unwrap();
+    parse_config(json!({"movies":[root.join("Movies")],"shows":[root.join("Shows")],"state":root.join("state"),
+        "api_key":id(),"genre_rules_file":file,"scan_interval_seconds":900}).to_string().as_bytes()).unwrap()
+}
+
+fn check_genre(app: &App, kind: &str, genre: &str) {
+    let items = app.items.read().unwrap();
+    let mut count = 0;
+    for it in items.iter().filter(|i| i.kind() == kind) {
+        count += 1;
+        assert_eq!(it.data()["Genres"], json!([genre]));
+        assert_eq!(
+            it.data()["GenreItems"],
+            json!([{"Name":genre,"Id":&hash(genre)[..32]}])
+        );
+    }
+    assert!(count > 0);
+}
+
+#[test]
+fn genre_rules_survive_remux_restart_and_preserve_source_tags() {
+    let d = tempfile::tempdir().unwrap();
+    let root = d.path();
+    let movies = root.join("Movies");
+    let old = movies.join("Far Away (2020).mkv");
+    fixture("dual.mkv", &old);
+    let series = root.join("Shows/City Clinic (2021)");
+    fixture("h264-aac.mp4", &series.join("Season 1/Visit S01E01.mp4"));
+    let side = series.join("tvshow.nfo");
+    let xml = "<tvshow><genre>Comedy</genre><genre>Drama</genre></tvshow>";
+    fs::write(&side, xml).unwrap();
+    let app = Server::new(genre_config(root));
+    app.scan_now();
+    check_genre(&app, "Movie", "Science Fiction");
+    fs::rename(old, root.join("original.mkv")).unwrap();
+    fixture("h264-aac.mp4", &movies.join("Far.Away.2020.1080p.mp4"));
+    app.scan_now();
+    let warm = Server::new(genre_config(root));
+    for a in [&app, &warm] {
+        check_genre(a, "Movie", "Science Fiction");
+        for kind in ["Series", "Season", "Episode"] {
+            check_genre(a, kind, "Medical");
+        }
+    }
+    assert_eq!(fs::read_to_string(side).unwrap(), xml);
+    let mut raw = genre_config(root);
+    raw.genre_rules = None;
+    let unmodified = Server::new(raw);
+    assert_eq!(
+        unmodified
+            .items
+            .read()
+            .unwrap()
+            .iter()
+            .find(|i| i.kind() == "Series")
+            .unwrap()
+            .data()["Genres"],
+        json!(["Comedy", "Drama"])
+    );
+}
+
+#[tokio::test]
+async fn genre_periodic_scan_picks_up_manual_files_and_late_metadata() {
+    let d = tempfile::tempdir().unwrap();
+    let movies = d.path().join("Movies");
+    let app = Server::new(genre_config(d.path()));
+    let lock = app.refresh.clone().lock_owned().await;
+    let task = tokio::spawn(periodic_scan(
+        Arc::downgrade(&app),
+        Duration::from_millis(10),
+    ));
+    fixture("h264-aac.mp4", &movies.join("Far Away.mp4"));
+    tokio::time::sleep(Duration::from_millis(40)).await;
+    assert!(app.items.read().unwrap().is_empty());
+    drop(lock);
+    let side = movies.join("movie.nfo");
+    for (xml, expected) in [
+        ("", "Unclassified"),
+        (
+            "<plot>A private detective investigates</plot><genre>Comedy</genre>",
+            "Mystery",
+        ),
+        (
+            "<genre>Comedy</genre><genre>Animation</genre><genre>Family</genre>",
+            "Family",
+        ),
+        ("<year>2001</year><genre>Comedy</genre>", "Adventure"),
+    ] {
+        if !xml.is_empty() {
+            fs::write(&side, format!("<movie>{xml}</movie>")).unwrap();
+        }
+        tokio::time::timeout(Duration::from_secs(5), async {
+            while !app
+                .items
+                .read()
+                .unwrap()
+                .iter()
+                .any(|i| i.kind() == "Movie" && i.data()["Genres"] == json!([expected]))
+            {
+                tokio::time::sleep(Duration::from_millis(5)).await;
+            }
+        })
+        .await
+        .unwrap();
+        check_genre(&app, "Movie", expected);
+    }
+    task.abort();
+}
+
+#[test]
+fn genre_validation_rejects_invalid_rules_and_busy_loops() {
+    assert!(parse_config(br#"{"scan_interval_seconds":1}"#).is_err());
+    assert!(
+        library::genres::Rules::parse(
+            br#"{"assignments":[],"overrides":[],"rules":[{"genre":"Drama"}],"fallback":"Other"}"#
+        )
+        .is_none()
+    );
+}
+
+#[test]
+fn genre_remux_without_original_sidecar_reuses_last_pick_until_metadata_returns() {
+    let d = tempfile::tempdir().unwrap();
+    let movies = d.path().join("Movies");
+    let old = movies.join("Example (2022).mkv");
+    fixture("dual.mkv", &old);
+    fs::write(
+        old.with_extension("nfo"),
+        "<movie><genre>Mystery</genre></movie>",
+    )
+    .unwrap();
+    let app = Server::new(genre_config(d.path()));
+    app.scan_now();
+    check_genre(&app, "Movie", "Mystery");
+    let new = old.with_extension("mp4");
+    fs::remove_file(old.with_extension("nfo")).unwrap();
+    fs::rename(old, d.path().join("original.mkv")).unwrap();
+    fixture("h264-aac.mp4", &new);
+    app.scan_now();
+    check_genre(&app, "Movie", "Mystery");
+    let warm = Server::new(genre_config(d.path()));
+    check_genre(&warm, "Movie", "Mystery");
+    warm.scan_now();
+    check_genre(&warm, "Movie", "Mystery");
+
+    let mut cfg = genre_config(d.path());
+    cfg.genre_rules = library::genres::Rules::parse(
+        br#"{"overrides":[],"assignments":[{"kind":"Movie","title":"Example","year":2022,"genre":"Other"}],"rules":[],"fallback":"Other"}"#,
+    );
+    check_genre(&Server::new(cfg), "Movie", "Other");
+
+    fs::write(
+        new.with_extension("nfo"),
+        "<movie><genre>Comedy</genre></movie>",
+    )
+    .unwrap();
+    warm.scan_now();
+    check_genre(&warm, "Movie", "Comedy");
+}
+
+#[test]
+fn genre_tag_loss_on_same_path_and_split_phrase_use_fallback() {
+    let d = tempfile::tempdir().unwrap();
+    let movie = d.path().join("Movies/Private.mkv");
+    fixture("dual.mkv", &movie);
+    let nfo = movie.with_extension("nfo");
+    fs::write(&nfo, "<movie><genre>Comedy</genre></movie>").unwrap();
+    let app = Server::new(genre_config(d.path()));
+    app.scan_now();
+    check_genre(&app, "Movie", "Comedy");
+
+    fs::write(&nfo, "<movie><plot>Detective investigates</plot></movie>").unwrap();
+    app.scan_now();
+    check_genre(&app, "Movie", "Unclassified");
+}

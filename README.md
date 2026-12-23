@@ -34,6 +34,7 @@ Files that don't fit get fixed once, not on every play. A remux at idle priority
 ## Trade-offs
 
 - **Check TV apps and browsers separately.** Many browsers play H.264 and AAC in MP4 but not HEVC, MKV or Dolby audio. A remux can change the container, but it can't add a decoder the device doesn't have.
+- **Optional automatic library updates.** [Schedule scans and choose one genre per title](docs/HOW-TO-USE.md#automatic-scans-and-genre-rules) without changing source files.
 - **Bring your own metadata.** Corrosion reads `.nfo` files and sidecar artwork; it doesn't scrape TMDB or TVDB. Generate them with tinyMediaManager, Radarr or Sonarr, or import them from Jellyfin.
 - **Passkeys need an HTTPS hostname.** WebAuthn rejects a bare LAN IP. The setup guide covers [zero-open-port HTTPS on a private LAN](docs/HOW-TO-USE.md#https-on-a-private-lan-zero-open-ports).
 - **Live TV is MPEG-TS or unencrypted HLS with TS segments.** Any account with a rating cap is blocked from Live TV entirely.

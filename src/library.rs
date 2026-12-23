@@ -1,4 +1,5 @@
 use super::*;
+pub(crate) mod genres;
 use chrono::Datelike;
 use std::path::Path;
 use subtle::ConstantTimeEq;
@@ -11,6 +12,10 @@ pub struct Item {
     root: PathBuf,
     pub key: String,
     data: V,
+    #[serde(skip)]
+    original_genres: Option<(V, V)>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    genre_hint: Option<String>,
     images: Map<String, PathBuf>,
     subs: Map<usize, PathBuf>,
     rating: Rating,
@@ -859,6 +864,8 @@ fn build(
         root: root.into(),
         key: k,
         data,
+        original_genres: None,
+        genre_hint: None,
         images,
         subs,
         rating,
@@ -1132,7 +1139,12 @@ pub fn scan(
                 out.unreadable += 1;
                 if let Some(root) = canonical(root) {
                     for it in prev.iter().filter(|i| i.root == root) {
-                        push(&mut out, &mut index, it.clone())
+                        let mut copy = it.clone();
+                        if let Some((genres, entries)) = copy.original_genres.take() {
+                            copy.data["Genres"] = genres;
+                            copy.data["GenreItems"] = entries;
+                        }
+                        push(&mut out, &mut index, copy)
                     }
                     let kept = cache.iter().filter(|(p, _)| p.starts_with(&root));
                     out.probes.extend(kept.map(|(p, c)| (p.clone(), c.clone())));

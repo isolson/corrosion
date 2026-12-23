@@ -369,7 +369,7 @@ Create `$CFG` in a private editor. Use mode 0600. Replace the empty API key with
 }
 ```
 
-- Corrosion reads one JSON file. It has no environment overrides. `BIN` and `CFG` are shell variables. Keep secrets out of Git, arguments, shell history and logs.
+- Corrosion reads a JSON configuration file. It has no environment overrides. `BIN` and `CFG` are shell variables. Keep secrets out of Git, arguments, shell history and logs.
 - For Core, omit both `tuner` and `oidc`. The inactive example also works in every build.
 - With `live-tv`, enter private M3U URLs in `playlists`. Enter XMLTV URLs in `guides` in priority order. Map each M3U `tvg-id` to an XMLTV channel ID. The M3U `group-title` becomes the channel category in the guide. Set the shared slot limit. An administrator can change it later from **Account → Server**. Use MPEG-TS or unencrypted HLS with TS segments. Guides may be gzipped (`.xml.gz` or `Content-Encoding: gzip`) and may hold a `<!DOCTYPE>`. Limits: 1 GiB decoded, 512 MiB on the wire.
 - Leave `allow_http_stream_redirects` at `false`. Set it to `true` only when a provider's HTTPS stream URLs redirect to plain-HTTP edge servers and streams fail with a redirect error. Playlists and guides never follow such a redirect.
@@ -379,6 +379,40 @@ Create `$CFG` in a private editor. Use mode 0600. Replace the empty API key with
 ```json
 {"issuer":"<issuer HTTPS URL>","client_id":"corrosion","client_secret":null,"subjects":{"example-subject":"local-user-id"}}
 ```
+
+### Automatic scans and genre rules
+
+Both settings are optional. Add either or both to the server configuration.
+
+```json
+{
+  "scan_interval_seconds": 900,
+  "genre_rules_file": "/etc/corrosion/genres.json"
+}
+```
+
+A positive interval of at least 60 seconds enables automatic library scans. Zero disables the timer. The timer waits for the interval after each scheduled scan and skips a tick if another scan is running. Startup and explicit refreshes work independently. Put manual additions in a configured library. TV episodes need a series folder.
+
+Keep the rules file private. Restart after changing it. A missing or invalid configured file prevents startup. This example uses fictional titles.
+
+```json
+{
+  "overrides": [{"kind":"Series","title":"City Clinic","year":2021,"genre":"Medical"}],
+  "assignments": [{"kind":"Movie","title":"Far Away","year":2020,"genre":"Adventure"}],
+  "rules": [
+    {"genre":"Family","all":["Family","Animation"]},
+    {"genre":"Mystery","any":["Mystery"],"phrases":["private detective"]},
+    {"genre":"Comedy","any":["Comedy"]}
+  ],
+  "fallback":"Unclassified"
+}
+```
+
+1. Overrides take priority over saved assignments. Both match type, normalized title and year. If a year is unavailable, the title must have only one match for that type.
+2. The first matching rule wins. All tags in `all` must match. If you also specify `any` or `phrases`, at least one of those tags or phrases must match. Phrases match whole words in the title or overview. Rules never learn from earlier picks.
+3. If a movie loses its tags after a container change, the previous genre can fill a gap when the directory, file stem and title still match and the years agree when known. Otherwise unmatched items use the fallback. Each scan checks again.
+
+Corrosion applies the result to browsing and search. It leaves media, NFO files, parental ratings and source genres intact. Remove the rules setting and restart to restore source genres.
 
 ## 3. Import once and run
 

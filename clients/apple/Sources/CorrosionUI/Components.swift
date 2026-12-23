@@ -76,6 +76,7 @@ private struct PosterTVLockup: View {
         }
         .buttonStyle(.borderless)
         .focused($focused)
+        .itemContextMenu(item)
         .accessibilityLabel(item.name)
     }
 
@@ -132,6 +133,7 @@ struct WideCard: View {
             .hoverEffect(.highlight)
         }
         .buttonStyle(.borderless)
+        .itemContextMenu(item, onInfo: onInfo, onGoToSeries: onGoToSeries)
         .accessibilityLabel("\(item.displayTitle), \(item.upNextCaption)")
         #else
         VStack(alignment: .leading, spacing: 8) {

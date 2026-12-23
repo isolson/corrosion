@@ -92,7 +92,8 @@ pub struct Probe {
 // Bump when probe output changes. 1: subtitle language, flags and text kind.
 // 2: chapters, and a QuickTime chapter track is no longer a subtitle stream.
 // 3: Dolby Vision MP4 sample entries and range.
-const PROBE_VERSION: u32 = 3;
+// 4: DTS and Opus in mp4a entries, audio titles and the commentary flag.
+const PROBE_VERSION: u32 = 4;
 pub type Probes = Map<PathBuf, Probe>;
 // Return the probe and whether the file was opened to get it.
 fn probe(root: &Path, p: &Path, meta: &fs::Metadata, cache: &Probes) -> (Probe, bool) {
@@ -806,7 +807,7 @@ fn build(
                 .div_ceil(u128::from(ticks))
                 .min(u128::from(u64::MAX)) as u64
         });
-        let audio = streams.iter().find(|s| s["Type"] == "Audio");
+        let audio = main_audio(&streams).next();
         let source = json!({
             "Id": k,
             // The file name only, never a server path.
@@ -864,6 +865,18 @@ fn build(
         modified: media.and_then(|m| m.0.modified().ok()),
         search: Default::default(),
     }
+}
+// Audio streams that may play by default: commentary only when nothing else exists.
+fn main_audio(streams: &[V]) -> impl Iterator<Item = &V> {
+    let commentary = |s: &V| {
+        s["IsCommentary"] == true
+            || s["Title"]
+                .as_str()
+                .is_some_and(|t| t.to_lowercase().contains("commentary"))
+    };
+    let audio = || streams.iter().filter(|s| s["Type"] == "Audio");
+    let all = audio().all(commentary);
+    audio().filter(move |s| all || !commentary(s))
 }
 // Title or language, then Forced, then codec: "Commentary - Forced - SUBRIP".
 fn subtitle_title(s: &V) -> String {
@@ -1496,11 +1509,12 @@ fn negotiate(item: &V, r: &Call) -> Option<V> {
             })
     };
     // A requested audio stream must fit. Otherwise take the first that fits,
-    // so a client that cannot play track 0 still plays a later track.
+    // so a client that cannot play track 0 still plays a later track. Commentary
+    // never stands in for a film track the client cannot play.
     let audio = match requested("audiostreamindex")? {
         Some(n) => Some(of("Audio").find(|s| s["Index"] == n).filter(|s| fits(s))?),
         None if of("Audio").next().is_none() => playable("").then_some(None)?,
-        None => Some(of("Audio").find(|s| fits(s))?),
+        None => Some(main_audio(streams).find(|s| fits(s))?),
     };
     let idx = audio.map(|s| s["Index"].clone());
     source["DefaultAudioStreamIndex"] = json!(idx);

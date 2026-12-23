@@ -1318,3 +1318,81 @@ fn dolby_vision_mp4_reports_the_base_codec_and_range() {
         assert_eq!(s["DvProfile"], profile, "{tag}");
     }
 }
+
+// DTS in an mp4a entry is named by its esds object type. ffmpeg writes such files.
+#[test]
+fn mp4_audio_reports_dts_and_commentary() {
+    let atom = |kind: &[u8], body: &[u8]| {
+        [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+    };
+    let trak = |object: u8, udta: &[u8]| {
+        let config = [&[4, 13, object][..], &[0; 12]].concat();
+        let es = [&[0, 0, 0, 0, 3, 18, 0, 0, 0][..], &config].concat();
+        let mut entry = vec![0; 28];
+        entry[17] = 6;
+        entry.extend(atom(b"esds", &es));
+        let stsd = [&[0, 0, 0, 0, 0, 0, 0, 1][..], &atom(b"mp4a", &entry)].concat();
+        let hdlr = atom(b"hdlr", &[&[0; 8][..], b"soun", &[0; 13]].concat());
+        let minf = atom(b"minf", &atom(b"stbl", &atom(b"stsd", &stsd)));
+        let mdia = atom(b"mdia", &[hdlr, minf].concat());
+        atom(b"trak", &[mdia, atom(b"udta", udta)].concat())
+    };
+    let role = b"\0\0\0\0urn:mpeg:dash:role:2011\0commentary\0";
+    let moov = [
+        trak(0xA9, &atom(b"name", b"DTS-LolHD")),
+        trak(0xA5, &atom(b"name", b"Commentary")),
+        trak(0xAD, &atom(b"kind", role)),
+    ]
+    .concat();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.mp4");
+    fs::write(&path, atom(b"moov", &moov)).unwrap();
+    let f = fs::File::open(&path).unwrap();
+    let got = container::mp4(&f, f.metadata().unwrap().len())
+        .unwrap()
+        .streams;
+    let field = |k: &str| got.iter().map(|s| s[k].clone()).collect::<Vec<_>>();
+    assert_eq!(field("Codec"), [json!("dts"), json!("ac3"), json!("opus")]);
+    assert_eq!(field("Channels")[0], 6);
+    assert_eq!(
+        field("Title"),
+        [json!("DTS-LolHD"), json!("Commentary"), V::Null]
+    );
+    assert_eq!(field("IsCommentary"), [V::Null, V::Null, json!(true)]);
+}
+
+#[test]
+fn matroska_audio_reports_title_and_commentary_flag() {
+    let el = |id: &[u8], body: &[u8]| {
+        [id, &(body.len() as u64 | 1 << 56).to_be_bytes()[..], body].concat()
+    };
+    let track = el(
+        &[0xAE],
+        &[
+            el(&[0x83], &[2]),
+            el(&[0x86], b"A_AC3"),
+            el(&[0x53, 0x6E], b"Cast"),
+            el(&[0x55, 0xAF], &[1]),
+        ]
+        .concat(),
+    );
+    let bytes = [
+        el(&[0x1A, 0x45, 0xDF, 0xA3], &[]),
+        el(
+            &[0x18, 0x53, 0x80, 0x67],
+            &el(&[0x16, 0x54, 0xAE, 0x6B], &track),
+        ),
+    ]
+    .concat();
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("a.mkv");
+    fs::write(&path, bytes).unwrap();
+    let f = fs::File::open(&path).unwrap();
+    let s = &container::mkv(&f, f.metadata().unwrap().len())
+        .unwrap()
+        .streams[0];
+    assert_eq!(
+        (&s["Title"], &s["IsCommentary"]),
+        (&json!("Cast"), &json!(true))
+    );
+}

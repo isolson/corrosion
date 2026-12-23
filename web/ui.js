@@ -154,6 +154,7 @@ export const percent = (item) => {
 };
 
 // ---- artwork ----
+// The server keeps transparent art as PNG. Logos show at most 120px tall, so 240 covers 2x screens.
 export const imageUrl = (id, kind, w, tag) =>
   "/Items/" +
   id +
@@ -161,6 +162,7 @@ export const imageUrl = (id, kind, w, tag) =>
   kind +
   "?maxWidth=" +
   w +
+  (kind === "Logo" ? "&maxHeight=240" : "") +
   "&format=jpg" +
   (tag ? "&tag=" + tag : "");
 // Widths follow the viewport: phones fetch small files, a TV-sized screen gets the full backdrop.

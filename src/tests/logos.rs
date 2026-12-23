@@ -177,7 +177,7 @@ async fn logos_are_resized_keep_alpha_and_are_cached() {
     expect(logo(&s, "both", ""), 200).await;
     assert_eq!(m.hits("/logo.png"), 1);
     assert_eq!(s.app.art.decodes.load(SeqCst), decodes);
-    // Sizes cap at 512 px; WebP keeps alpha; JPEG only on request.
+    // Sizes cap at 512 px; WebP keeps alpha; a JPEG request stays PNG to keep it.
     let big = expect(logo(&s, "both", "?maxWidth=4000&maxHeight=4000"), 200).await;
     let img = decoded(&big.bytes().await.unwrap(), image::ImageFormat::Png);
     assert_eq!((img.width(), img.height()), (512, 256));
@@ -187,8 +187,9 @@ async fn logos_are_resized_keep_alpha_and_are_cached() {
     assert_eq!(img.width(), 100);
     assert_eq!(img.to_rgba8().get_pixel(0, 0)[3], 0);
     let jpeg = expect(logo(&s, "both", "?format=jpg"), 200).await;
-    assert_eq!(jpeg.headers()["content-type"], "image/jpeg");
-    decoded(&jpeg.bytes().await.unwrap(), image::ImageFormat::Jpeg);
+    assert_eq!(jpeg.headers()["content-type"], "image/png");
+    let img = decoded(&jpeg.bytes().await.unwrap(), image::ImageFormat::Png);
+    assert_eq!(img.to_rgba8().get_pixel(0, 0)[3], 0);
     // Redirects on the provider host are followed.
     expect(logo(&s, "hop", ""), 200).await;
     assert_eq!(m.hits("/hopped.png"), 1);

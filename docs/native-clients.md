@@ -73,7 +73,7 @@ All list requests omit `UserId`; the token identifies the user. Pages: `StartInd
 | Detail | `GET /Items/{id}`, series: `GET /Shows/{id}/Seasons`, `GET /Shows/{id}/Episodes` (match episodes by `ParentId` or `ParentIndexNumber`), `GET /Items/{id}/Similar` |
 | Watched, favorite | `POST|DELETE /UserPlayedItems/{id}`, `/UserFavoriteItems/{id}` (with 404 fallback to `/Users/{uid}/PlayedItems/{id}` and `/Users/{uid}/FavoriteItems/{id}` for older Jellyfin servers). List endpoints request `Fields=Overview,Genres,DateCreated` so Jellyfin returns genres and overviews. |
 | Search | `GET /Search/Hints?SearchTerm=&Limit=36`, debounce 180 ms, drop out-of-order replies. Decodes both Corrosion's full items and Jellyfin's flat `SearchHint` fields (`ItemId`, `PrimaryImageTag`, `BackdropImageTag`, `BackdropImageItemId`, `Series`). Group: Top Result, Movies, TV Shows, Episodes, Live TV. |
-| Artwork | `GET /Items/{id}/Images/{Primary|Backdrop|Thumb|Logo}?maxWidth=&format=jpg&tag=`. The exact `tag` authorizes the request, so the system image loaders need no header (server [#24](https://github.com/isolson/corrosion/pull/24)). Decode `ImageBlurHashes[type][tag]` as the placeholder. Episode art falls back to the series backdrop via `ParentBackdropItemId`. |
+| Artwork | `GET /Items/{id}/Images/{Primary|Backdrop|Thumb|Logo}?maxWidth=&format=jpg&tag=`. Request `Logo` as `format=png`. A transparent image always keeps its alpha: a JPEG request returns PNG. The exact `tag` authorizes the request, so the system image loaders need no header (server [#24](https://github.com/isolson/corrosion/pull/24)). Decode `ImageBlurHashes[type][tag]` as the placeholder. Episode art falls back to the series backdrop via `ParentBackdropItemId`. |
 
 ## 5. Playback
 

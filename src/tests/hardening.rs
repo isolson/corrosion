@@ -806,3 +806,76 @@ async fn static_assets_send_etag_and_return_304() {
         assert!(r.headers().get("etag").is_none());
     }
 }
+
+// Transparent art keeps its alpha through every resize and format. A JPEG
+// request returns PNG; opaque art still becomes JPEG.
+#[tokio::test]
+async fn transparent_artwork_keeps_alpha_in_every_format() {
+    let s = Site::new(json!({})).await;
+    let k = s.movie().await["Id"].as_str().unwrap().to_owned();
+    // White on the left half, transparent on the right, like a clear logo.
+    let logo = image::RgbaImage::from_fn(64, 32, |x, _| match x < 32 {
+        true => image::Rgba([255, 255, 255, 255]),
+        false => image::Rgba([255, 255, 255, 0]),
+    });
+    logo.save(s._dir.path().join("Movies/logo.png")).unwrap();
+    for (query, mime) in [
+        ("maxWidth=640&format=jpg", "image/png"),
+        ("maxWidth=16&format=jpg", "image/png"),
+        ("maxHeight=16&format=png", "image/png"),
+        ("maxHeight=16&format=webp", "image/webp"),
+        ("maxHeight=16", "image/png"),
+    ] {
+        let res = expect(
+            s.req("GET", &format!("/Items/{k}/Images/Logo?{query}")),
+            200,
+        )
+        .await;
+        assert_eq!(res.headers()["content-type"], mime, "{query}");
+        let out = image::load_from_memory(&res.bytes().await.unwrap())
+            .unwrap()
+            .to_rgba8();
+        let (w, h) = out.dimensions();
+        assert_eq!(out.get_pixel(0, h / 2)[3], 255, "{query}");
+        assert_eq!(out.get_pixel(w - 1, h / 2)[3], 0, "{query}");
+    }
+    // A PNG promoted from a JPEG request comes from memory, then from disk
+    // after a restart, as PNG and with no new decode.
+    let decodes = s.app.art.decodes.load(SeqCst);
+    for restart in [false, true] {
+        if restart {
+            s.app.art.forget();
+        }
+        let res = expect(
+            s.req(
+                "GET",
+                &format!("/Items/{k}/Images/Logo?maxWidth=16&format=jpg"),
+            ),
+            200,
+        )
+        .await;
+        assert_eq!(res.headers()["content-type"], "image/png");
+    }
+    assert_eq!(s.app.art.decodes.load(SeqCst), decodes);
+    // Opaque posters asked for as JPEG stay JPEG, even with an alpha channel.
+    let poster = s._dir.path().join("Movies/poster.png");
+    for opaque in [
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(16, 8)),
+        image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(
+            16,
+            8,
+            image::Rgba([9, 9, 9, 255]),
+        )),
+    ] {
+        opaque.save(&poster).unwrap();
+        let res = expect(
+            s.req(
+                "GET",
+                &format!("/Items/{k}/Images/Primary?maxWidth=8&format=jpg"),
+            ),
+            200,
+        )
+        .await;
+        assert_eq!(res.headers()["content-type"], "image/jpeg");
+    }
+}

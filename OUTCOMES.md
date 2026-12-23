@@ -11,7 +11,7 @@ This document states desired outcomes, hard constraints, and observable acceptan
 - With periodic scans enabled, discover manual additions and later metadata without a refresh request. Optional genre rules apply to the warm index and each scan. Preserve source tags and rating restrictions. See the genre tests in `src/tests/scan.rs`.
 - Index and serve movie and TV series libraries from configured filesystem directories (reading local `.nfo` metadata, local artwork, external subtitles, and media stream metadata, including embedded subtitle tracks).
 - Serve standard Jellyfin clients used in the household:
-  - **Apple TV / iOS / Android:** Neptune, Channels, TellyFlip, Moonfin, Jellyfin iOS, Jellyfin Android TV.
+  - **Apple TV / iOS / Android / Desktop:** Swiftfin, Infuse, Neptune, Channels, TellyFlip, Moonfin, Jellyfin iOS, Jellyfin Android TV, Findroid, Streamyfin, Jellyfin Media Player, Jellyfin Web.
   - **Roku:** HEVC-capable Jellyfin Roku client.
   - **Internal automation:** scheduled jobs (`GET /Sessions`, `POST /Library/Refresh`, `POST /Library/Media/Updated`, `POST /Items/{id}/Refresh`, `GET /System/Info`, `GET /health`).
 - Support core Jellyfin browse and discovery flows across both v10 and v12 route shapes used by those clients:
@@ -91,7 +91,8 @@ Every failure mode observed in upstream Jellyfin Live TV must be prevented and v
 ## 4. Observability, deployment, and verification
 
 ### Outcomes
-- Emit structured, sanitized request telemetry (normalized route, client app/device/version, status, bytes, latency, direct-play rejection reason) with tokens, passwords, API keys, and provider URLs strictly redacted.
+- Emit structured, sanitized request telemetry (normalized route, allowlisted client app/device/version including `Swiftfin`, `Infuse`, `Jellyfin Media Player`, `Jellyfin Web`, `Findroid`, `Streamyfin` and first-party/household clients, status, bytes, latency, direct-play rejection reason) with tokens, passwords, API keys, and provider URLs strictly redacted.
+- Provide a read-only, strictly redacted local Jellyfin evaluation script (`scripts/audit.py`) covering snapshot schema detection (10.11+ unified vs 10.10 split), WAL refusal, 30-day VOD/Live playback, device/permission/rating/path-match and `MediaStreamInfos` summaries, fail-closed FFmpeg log categorization (VOD vs Live TV), and fast strided per-root `ffprobe` media summaries — verified offline with synthetic fixtures and redaction canaries (`scripts/test_audit.py`).
 - Build as a standalone Rust binary targeting Linux `x86_64-unknown-linux-musl` for Debian 12 behind nginx at `tv.example.com`.
 - Provide comprehensive automated tests covering every desired capability above locally without live host access:
   - VOD library indexing, `.nfo`/artwork/subtitle handling (including embedded text subtitle fields, WebVTT conversion, cache reuse and image-subtitle exclusion on synthetic MKV and MP4 files), byte-range streaming, watch state, parental rating filtering, and `jellyfin.db` import.

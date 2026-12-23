@@ -13,91 +13,50 @@ Run the commands locally. Share only redacted counts. Keep raw logs, paths, name
 
 ### Jellyfin snapshot and last 30 days
 
-Use a consistent backup at `/audit/jellyfin.db` with the write-ahead log (WAL) already checkpointed.
-Never copy a live database alone. If the snapshot has a nonempty `-wal`, request a new backup.
-Run this read-only inventory on the snapshot. The totals cover all dates.
+Create a consistent, checkpointed snapshot of `jellyfin.db` first. Never copy a live WAL-mode database directly, and do not run `sqlite3` against a live WAL file from an account that lacks write permission to its `-shm` file (that fails with `attempt to write a readonly database`). On a Debian package install, run SQLite's online backup as the `jellyfin` service user into a private folder, and check permissions for `/var/log/jellyfin` and `/etc/jellyfin` (typically the `jellyfin` user or `adm` group):
 
 ```sh
-test ! -s /audit/jellyfin.db-wal && sqlite3 -readonly -bail /audit/jellyfin.db <<'SQL'
-PRAGMA query_only=ON;
-SELECT 'accounts', count(*) FROM Users;
-SELECT 'devices', count(*) FROM Devices;
-SELECT 'items', count(*) FROM BaseItems;
-SQL
+umask 077
+mkdir -p /audit
+sudo -u jellyfin sqlite3 /var/lib/jellyfin/data/jellyfin.db ".backup '/audit/jellyfin.db'"
 ```
 
-Point this command at a private copy of the Jellyfin logs. Preserve modification times.
-It checks the last 30 days for encoder use or stream copy. Each log counts once.
+Full library auditing and `import` require Jellyfin 10.11+ (`jellyfin.db` with `BaseItems` and `UserData`). Jellyfin 10.10 and earlier split those tables into `library.db`; `scripts/audit.py` reports `schema: "legacy_split"` and still audits accounts, devices and 30-day activity logs. The audit checks the columns of `Users`, `Devices` and `ActivityLogs` before reporting a split schema. Empty or unrecognized snapshots fail without printing a path.
+
+Run [scripts/audit.py](../scripts/audit.py) locally with Python 3 and `ffprobe`. It refuses a non-empty `-wal`, opens the snapshot in immutable read-only mode (no `-shm` written), fails closed if `--logs` is unreadable, walks the full media tree for extensions/symlinks/sidecars, and prints **compact, strictly redacted JSON counts** — never filenames, paths, usernames, device names, URLs, item IDs or raw log lines. Pass `--expect-root` for each media root you plan to configure in `server.json` to catch Docker or mount path mismatches before import. Preserve log modification times when copying `/audit/logs`, and check Jellyfin's log retention (a host keeping fewer than 30 days of logs will undercount transcodes).
 
 ```sh
-python3 - /audit/logs 2>/dev/null <<'PYTHON'
-from collections import Counter
-from pathlib import Path
-import re, sys, time
-
-counts = Counter()
-now = time.time()
-for log in Path(sys.argv[1]).rglob("FFmpeg.*.log"):
-    if not log.is_file() or not 0 <= now - log.stat().st_mtime < 30 * 86400:
-        continue
-    modes = set()
-    with log.open(errors="replace") as lines:
-        for line in lines:
-            if not re.match(r"\s*Stream #.* -> #", line):
-                continue
-            if "(copy)" in line:
-                modes.add("copy")
-            elif re.search(r"\(.* -> .*\)", line):
-                modes.add("encode")
-    counts["encoded" if "encode" in modes else "copy" if modes else "unknown"] += 1
-print(dict(counts))
-PYTHON
+python3 scripts/audit.py \
+  --db /audit/jellyfin.db \
+  --expect-root /media/Movies \
+  --expect-root /media/Shows \
+  --logs /audit/logs \
+  --days 30 \
+  --media /media/Movies \
+  --media /media/Shows
 ```
 
-Use this as a first check. A log can include subtitle conversion or Live TV.
-Missing logs do not prove direct play. Confirm the UTC window and stream types [locally](#match-traffic-to-playback).
+Each flag (`--db`, `--logs`, `--media`) works alone or together. By default `--max-files 25` probes 25 evenly spaced files **per root** (finishing in seconds on a NAS while `db.streams` and the full-tree walk cover every file); pass `--max-files 0` to probe all files or `--verbose` to include per-profile breakdowns.
+
+Also note five high-level server facts locally (redacted): Jellyfin version and native vs Docker install, Live TV tuner type (M3U vs HDHomeRun) and DVR schedules, reverse proxy and SSO setup, and whether a Corrosion instance already runs on the host.
+
+What the compact report tells you:
+
+- **`db.playback_30d` vs `logs`:** Splits 30-day `VideoPlayback` into `vod`, `live_tv` and `missing_item` alongside `logs.vod` (`video_encode`, `audio_encode_only`, `copy_remux`, `unknown`) and `logs.live_tv`. `no_logs_in_window` means transcode history is unknown, never zero; confirm unknowns [locally](#match-traffic-to-playback).
+- **`db.users`, `db.ratings` and `db.streams`:** Counts active accounts, rating caps, multiple admins, disabled users, Live TV/folder/preference restrictions (including `active_folder_restricted`), US vs non-US/unrated Movie/Series ratings, and full-library codec/tag/10-bit/Dolby Vision/bitmap-subtitle counts from `MediaStreamInfos` in milliseconds.
+- **`db.items_by_type`, `db.extras` and `db.path_match`:** Flags BoxSets, audio items, DVR recordings, trickplay, media segments, and the `matched`/`unmatched`/`ratio` of `BaseItems.Path` against `--expect-root`.
+- **`media`:** Full-tree counts of `indexed_files`, `probed_files`, `unprobed_containers` (`.avi`/`.ts`), `symlinks_skipped`, `unindexed_video_extensions`, `sidecar_subtitles`, `probe_failed`, and a compact `summary` across sampled probes.
+- **`signals`:** Lists only non-zero counts (and `true` for `legacy_db_schema` / `no_logs_in_window`) so an evaluator can apply the [decision rubric](#evaluation-rubric-and-gap-worksheet) in seconds.
 
 ### Greenfield or no-agent-access codec audit
 
-Run this read-only command with Python 3 and `ffprobe` on the machine that holds the files.
-Replace `/media` with the media root. Start with a small folder on a busy NAS.
-Each row counts files with the same container family, stream codecs and audio channel counts.
-Only share these rows. The command omits filenames, paths, tags and probe errors.
+Without Jellyfin — or to check media files alone — run only `--media` with Python 3 and `ffprobe` on the host that holds the files. The default `--max-files 25` probes 25 strided files per root while counting extensions and symlinks across the full tree. Only share the JSON output.
 
 ```sh
-python3 - /media 2>/dev/null <<'PYTHON'
-from collections import Counter
-from pathlib import Path
-import json, subprocess, sys
-
-counts = Counter()
-for path in Path(sys.argv[1]).rglob("*"):
-    if path.suffix.lower() not in {".mp4", ".m4v", ".mov", ".mkv", ".webm", ".avi", ".ts"}:
-        continue
-    if path.is_symlink() or not path.is_file():
-        continue
-    result = subprocess.run([
-        "ffprobe", "-v", "quiet", "-protocol_whitelist", "file",
-        "-show_entries", "format=format_name:stream=codec_type,codec_name,channels",
-        "-of", "json", str(path.absolute())
-    ], stdout=subprocess.PIPE)
-    if result.returncode:
-        counts["unknown"] += 1
-        continue
-    data = json.loads(result.stdout)
-    row = [data["format"]["format_name"]]
-    for stream in data["streams"]:
-        kind = stream.get("codec_type", "unknown")
-        codec = stream.get("codec_name", "unknown")
-        channels = f'/{stream.get("channels", "?")}ch' if kind == "audio" else ""
-        row.append(f"{kind}={codec}{channels}")
-    counts[" ".join(row)] += 1
-for row, count in counts.most_common():
-    print(count, row)
-PYTHON
+python3 scripts/audit.py --media /media/Movies --media /media/Shows
 ```
 
-`unknown` counts failed probes. Empty output gives no evidence. Check the root, permissions and tools locally.
+`probe_failed` counts unreadable or invalid media files. `indexed_files: 0` gives no evidence; check the root, permissions and `ffprobe` locally.
 A codec count cannot prove playback. Test a sample on each device.
 
 ### Starting without Jellyfin (greenfield)
@@ -105,17 +64,19 @@ A codec count cannot prove playback. Test a sample on each device.
 1. **Prepare local metadata.** Corrosion does not scrape TMDB or TVDB. Use tinyMediaManager, Radarr or Sonarr to generate `.nfo` files and sidecar artwork.
    - Put `Film.mp4`, `Film.nfo` and `poster.jpg` in `Movies/Film/`.
    - Put `tvshow.nfo` and `poster.jpg` in `Shows/Series/`. Put `S01E01.mp4` and `S01E01.nfo` in its `Season 1/` folder.
-   - Check ratings such as `<mpaa>PG</mpaa>`. A parental rating cap hides unrated titles and blocks Live TV (`403`).
+   - Check US ratings such as `<mpaa>PG</mpaa>`. A parental rating cap hides unrated or non-US titles and blocks Live TV (`403`).
 2. **[Choose an HTTPS hostname](#https-on-a-private-lan-zero-open-ports).** Use your own domain or Tailscale. Set `origin` before you register passkeys.
-3. **Choose a player.** Start with the embedded Web UI or Swiftfin, Infuse or Neptune.
+3. **Choose a player.** For v0.1.0, start with the embedded Web UI or Swiftfin, Infuse or Neptune.
    [Check codecs](#greenfield-or-no-agent-access-codec-audit), then [build](#2-build-and-configure) and skip import.
 
 ### Detailed Jellyfin audit (local only)
 
+Use these checks only when `scripts/audit.py` leaves unknowns (for example, to correlate a specific transcode log with a device or inspect proxy traffic).
+
 1. Agree on devices, accounts and permitted files. Use the last 30 days. Record the UTC start, end and gaps.
 2. Inspect the schema first. Run the applicable queries below in read-only mode. Adjust column names to match the schema.
 3. Compare device activity with proxy and FFmpeg records for the same period.
-4. Mark missing evidence as unknown. Complete the worksheet before implementation or migration.
+4. Mark missing evidence as unknown. Complete the rubric before implementation or migration.
 
 Never print credentials, provider URLs, raw headers, request lines, FFmpeg commands or complete database rows. Use local aliases for accounts, devices and files. Keep the alias map private.
 
@@ -125,28 +86,31 @@ PRAGMA query_only=ON;
 SELECT m.name, group_concat(p.name)
 FROM sqlite_schema m JOIN pragma_table_info(m.name) p
 WHERE m.type='table' AND m.name IN
- ('Users','Devices','ActivityLogs','UserData','TrickplayInfos','MediaSegments','BaseItems')
+ ('Users','Devices','Permissions','Preferences','ActivityLogs','UserData','TrickplayInfos','MediaSegments','BaseItems')
 GROUP BY m.name;
 SQL
 ```
 
-Run each applicable query with the same `sqlite3 -readonly` command. Check `MaxParentalRatingScore` or the equivalent rating field in that version.
+Run each applicable query with the same `sqlite3 -readonly` command. Filter `DateCreated` and `DateLastActivity` to the agreed 30-day UTC window (for example `WHERE DateCreated >= datetime('now', '-30 days')`) when measuring active use rather than all-time totals.
 
 ```sql
 SELECT rowid, LastActivityDate, MaxParentalRatingScore FROM Users ORDER BY LastActivityDate DESC;
 SELECT u.rowid, count(*), max(d.DateLastActivity)
   FROM Devices d JOIN Users u ON d.UserId=u.Id GROUP BY u.rowid;
 SELECT u.rowid, a.Type, count(*), max(a.DateCreated)
-  FROM ActivityLogs a JOIN Users u ON a.UserId=u.Id GROUP BY u.rowid,a.Type;
+  FROM ActivityLogs a JOIN Users u ON a.UserId=u.Id
+  WHERE a.DateCreated >= datetime('now', '-30 days')
+  GROUP BY u.rowid, a.Type;
 SELECT u.rowid, sum(s.Played), sum(s.PlaybackPositionTicks>0), sum(s.IsFavorite)
   FROM UserData s JOIN Users u ON s.UserId=u.Id GROUP BY u.rowid;
-SELECT Type,count(*) FROM BaseItems GROUP BY Type;
+SELECT Type, count(*) FROM BaseItems GROUP BY Type;
+SELECT OfficialRating, count(*) FROM BaseItems
+  WHERE Type LIKE '%Movie' OR Type LIKE '%Series' GROUP BY OfficialRating;
+SELECT Kind, Value, count(*) FROM Permissions GROUP BY Kind, Value;
+SELECT Kind, count(*) FROM Preferences WHERE trim(coalesce(Value,'')) NOT IN ('','false','False') GROUP BY Kind;
 SELECT count(*) FROM TrickplayInfos;
 SELECT count(*) FROM MediaSegments;
 ```
-
-These queries show inventory and historical totals. They do not measure 30-day use.
-Filter timestamped events and logs to the agreed UTC window. Confirm actual use in request logs.
 
 ### Match traffic to playback
 
@@ -158,19 +122,44 @@ Filter timestamped events and logs to the agreed UTC window. Confirm actual use 
 
 Direct LAN traffic on `:8096` can bypass nginx. Short rotation and missing MediaBrowser headers can hide clients. Get separate approval before any logging change. Collect sanitized JSON at the application or all ingress points for a representative period. Capture only time, normalized route, method, status, bytes, client family, device alias and version. Extract allowlisted fields in memory. Discard Authorization, cookies, query strings including `api_key`, tokens, bodies and provider URLs **before storage**. Verify redaction with synthetic values.
 
-### Gap worksheet
+### Evaluation rubric and gap worksheet
 
-Use one row per observed behavior. Compare it with [FEATURES.md](../FEATURES.md). Mark each requirement supported, blocked or unknown.
+Keep the evaluation brief short (one screen, ~25–35 lines). Finish Phase 1 with one clear verdict before building, remuxing or touching live hosts:
+
+| Verdict | When it fits |
+|---|---|
+| **Worth testing alongside Jellyfin before migrating** | Primary devices direct-play the library (minimal 30-day VOD video transcodes) and no hard blockers apply to target users. Trial Corrosion on one TV alongside Jellyfin for faster start, browse and Live TV before cutting over completely. |
+| **Remux first, then test alongside Jellyfin** | Mismatches are container, audio or tag-only (MKV on Apple/Web, DTS/TrueHD/AC-3 without AAC 2.0, `hev1` HEVC MP4s, `.avi`/`.ts` without NFO) and video codecs already match target devices. |
+| **Stay on Jellyfin** | Required users or devices hit hard blockers: mandatory per-folder or tag VOD isolation for active accounts, pervasive runtime video transcoding (e.g. AV1/10-bit H.264 on unsupported hardware), required Live TV DVR/HDHomeRun, or non-US parental ratings on capped accounts without converting ratings. |
+
+Map non-zero `signals` from `scripts/audit.py` in context (weigh counts against library/account totals):
+
+| Signal | Impact | Action |
+|---|---|---|
+| `legacy_db_schema` | Jellyfin 10.10 or older splits `library.db`; `import` requires Jellyfin 10.11+ unified `jellyfin.db`. | Upgrade Jellyfin to 10.11+ before importing, or start fresh with `.nfo` metadata. |
+| `no_logs_in_window` / `unknown_logs` | Missing, short-retention or ambiguous FFmpeg logs; transcode rate is unknown, not zero. | Check log retention and permissions, or test playback directly on one device. |
+| `folder_restricted_users` / `active_folder_restricted_users` / `preference_restricted_users` | Corrosion has no per-folder or tag VOD isolation; `import` blocks Live TV on restricted accounts but exposes all VOD folders. | Hard blocker if active accounts must stay isolated to specific folders; otherwise confirm household acceptability. |
+| `live_tv_restricted_users` | Accounts with channel or Live TV restrictions lose Live TV entirely on import (no per-channel allowlists). | Confirm whether those accounts need specific channels or none at all. |
+| `disabled_users` / `multiple_admins` | `import` skips disabled accounts and does not copy Jellyfin admin flags. | Not blockers; re-grant extra administrators in `#/admin` after import. |
+| `non_us_ratings_with_capped_users` / `unrated_with_capped_users` | Capped users cannot see non-US or unrated movies/series. | Add US `<mpaa>` ratings in `.nfo` or Jellyfin before moving capped accounts. |
+| `path_mismatch_unmatched` | `import` matches by exact absolute path (check `path_match.ratio`: 1 stale item in 8,000 is noise; low ratio means a Docker/host mount mismatch). | Align `movies`/`shows` paths with Jellyfin before running `import`. |
+| `vod_video_transcodes` / `live_tv_transcodes` / `av1_or_vc1` / `h264_10bit` | Runtime video encoding or codecs many TVs reject. | Correlate device and file; upgrade the player or stay on Jellyfin for those clients. |
+| `vod_audio_only_transcodes` / `hev1_tags` / `unprobed_containers` | Container, audio or tag mismatch (or `.avi`/`.ts` lacking `.nfo` streams). | Plan an off-peak dry run of `remux-direct-play.sh` on staged copies. |
+| `symlinks_skipped` / `unindexed_video` / `probe_failures` | Symlinks (`O_NOFOLLOW`), `.wmv`/`.mpg`/`.m2ts`/`.iso` files and corrupt files are skipped or unprobed. | Replace symlinks with real mounts/hardlinks, remux unindexed files, or check bad files. |
+| `bitmap_only_subtitles` / `non_vtt_srt_sidecars` | Sidecar `.srt`/`.vtt` and embedded text subs work as is; files with only PGS/VobSub have no `DeliveryUrl` and sidecar `.ass`/`.ssa` are skipped. | Add `.srt`/`.vtt` replacements (or OCR) only for files that lack a text subtitle track and need captions. |
+| `boxsets` / `audio_items` / `dvr_recordings` | Collections, music libraries and Live TV DVR recordings stay out of Corrosion. | Confirm whether household relies on them or handles music elsewhere (e.g. Navidrome). |
+
+Use one row per observed behavior to track remaining unknowns against [FEATURES.md](../FEATURES.md). Mark each requirement supported, blocked or unknown.
 
 | Record | Evidence to enter | Decision or test |
 |---|---|---|
 | Client and version | Device alias, active routes, methods, status | Replay both route shapes locally |
 | Playback | File alias, container, video, audio, subtitle, FFmpeg mode | Direct play, hardware upgrade, offline remux or `NoCompatibleStream` |
 | Live TV | TS or HLS, peak slots, channel IDs, guide priority | Map channels and inject provider failures |
-| Access | Sign-in method, rating cap, watch counts | Verify each account and device |
+| Access | Sign-in method, rating cap, folder/tag rules, watch counts | Verify each account and device |
 | Other features | Actual requests, missing periods | Require, defer or collect more evidence |
 
-Remux changes the container. It cannot add HEVC support to a device. For a small gap, follow [CONTRIBUTING.md](../CONTRIBUTING.md). Keep Jellyfin available for unsupported playback.
+Remux changes the container. It cannot add HEVC or 10-bit H.264 support to a device. For a small gap, follow [CONTRIBUTING.md](../CONTRIBUTING.md). Keep Jellyfin available for unsupported playback.
 
 ### Preparing a direct-play library (optional ingest remux)
 
@@ -416,17 +405,18 @@ Corrosion applies the result to browsing and search. It leaves media, NFO files,
 
 ## 3. Import once and run
 
-For a new installation, skip directly to the server command. Import requires `jellyfin-import`.
+For a new installation, skip directly to the server command. Import requires `jellyfin-import` and a Jellyfin 10.11+ unified `jellyfin.db` snapshot.
 
-1. Stop Corrosion before import. Back up its state. Keep the same absolute media paths as Jellyfin.
-2. Check for `Users(Id,Username,MaxParentalRatingScore)`, `UserData(UserId,ItemId,Played,PlaybackPositionTicks,IsFavorite)` and `BaseItems(Id,Path,Type)`. Use a consistent snapshot. Skip import for a new installation.
-3. Run the import once. It opens the source read-only. It writes users and matched watch state to Corrosion. A missing rating column stops the import. Corrosion matches movies, episodes, series and seasons by type and path. It combines played and favorite flags across `CustomDataKey` values. It keeps the furthest resume position. Each unmatched user and item pair adds one to `skipped`. The import skips disabled accounts and counts them in `skipped_disabled`. An account without full Live TV, channel or folder access gets Live TV denied. The report counts these in `live_tv_restricted` and `folder_restricted`. Blocked tags, allowed tags or blocked unrated items count in `preference_restricted`. Compare the reported counts with the audit.
-4. Start one instance. Keep the state file private. Recreate device access and verify rating caps before sign-in.
+1. Stop Corrosion before import. Back up its state. Keep the exact same absolute media paths as Jellyfin (verify with `scripts/audit.py --db ... --expect-root ...` first, especially if Jellyfin runs in Docker).
+2. Check for `Users(Id,Username,MaxParentalRatingScore)`, `UserData(UserId,ItemId,Played,PlaybackPositionTicks,IsFavorite)` and `BaseItems(Id,Path,Type)`. Use a consistent WAL-checkpointed snapshot. Skip import for a new installation.
+3. Run the import once. Pass `METADATA_DIR` when importing from a snapshot copied outside Jellyfin's `data` folder (otherwise `%MetadataPath%` resolves under the snapshot's parent and artwork counts as `artwork_missing`). It opens the source read-only and writes users and matched watch state to Corrosion. A missing rating column stops the import. Corrosion matches movies, episodes, series and seasons by type and exact path, combines played and favorite flags across `CustomDataKey` values, and keeps the furthest resume position. Each unmatched user and item pair adds one to `skipped`. The import skips disabled accounts (`skipped_disabled`) and does not copy Jellyfin administrator flags (re-grant extra admins in `#/admin`). An account without full Live TV, channel or folder access gets Live TV denied (`live_tv_restricted`, `folder_restricted`), while all VOD folders remain visible. Blocked tags, allowed tags or blocked unrated items count in `preference_restricted`. Compare the reported counts with the audit.
+4. Start one instance. Keep the state file private. Recreate device access, re-grant any extra administrators in `#/admin`, and verify rating caps before sign-in.
 
 ```sh
-"$BIN" "$CFG" import /audit/jellyfin.db
+"$BIN" "$CFG" import /audit/jellyfin.db /audit/metadata
 ```
 
+Omit `/audit/metadata` only when `jellyfin.db` still sits in Jellyfin's `data` folder beside `metadata`.
 The report includes `meta_items`, `artwork_copied` and `artwork_missing`. The import also runs the metadata step below.
 
 ### Import metadata and artwork
@@ -586,16 +576,16 @@ location / {
      -d '{"user_id":"fe33aa1c45244eff8b212fe6dbd319cb"}'
    ```
 
-   The response has `token` and `url` as `/#invite=<token>`. The invite works once and expires after 15 minutes. Open `https://tv.example.com/#invite=<token>` and select **Create passkey**.
-3. Create or select a user under **Account**. Set the rating cap. Send a passkey invite as described below. The browser accepts passkeys or optional OIDC through **Single Sign-On**. After upgrade, sign in again on devices with older sessions that lack a sign-in method or a link to their app password. Existing app passwords still work.
-4. Point one TV at the new origin. Select **Quick Connect**. Enter its six digits under **Account → Approve a TV** within five minutes. Select **Preview TV**. Check the app and device. As administrator, select the TV profile. Select **Approve TV**. For other clients, generate a separate app password and enter the account name and password.
-5. Test browse, seek, subtitles, resume and disconnect. Use the **Search** tab with a misspelled title and the **A–Z** row with the D-pad. If you enabled Live TV, test channel changes and channel logos. Check **Account → Server** for sessions, tuner use and guide health. Set **Max streams** there when the provider limit changes. It takes effect for new tunes and never interrupts a stream in progress. Use **Refresh library** or **Refresh guide** there as needed.
+   The response has `token` and `url` as `/#invite=<token>`. The invite works once and expires after 24 hours. Open `https://tv.example.com/#invite=<token>` and select **Create passkey**.
+3. Create or select a user under `#/admin` (**Admin → Users**). Set the rating cap and grant administrator access where needed. Send a passkey invite as described below. The browser accepts passkeys or optional OIDC through **Single Sign-On**. After upgrade, sign in again on devices with older sessions that lack a sign-in method or a link to their app password. Existing app passwords still work.
+4. Point one TV at the new origin. Select **Quick Connect**. Enter its six digits under **Account → Connect a TV → TV Code** within five minutes. Select **Preview TV**. Check the app and device. As administrator, select the TV profile. Select **Approve TV**. For other clients, generate a separate app password and enter the account name and password.
+5. Test browse, seek, subtitles, resume and disconnect. Use the **Search** tab with a misspelled title and the **A–Z** row with the D-pad. If you enabled Live TV, test channel changes and channel logos. Check `#/admin` (**Server**) for sessions, tuner use and guide health. Set **Max streams** there when the provider limit changes. It takes effect for new tunes and never interrupts a stream in progress. Use **Refresh library** or **Refresh guide** there as needed.
 
 ### Invite a user or recover access
 
 1. As administrator, send `POST /account/invites` with the existing account ID in `user_id`. Only the creation response includes the token and relative `url`.
 2. Add the public origin to `url`. Send the link privately. The recipient opens it, checks the account name and selects **Create passkey**. The browser clears the link fragment and sends the token only in JSON request bodies. Success signs in that user. Existing passkeys stay valid.
-3. Use `GET /account/invites` to list active invites. Use `DELETE /account/invites/{id}` to revoke one. Each link works once and expires after 15 minutes or a server restart. The server accepts up to 128 active invites.
+3. Use `GET /account/invites` to list active invites. Use `DELETE /account/invites/{id}` to revoke one. Each link works once and expires after 24 hours or a server restart. The server accepts up to 128 active invites.
 
 ### Connect a TV
 

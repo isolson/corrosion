@@ -1,6 +1,40 @@
 // Native Jellyfin clients: Apple TV, iOS, Android TV and Roku.
 use super::*;
 
+#[test]
+fn telemetry_only_names_known_clients() {
+    for client in [
+        "Swiftfin",
+        "Infuse",
+        "Jellyfin Media Player",
+        "Jellyfin Web",
+        "Findroid",
+        "Streamyfin",
+        "Swiftfin private label",
+        "arbitrary",
+    ] {
+        let event = telemetry(&Call {
+            fields: Map::from([
+                ("client".into(), client.into()),
+                ("device".into(), client.into()),
+            ]),
+            method: "GET".into(),
+            path: "/Items".into(),
+            h: HeaderMap::new(),
+            body: V::Null,
+            ip: Ipv4Addr::LOCALHOST.into(),
+            sess: "session",
+            q: Map::new(),
+        });
+        let expected = match client {
+            "Swiftfin private label" | "arbitrary" => "other",
+            _ => client,
+        };
+        assert_eq!(event["client"], expected);
+        assert_eq!(event["device"], "other");
+    }
+}
+
 async fn view(s: &Site, kind: &str) -> String {
     let views = s.get("/UserViews").await;
     let items = views["Items"].as_array().unwrap();

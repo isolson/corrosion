@@ -143,17 +143,17 @@ struct GuideGridView: View {
         .onChange(of: playback.screen == nil) { _, closed in
             // Back from full screen: preview the focused channel again. Opening a player stops the
             // preview; a hand-off has already given its lease away, so this closes only a stray tune.
-            if closed { resumePreview() } else { Task { await preview.stop() } }
+            if closed { resumePreview() } else { preview.beginStop() }
         }
         #if os(tvOS)
         .onChange(of: scenePhase) { _, phase in
-            if phase == .active { resumePreview() } else { Task { await preview.stop() } }
+            if phase == .active { resumePreview() } else { preview.beginStop() }
         }
         #else
         // A Mac scene phase follows the app, not this window, so the window itself decides.
         .background(WindowPresence { present in
             windowPresent = present
-            if present { resumePreview() } else { Task { await preview.stop() } }
+            if present { resumePreview() } else { preview.beginStop() }
         })
         #endif
         .onAppear {
@@ -165,10 +165,7 @@ struct GuideGridView: View {
         .onDisappear {
             let token = previewTeardownToken
             previewTeardownToken = nil
-            let guidePreview = preview
-            let stopTask = Task { @MainActor in
-                await guidePreview.stop()
-            }
+            let stopTask = preview.beginStop()
             playback.trackPendingLiveTeardown(stopTask, unregistering: token)
         }
     }

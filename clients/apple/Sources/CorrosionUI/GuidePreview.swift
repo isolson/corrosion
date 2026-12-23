@@ -86,15 +86,25 @@ final class GuidePreview {
 
     /// Stops the preview and closes its lease, once.
     func stop() async {
+        await beginStop().value
+    }
+
+    /// Clear focus synchronously so a quick restore can select the same channel.
+    /// Queue the close with tunes so the next lease waits for this one.
+    @discardableResult
+    func beginStop() -> Task<Void, Never> {
         pending?.cancel()
         pending = nil
         generation += 1
-        let inFlight = active
-        active = nil
-        await inFlight?.value
-        await release()
         targetId = nil
         tuning = false
+        let prior = active
+        let task = Task {
+            await prior?.value
+            await release()
+        }
+        active = task
+        return task
     }
 
     private func release() async {

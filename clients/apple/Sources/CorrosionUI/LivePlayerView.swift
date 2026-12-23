@@ -704,6 +704,7 @@ struct LivePlayerView: View {
             if closed, !model.guideOpen { focus = .stage }
             #if os(macOS)
             if closed {
+                remote?.cancelInput()
                 remote?.field = remote?.browsingField
                 Task { @MainActor in remote?.focusDefault() }
             }

@@ -354,12 +354,16 @@ import Testing
         try await waitUntil(window) { tunes(t).count == 2 }
         #expect(closes(t) == ["POST /LiveStreams/Close?LiveStreamId=lease-c1"], "the old preview closes before the next tune")
 
-        // Minimized, then restored.
+        // Restore the same channel while the minimized window's Close is still pending.
+        t.delay("POST", "/LiveStreams/Close", by: .milliseconds(400))
         NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: window)
         try await waitUntil(window) { closes(t).count == 2 }
         #expect(closes(t).last == "POST /LiveStreams/Close?LiveStreamId=lease-c2")
         NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        try await Task.sleep(for: .milliseconds(100))
+        #expect(tunes(t).count == 2, "the next tune waits for Close")
         try await waitUntil(window) { tunes(t).count == 3 }
+        t.delay("POST", "/LiveStreams/Close", by: .zero)
         #expect(tunes(t).last == "POST /Items/c2/PlaybackInfo", "restoring the window previews the focused channel again")
 
         // Another app takes focus: the preview keeps playing.
@@ -428,6 +432,7 @@ import Testing
         remote.active = true
         remote.couchLayout = true
         let playback = PlaybackCoordinator()
+        remote.attach(.constant("Library search"))
         // Loopback only: the stage player never reaches a real host.
         let tune = LiveTune(channel: f.channels[1], leaseId: "player", url: URL(string: "http://127.0.0.1:9/live.m3u8")!, playSessionId: nil)
         playback.screen = .live(tune, channels: f.channels)
@@ -461,6 +466,18 @@ import Testing
         try await waitUntil(window) { gridTargets(remote).isEmpty }
         #expect(gridTargets(remote).isEmpty, "back closes the full guide")
         #expect(remote.targets.allObjects.contains { $0.layerIndex == 11 && $0.window != nil }, "the drawer is open again")
+
+        // G dismisses the full guide even while its search keyboard is open.
+        try await press(remote, .left, window: window)
+        try await waitUntil(window) { !gridTargets(remote).isEmpty }
+        try #require(!gridTargets(remote).isEmpty)
+        try await press(remote, .search, window: window)
+        try #require(remote.keyboard)
+        try await press(remote, .guide, window: window)
+        try await waitUntil(window) { gridTargets(remote).isEmpty }
+        #expect(gridTargets(remote).isEmpty)
+        #expect(remote.field?.wrappedValue == "Library search")
+        #expect(!remote.keyboard, "player navigation no longer goes to the guide keyboard")
     }
 
     @Test func rowsScrollInsideAClippedView() async throws {

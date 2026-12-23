@@ -64,6 +64,7 @@ function hideLive() {
 }
 let tab = "Movie",
   gen = 0,
+  loads = 0,
   returnTo = null,
   searchBack = null,
   placed = false;
@@ -107,12 +108,22 @@ function libraryError(t) {
 async function navigate(t) {
   const g = ++gen;
   const [load, render, view] = LOADERS[t];
+  // Answer the tap at once: a large library takes seconds to load.
+  const was = tab,
+    n = ++loads;
+  setTab(t);
+  $("stage").setAttribute("aria-busy", "true");
   let data = null;
   try {
     data = await load(t);
   } catch (e) {
     // The library is the one screen that gets an inline error row; the others raise a toast.
-    if (view !== "browse" || e.status === 401) throw e;
+    if (view !== "browse" || e.status === 401) {
+      if (g === gen) setTab(was);
+      throw e;
+    }
+  } finally {
+    if (n === loads) $("stage").removeAttribute("aria-busy");
   }
   if (g !== gen) return;
   const fromOverlay = !views.detail.hidden || !views.connect.hidden || !views.search.hidden || !views.admin.hidden;

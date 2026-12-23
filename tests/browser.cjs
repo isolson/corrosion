@@ -2096,6 +2096,23 @@ async function test() {
     await page.waitForFunction(
       () => document.querySelector("video").currentTime > 0,
     );
+    // Advancing playback clears a spinner left from a stall that never fired "playing".
+    await page.evaluate(() => (document.getElementById("player").dataset.loading = ""));
+    await page.waitForFunction(() => !("loading" in document.getElementById("player").dataset));
+    // A media error after playback starts reopens the stream at the same spot instead of failing.
+    const before = await page.evaluate(() => {
+      const v = document.querySelector("video");
+      v.dispatchEvent(new Event("error"));
+      return v.currentTime;
+    });
+    await page.waitForFunction(
+      (t) => document.querySelector("video").currentTime > t,
+      before,
+    );
+    assert.ok(await page.locator('[data-ui="player-error"]').isHidden());
+    // A second error within 10 s is real: the card shows.
+    await page.evaluate(() => document.querySelector("video").dispatchEvent(new Event("error")));
+    await page.locator('[data-ui="player-error"]').waitFor();
     await page.click("#stop");
     await page.click('[data-ui="back"]');
     await page.locator("#grid").getByText("Sample", { exact: true }).click();

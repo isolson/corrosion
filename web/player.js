@@ -6,6 +6,7 @@ const player = $("player"),
 const q = (s) => player.querySelector(s);
 const unsupported =
   "This browser cannot direct-play this format. It may need HEVC or DTS support. Try the Apple TV app.";
+const unreachable = "The stream stopped loading. Check the connection and try again.";
 let hls,
   current,
   lease,
@@ -23,7 +24,9 @@ let hls,
   nextOf = () => undefined,
   lineupLoading = null,
   zapTimer,
-  swipe = null;
+  swipe = null,
+  started = false,
+  reopened = 0;
 
 // The player owns one history entry (#/play/{id}) while it is open, so the hardware Back button and
 // the browser Back button close the player and leave the screen underneath alone.
@@ -231,6 +234,8 @@ export async function play(item) {
   const zapping = isLive && live && "open" in player.dataset;
   // Claim the generation and the tuned channel before any await, so rapid zaps each build on the last.
   const mine = ++token;
+  started = false;
+  reopened = 0;
   if (!zapping) lastId = null;
   tuned = isLive ? item : null;
   const released = teardown({ keep: true, zap: zapping });
@@ -294,6 +299,7 @@ export async function play(item) {
           }),
         );
       }
+      video.onerror = () => mediaFailed(mine, source.DirectStreamUrl);
       video.src = source.DirectStreamUrl;
       video.currentTime = (item.UserData?.PlaybackPositionTicks || 0) / 1e7;
       await report("");
@@ -304,7 +310,9 @@ export async function play(item) {
     try {
       await video.play();
     } catch (e) {
-      if (e.name !== "NotAllowedError") fail(unsupported);
+      // Safari rejects with AbortError when a seek or pause interrupts the start. The error event
+      // reports real failures.
+      if (e.name === "NotSupportedError") fail(unsupported);
     }
   } catch (err) {
     if (mine !== token) return;
@@ -316,6 +324,21 @@ export async function play(item) {
       true,
     );
   }
+}
+
+// A media error after the first frame is usually a dropped connection: Safari keeps playing from its
+// buffer. Reopen the stream at the same spot, at most once every 10 s, before giving up.
+function mediaFailed(mine, url) {
+  if (mine !== token) return;
+  const code = video.error?.code;
+  if (!started || Date.now() - reopened < 10000)
+    return fail(code === MediaError.MEDIA_ERR_NETWORK ? unreachable : unsupported);
+  reopened = Date.now();
+  const at = video.currentTime,
+    paused = video.paused;
+  video.src = url;
+  video.currentTime = at;
+  if (!paused) video.play().catch(() => {});
 }
 
 // Series: resume an episode in progress, else the next unwatched one, else the first.
@@ -377,10 +400,20 @@ for (const e of [
 ])
   video.addEventListener(e, paint);
 video.addEventListener("playing", () => {
+  started = true;
   delete player.dataset.loading;
   wake();
 });
 video.addEventListener("waiting", () => (player.dataset.loading = ""));
+// Safari can resume after a stall without firing "playing": moving time clears the spinner too.
+let lastTime = 0;
+video.addEventListener("timeupdate", () => {
+  if (!video.paused && video.currentTime !== lastTime) {
+    started = true;
+    delete player.dataset.loading;
+  }
+  lastTime = video.currentTime;
+});
 video.addEventListener("ended", () => {
   clearInterval(timer);
   report("/Stopped")?.catch(() => {});

@@ -504,6 +504,8 @@ proxy_set_header X-Corrosion-Public 1;
 proxy_set_header X-Real-IP $remote_addr;
 proxy_buffering off;
 proxy_read_timeout 120s;
+# Browsers stop reading a movie stream once they buffer ahead. The 60 s default drops them mid-title.
+send_timeout 10m;
 ```
 
 ```nginx

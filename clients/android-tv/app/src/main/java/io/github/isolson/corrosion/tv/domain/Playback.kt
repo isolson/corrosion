@@ -156,12 +156,12 @@ class Playback(
         val lease = source?.liveStreamId ?: throw IllegalStateException(CHANNEL_UNAVAILABLE)
         val url = when {
             !source.transcodingUrl.isNullOrEmpty() ->
-                if (source.transcodingUrl.contains("/live.m3u8")) api.absolute(source.transcodingUrl)
-                else api.withApiKey(source.transcodingUrl)
-            !source.path.isNullOrEmpty() && source.path.startsWith("/") -> api.absolute(source.path)
+                if (source.transcodingUrl.contains("/live.m3u8")) api.resolveUrlOrNull(source.transcodingUrl)
+                else api.withApiKeyOrNull(source.transcodingUrl)
+            !source.path.isNullOrEmpty() && source.path.startsWith("/") -> api.resolveUrlOrNull(source.path)
             !source.directStreamUrl.isNullOrEmpty() ->
-                if (source.directStreamUrl.contains("LiveStreamId=")) api.absolute(source.directStreamUrl)
-                else api.withApiKey(source.directStreamUrl)
+                if (source.directStreamUrl.contains("LiveStreamId=")) api.resolveUrlOrNull(source.directStreamUrl)
+                else api.withApiKeyOrNull(source.directStreamUrl)
             else -> null
         }
         if (url == null) {

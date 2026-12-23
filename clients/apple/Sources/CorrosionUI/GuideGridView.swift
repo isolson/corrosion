@@ -15,6 +15,7 @@ struct GuideGridView: View {
     @State private var windowStart = GuideGrid.slotStart(Date())
     @FocusState private var focused: String?
     @State private var selection: (row: GuideGridRow, cell: GuideGridCell?)?
+    @State private var previewTeardownToken: UUID?
 
     static let visibleSlots = 4
     static let channelColumn: CGFloat = 330
@@ -82,7 +83,19 @@ struct GuideGridView: View {
         .onChange(of: scenePhase) { _, phase in
             if phase != .active { Task { await preview.stop() } }
         }
-        .onDisappear { Task { await preview.stop() } }
+        .onAppear {
+            let guidePreview = preview
+            previewTeardownToken = playback.registerLiveTeardown {
+                await guidePreview.stop()
+            }
+        }
+        .onDisappear {
+            if let token = previewTeardownToken {
+                playback.unregisterLiveTeardown(token)
+                previewTeardownToken = nil
+            }
+            Task { await preview.stop() }
+        }
     }
 
     // MARK: Top

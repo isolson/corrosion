@@ -33,6 +33,7 @@ public final class SessionModel {
     let defaults: UserDefaults
     /// Injectable defaults suite for widget snapshots (nil uses the App Group on iOS).
     let widgetDefaults: UserDefaults?
+    private static let cacheOwnerKey = "corrosion.cache.accountKey"
 
     public init(credentials: CredentialStore = KeychainCredentialStore(),
                 history: ServerHistory = CloudServerHistory(),
@@ -70,13 +71,16 @@ public final class SessionModel {
         for stored in ordered {
             switch await validate(stored) {
             case .success(let account):
+                reconcileSystemCaches(for: account.stored.accountKey)
                 state = .signedIn(account)
                 return
             case .failure(.unauthorized):
                 credentials.remove(key: stored.key)
                 clearSystemCaches()
             case .failure:
-                // Offline: trust the stored session so the app opens.
+                // Offline: trust the stored session so the app opens, but still evict any
+                // persisted widget/Spotlight caches that belonged to a different account.
+                reconcileSystemCaches(for: stored.accountKey)
                 let client = self.client(for: stored.serverURL, token: stored.token)
                 state = .signedIn(Account(client: client, user: User(id: stored.userId, name: stored.userName), stored: stored))
                 toast = Toast("You're offline.")
@@ -101,9 +105,7 @@ public final class SessionModel {
 
     public func complete(_ auth: AuthResult, server: URL) {
         let stored = StoredSession(serverURL: server, token: auth.accessToken, userId: auth.user.id, userName: auth.user.name)
-        if account?.stored.accountKey != stored.accountKey {
-            clearSystemCaches()
-        }
+        reconcileSystemCaches(for: stored.accountKey)
         do {
             try credentials.save(stored)
         } catch {
@@ -118,6 +120,7 @@ public final class SessionModel {
         state = .loading
         switch await validate(stored) {
         case .success(let account):
+            defaults.set(account.stored.accountKey, forKey: Self.cacheOwnerKey)
             history.remember(server: stored.serverURL, userName: stored.userName)
             state = .signedIn(account)
         case .failure(let error):
@@ -146,9 +149,19 @@ public final class SessionModel {
         state = .signedOut
     }
 
+    /// Reconciles persisted widget/Spotlight cache ownership across cold launches and account switches.
+    private func reconcileSystemCaches(for accountKey: String) {
+        let previousOwner = defaults.string(forKey: Self.cacheOwnerKey)
+        if previousOwner != accountKey {
+            clearSystemCaches()
+            defaults.set(accountKey, forKey: Self.cacheOwnerKey)
+        }
+    }
+
     /// Clears system-visible caches (WidgetKit snapshot and Spotlight index) so no previous
     /// profile's titles ever leak across account transitions or parental rating caps.
     private func clearSystemCaches() {
+        defaults.removeObject(forKey: Self.cacheOwnerKey)
         UpNextSnapshotStore.clear(defaults: widgetDefaults)
         SpotlightIndexer.clear()
         #if canImport(WidgetKit) && os(iOS)

@@ -10,6 +10,11 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
     private var delays: [String: Duration] = [:]
     private(set) var calls: [String] = []
 
+    /// Thread-safe snapshot of recorded requests for polling assertions.
+    func snapshotCalls() -> [String] {
+        lock.withLock { calls }
+    }
+
     /// Holds every reply to "METHOD /path" for `duration`, to model a request still in flight.
     func delay(_ method: String, _ path: String, by duration: Duration) {
         lock.withLock { delays["\(method) \(path)"] = duration }

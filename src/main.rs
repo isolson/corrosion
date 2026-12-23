@@ -86,20 +86,14 @@ struct Config {
 impl Config {
     fn validate(&self) -> std::result::Result<(), String> {
         for app_id in &self.apple_app_ids {
-            let valid = app_id.is_ascii()
-                && !app_id.bytes().any(|b| b.is_ascii_whitespace())
-                && app_id
-                    .split_once('.')
-                    .is_some_and(|(team, bundle)| !team.is_empty() && !bundle.is_empty());
-            if !valid {
+            if !is_valid_apple_app_id(app_id) {
                 return Err("invalid apple_app_ids entry".into());
             }
         }
         for app in &self.android_apps {
-            let valid_pkg = !app.package_name.is_empty()
-                && app.package_name.is_ascii()
-                && !app.package_name.bytes().any(|b| b.is_ascii_whitespace());
-            if !valid_pkg || app.sha256_cert_fingerprints.is_empty() {
+            if !is_valid_android_package(&app.package_name)
+                || app.sha256_cert_fingerprints.is_empty()
+            {
                 return Err("invalid android_apps entry".into());
             }
             for fp in &app.sha256_cert_fingerprints {
@@ -127,17 +121,55 @@ impl Config {
             .collect()
     }
 }
+fn is_valid_apple_app_id(app_id: &str) -> bool {
+    let Some((team, bundle)) = app_id.split_once('.') else {
+        return false;
+    };
+    let valid_team = team.len() == 10
+        && team
+            .bytes()
+            .all(|b| b.is_ascii_uppercase() || b.is_ascii_digit());
+    let valid_bundle = bundle.contains('.')
+        && bundle.split('.').all(|seg| {
+            !seg.is_empty()
+                && seg
+                    .bytes()
+                    .all(|b| b.is_ascii_alphanumeric() || b == b'-' || b == b'_')
+        });
+    valid_team && valid_bundle
+}
+fn is_valid_android_package(pkg: &str) -> bool {
+    pkg.contains('.')
+        && pkg.split('.').all(|seg| {
+            let mut bytes = seg.bytes();
+            bytes
+                .next()
+                .is_some_and(|b| b.is_ascii_alphabetic() || b == b'_')
+                && bytes.all(|b| b.is_ascii_alphanumeric() || b == b'_')
+        })
+}
 fn parse_android_fingerprint(fp: &str) -> Option<[u8; 32]> {
     if !fp.is_ascii() {
         return None;
     }
-    let hex: Vec<u8> = fp.bytes().filter(|b| *b != b':').collect();
-    if hex.len() != 64 || !hex.iter().all(u8::is_ascii_hexdigit) {
+    let hex_bytes: Vec<u8> = if fp.contains(':') {
+        let parts: Vec<&str> = fp.split(':').collect();
+        if parts.len() != 32
+            || !parts
+                .iter()
+                .all(|p| p.len() == 2 && p.bytes().all(|b| b.is_ascii_hexdigit()))
+        {
+            return None;
+        }
+        parts.into_iter().flat_map(str::bytes).collect()
+    } else if fp.len() == 64 && fp.bytes().all(|b| b.is_ascii_hexdigit()) {
+        fp.as_bytes().to_vec()
+    } else {
         return None;
-    }
+    };
     let mut bytes = [0u8; 32];
     for (i, slot) in bytes.iter_mut().enumerate() {
-        let pair = std::str::from_utf8(&hex[i * 2..i * 2 + 2]).ok()?;
+        let pair = std::str::from_utf8(&hex_bytes[i * 2..i * 2 + 2]).ok()?;
         *slot = u8::from_str_radix(pair, 16).ok()?;
     }
     Some(bytes)

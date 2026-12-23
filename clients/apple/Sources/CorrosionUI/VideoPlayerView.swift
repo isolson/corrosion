@@ -39,6 +39,7 @@ final class PlayerModel {
     private var artworkTask: Task<Void, Never>?
     private var statusObservation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
+    private var stopTask: Task<Void, Never>?
     private var dismissed = false
     private let nowPlaying = NowPlayingController()
     private let audio = AudioSessionMonitor()
@@ -181,7 +182,7 @@ final class PlayerModel {
         }
         nowPlaying.bindVOD(
             onPlay: { [weak self] in self?.player.play() },
-            onPause: { [weak self] in self?.player.pause() },
+            onPause: { [weak self] in self?.pauseByUser() },
             onToggle: { [weak self] in self?.togglePlay() },
             onSkip: { [weak self] delta in self?.skip(by: delta) },
             onSeek: { [weak self] seconds in self?.seek(to: seconds) },
@@ -273,10 +274,14 @@ final class PlayerModel {
         }
     }
 
+    func pauseByUser() {
+        audio.cancelPendingResume()
+        player.pause()
+    }
+
     func togglePlay() {
         if playing {
-            audio.cancelPendingResume()
-            player.pause()
+            pauseByUser()
         } else {
             player.play()
         }
@@ -315,18 +320,25 @@ final class PlayerModel {
         audioOption = option
     }
 
-    private func finish() async {
+    /// Natural end of the current item. Keeps the player eligible for autoplay / Play Now
+    /// while releasing the current media item and reporting completion.
+    func finish() async {
         guard !ended else { return }
         ended = true
         let total = presentation.item.runTimeTicks ?? positionTicks
-        await stop(position: total)
+        await stop(position: total, dismissing: false)
     }
 
-    /// Reports the stop once and releases the player.
-    func stop(position: Ticks? = nil, clearRemoteCallback: Bool = true) async {
-        if clearRemoteCallback {
+    /// Reports the stop once and releases the player. Pass `dismissing: false` for natural
+    /// episode completion or episode transitions so autoplay / Play Now can still advance.
+    func stop(position: Ticks? = nil, dismissing: Bool = true) async {
+        if dismissing {
             dismissed = true
             onRemoteNextEpisode = nil
+        }
+        if let pending = stopTask {
+            await pending.value
+            return
         }
         guard !stopped else { return }
         stopped = true
@@ -349,17 +361,22 @@ final class PlayerModel {
         playing = false
         nowPlaying.clear()
         audio.stop()
-        await startReport?.value
-        await report(.stopped, position: final)
-        player.replaceCurrentItem(with: nil)
+        let task = Task { @MainActor in
+            await startReport?.value
+            await report(.stopped, position: final)
+            player.replaceCurrentItem(with: nil)
+        }
+        stopTask = task
+        await task.value
+        if stopTask == task { stopTask = nil }
     }
 
-    /// Switches to the next episode in the same player. If the player is dismissed at any point
-    /// during teardown or negotiation, teardown wins and the next episode is never started.
+    /// Switches to the next episode in the same player. Serializes the previous episode's
+    /// teardown first, and aborts cleanly if final dismissal occurs at any point.
     func advance(to item: Item, settings: PlaybackSettings) async throws {
         guard !dismissed else { return }
         let nextCallback = onRemoteNextEpisode
-        await stop(position: presentation.item.runTimeTicks, clearRemoteCallback: false)
+        await stop(position: presentation.item.runTimeTicks, dismissing: false)
         guard !dismissed else {
             onRemoteNextEpisode = nil
             return

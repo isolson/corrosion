@@ -1110,13 +1110,21 @@ async fn native_passkeys_discoverable_login_and_well_known_app_links() {
 
 #[test]
 fn invalid_passkey_association_config_is_rejected() {
+    let valid_fp = "00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF";
     let invalid_cases = [
         json!({"apple_app_ids": [""]}),
         json!({"apple_app_ids": ["no-dot"]}),
-        json!({"apple_app_ids": ["TEAM.with space"]}),
-        json!({"android_apps": [{"package_name": "", "sha256_cert_fingerprints": ["00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF:00:11:22:33:44:55:66:77:88:99:AA:BB:CC:DD:EE:FF"]}]}),
+        json!({"apple_app_ids": ["TEAM123456.single"]}),
+        json!({"apple_app_ids": ["short.io.example.app"]}),
+        json!({"apple_app_ids": ["TEAM123456.io..app"]}),
+        json!({"apple_app_ids": ["TEAM123456.with space"]}),
+        json!({"android_apps": [{"package_name": "", "sha256_cert_fingerprints": [valid_fp]}]}),
+        json!({"android_apps": [{"package_name": "nodot", "sha256_cert_fingerprints": [valid_fp]}]}),
+        json!({"android_apps": [{"package_name": "io.1bad.app", "sha256_cert_fingerprints": [valid_fp]}]}),
         json!({"android_apps": [{"package_name": "io.example.app", "sha256_cert_fingerprints": []}]}),
         json!({"android_apps": [{"package_name": "io.example.app", "sha256_cert_fingerprints": ["not-hex"]}]}),
+        // Arbitrarily placed colons must be rejected even if stripping them yields 64 hex chars.
+        json!({"android_apps": [{"package_name": "io.example.app", "sha256_cert_fingerprints": ["0:0112233445566778899AABBCCDDEEFF00112233445566778899AABBCCDDEEFF"]}]}),
         // 64 bytes of non-ASCII UTF-8 must fail cleanly without panicking on byte slicing.
         json!({"android_apps": [{"package_name": "io.example.app", "sha256_cert_fingerprints": ["é".repeat(32)]}]}),
     ];

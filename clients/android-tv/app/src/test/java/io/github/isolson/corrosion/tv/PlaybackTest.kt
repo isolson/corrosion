@@ -246,6 +246,25 @@ class PlaybackTest {
         val close = server.takeRequest()
         assertEquals("POST", close.method)
         assertEquals("/LiveStreams/Close?LiveStreamId=lease-orphan", close.path)
+
+        // Malformed non-empty TranscodingUrl (e.g. unsupported scheme) also closes the lease cleanly.
+        server.enqueue(
+            json(
+                """{"PlaySessionId":"ps2","MediaSources":[{"Id":"ch1","LiveStreamId":"lease-bad-url","TranscodingUrl":"rtsp://bad.invalid/stream"}]}""",
+            ),
+        )
+        server.enqueue(json("", 204))
+        var badFailed = false
+        try {
+            playback().tune("ch1")
+        } catch (_: IllegalStateException) {
+            badFailed = true
+        }
+        assertTrue(badFailed)
+        assertEquals("/Items/ch1/PlaybackInfo", server.takeRequest().path)
+        val closeBad = server.takeRequest()
+        assertEquals("POST", closeBad.method)
+        assertEquals("/LiveStreams/Close?LiveStreamId=lease-bad-url", closeBad.path)
     }
 
     @Test fun withApiKeyRespectsSameOriginAndDeduplicatesReverseProxyPrefix() {

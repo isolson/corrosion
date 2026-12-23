@@ -56,18 +56,32 @@ struct NowPlayingMetadata: Equatable, Sendable {
 }
 
 /// Bridges `MPNowPlayingInfoCenter` and `MPRemoteCommandCenter` for Lock Screen, Control Center,
-/// and AirPods/Bluetooth media controls. Retains its own opaque command targets so multi-window
-/// macOS players never remove another player's remote controls.
+/// and AirPods/Bluetooth media controls. Uses an explicit ownership stack and per-target handles
+/// so multi-window macOS players never hijack or break each other's controls.
 @MainActor
 final class NowPlayingController {
-    private static weak var activeOwner: NowPlayingController?
+    private struct WeakOwner {
+        weak var controller: NowPlayingController?
+    }
+
+    private static var ownerStack: [WeakOwner] = []
+
+    private static var activeOwner: NowPlayingController? {
+        ownerStack.removeAll { $0.controller == nil }
+        return ownerStack.last?.controller
+    }
 
     private var artworkItemId: String?
     private var cachedArtwork: MPMediaItemArtwork?
+    private var lastMetadata: NowPlayingMetadata?
     private var registeredTargets: [(command: MPRemoteCommand, target: Any)] = []
 
+    func claimOwnership() {
+        Self.ownerStack.removeAll { $0.controller == nil || $0.controller === self }
+        Self.ownerStack.append(WeakOwner(controller: self))
+    }
+
     func update(_ meta: NowPlayingMetadata, artworkData: Data? = nil) {
-        Self.activeOwner = self
         if meta.itemId != artworkItemId {
             artworkItemId = meta.itemId
             cachedArtwork = nil
@@ -75,24 +89,12 @@ final class NowPlayingController {
         if let artworkData, let artwork = Self.makeArtwork(from: artworkData) {
             cachedArtwork = artwork
         }
-        var info: [String: Any] = [
-            MPMediaItemPropertyTitle: meta.title,
-            MPNowPlayingInfoPropertyPlaybackRate: meta.rate,
-            MPNowPlayingInfoPropertyIsLiveStream: meta.isLiveStream,
-        ]
-        if let subtitle = meta.subtitle, !subtitle.isEmpty {
-            info[MPMediaItemPropertyArtist] = subtitle
+        lastMetadata = meta
+        if Self.activeOwner == nil {
+            claimOwnership()
         }
-        if let duration = meta.duration {
-            info[MPMediaItemPropertyPlaybackDuration] = duration
-        }
-        if let elapsed = meta.elapsed {
-            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
-        }
-        if let cachedArtwork {
-            info[MPMediaItemPropertyArtwork] = cachedArtwork
-        }
-        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
+        guard Self.activeOwner === self else { return }
+        publish(meta)
     }
 
     func bindVOD(
@@ -103,8 +105,8 @@ final class NowPlayingController {
         onSeek: @escaping @MainActor (Double) -> Void,
         onNextEpisode: (@MainActor () -> Void)?
     ) {
-        Self.activeOwner = self
-        clearCommands()
+        claimOwnership()
+        clearCommands(disableWhenOwner: false)
         let center = MPRemoteCommandCenter.shared()
         register(center.playCommand) { _ in onPlay(); return .success }
         register(center.pauseCommand) { _ in onPause(); return .success }
@@ -141,8 +143,8 @@ final class NowPlayingController {
         onNextChannel: @escaping @MainActor () -> Void,
         onPreviousChannel: @escaping @MainActor () -> Void
     ) {
-        Self.activeOwner = self
-        clearCommands()
+        claimOwnership()
+        clearCommands(disableWhenOwner: false)
         let center = MPRemoteCommandCenter.shared()
         register(center.playCommand) { _ in onPlay(); return .success }
         register(center.pauseCommand) { _ in onPause(); return .success }
@@ -155,28 +157,66 @@ final class NowPlayingController {
     }
 
     func clear() {
-        clearCommands()
+        let wasOwner = Self.activeOwner === self
+        Self.ownerStack.removeAll { $0.controller == nil || $0.controller === self }
+        clearCommands(disableWhenOwner: wasOwner && Self.activeOwner == nil)
         artworkItemId = nil
         cachedArtwork = nil
-        if Self.activeOwner === self {
-            Self.activeOwner = nil
-            MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+        lastMetadata = nil
+        if wasOwner {
+            if let next = Self.activeOwner {
+                next.restoreActiveOwnership()
+            } else {
+                MPNowPlayingInfoCenter.default().nowPlayingInfo = nil
+            }
         }
+    }
+
+    private func restoreActiveOwnership() {
+        for entry in registeredTargets {
+            entry.command.isEnabled = true
+        }
+        if let lastMetadata {
+            publish(lastMetadata)
+        }
+    }
+
+    private func publish(_ meta: NowPlayingMetadata) {
+        var info: [String: Any] = [
+            MPMediaItemPropertyTitle: meta.title,
+            MPNowPlayingInfoPropertyPlaybackRate: meta.rate,
+            MPNowPlayingInfoPropertyIsLiveStream: meta.isLiveStream,
+        ]
+        if let subtitle = meta.subtitle, !subtitle.isEmpty {
+            info[MPMediaItemPropertyArtist] = subtitle
+        }
+        if let duration = meta.duration {
+            info[MPMediaItemPropertyPlaybackDuration] = duration
+        }
+        if let elapsed = meta.elapsed {
+            info[MPNowPlayingInfoPropertyElapsedPlaybackTime] = elapsed
+        }
+        if let cachedArtwork {
+            info[MPMediaItemPropertyArtwork] = cachedArtwork
+        }
+        MPNowPlayingInfoCenter.default().nowPlayingInfo = info
     }
 
     private func register(_ command: MPRemoteCommand, handler: @escaping @MainActor (MPRemoteCommandEvent) -> MPRemoteCommandHandlerStatus) {
         command.isEnabled = true
-        let target = command.addTarget { event in
-            MainActor.assumeIsolated { handler(event) }
+        let target = command.addTarget { [weak self] event in
+            MainActor.assumeIsolated {
+                guard let self, Self.activeOwner === self else { return .noActionableNowPlayingItem }
+                return handler(event)
+            }
         }
         registeredTargets.append((command, target))
     }
 
-    private func clearCommands() {
-        let isOwner = Self.activeOwner === self
+    private func clearCommands(disableWhenOwner: Bool) {
         for entry in registeredTargets {
             entry.command.removeTarget(entry.target)
-            if isOwner {
+            if disableWhenOwner {
                 entry.command.isEnabled = false
             }
         }

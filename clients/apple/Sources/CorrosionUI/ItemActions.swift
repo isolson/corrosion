@@ -46,10 +46,12 @@ enum ItemQuickActions {
         if hasSeriesLink, item.type == .episode, let seriesId = item.seriesId, !seriesId.isEmpty {
             out.append(.goToSeries(seriesId: seriesId))
         }
-        if item.type != .series {
-            out.append(.toggleWatched(targetPlayed: !item.played))
+        if item.userData != nil {
+            if item.type != .series {
+                out.append(.toggleWatched(targetPlayed: !item.played))
+            }
+            out.append(.toggleFavorite(targetFavorite: !item.isFavorite))
         }
-        out.append(.toggleFavorite(targetFavorite: !item.isFavorite))
         return out
     }
 }
@@ -112,15 +114,9 @@ struct ItemContextMenuModifier: ViewModifier {
             hapticCount += 1
             Task {
                 do {
-                    let effectiveTarget: Bool
-                    if item.userData == nil, let fresh = try? await account.client.item(item.id) {
-                        effectiveTarget = !fresh.played
-                    } else {
-                        effectiveTarget = target
-                    }
-                    try await account.client.setPlayed(effectiveTarget, itemId: item.id, userId: account.user.id)
+                    try await account.client.setPlayed(target, itemId: item.id, userId: account.user.id)
                     playback.generation += 1
-                    session.toast = Toast(effectiveTarget ? "Marked as watched." : "Marked as unwatched.")
+                    session.toast = Toast(target ? "Marked as watched." : "Marked as unwatched.")
                 } catch {
                     session.report(error)
                 }
@@ -129,15 +125,9 @@ struct ItemContextMenuModifier: ViewModifier {
             hapticCount += 1
             Task {
                 do {
-                    let effectiveTarget: Bool
-                    if item.userData == nil, let fresh = try? await account.client.item(item.id) {
-                        effectiveTarget = !fresh.isFavorite
-                    } else {
-                        effectiveTarget = target
-                    }
-                    try await account.client.setFavorite(effectiveTarget, itemId: item.id, userId: account.user.id)
+                    try await account.client.setFavorite(target, itemId: item.id, userId: account.user.id)
                     playback.generation += 1
-                    session.toast = Toast(effectiveTarget ? "Added to Favorites." : "Removed from Favorites.")
+                    session.toast = Toast(target ? "Added to Favorites." : "Removed from Favorites.")
                 } catch {
                     session.report(error)
                 }

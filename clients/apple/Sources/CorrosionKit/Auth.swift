@@ -246,15 +246,20 @@ public struct StoredSession: Codable, Hashable, Sendable {
         return (c?.string ?? url.absoluteString).lowercased()
     }
 
-    /// Normalized server origin + path (lowercased, trailing slash stripped) for Handoff and account isolation.
+    /// Normalized server origin + path (scheme and host lowercased, path case preserved, trailing slash stripped)
+    /// for Handoff and account isolation across distinct reverse-proxy deployments on one origin.
     public static func serverIdentity(for url: URL) -> String {
-        var c = URLComponents(url: url, resolvingAgainstBaseURL: false)
-        c?.query = nil
-        c?.fragment = nil
-        if let p = c?.path, p.hasSuffix("/") {
-            c?.path = String(p.dropLast())
+        guard var c = URLComponents(url: url, resolvingAgainstBaseURL: false) else {
+            return url.absoluteString
         }
-        return (c?.string ?? url.absoluteString).lowercased()
+        c.scheme = c.scheme?.lowercased()
+        c.host = c.host?.lowercased()
+        c.query = nil
+        c.fragment = nil
+        if c.path.hasSuffix("/") {
+            c.path = String(c.path.dropLast())
+        }
+        return c.string ?? url.absoluteString
     }
 }
 

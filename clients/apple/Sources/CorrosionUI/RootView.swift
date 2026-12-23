@@ -24,8 +24,33 @@ public final class PlaybackCoordinator {
     public var screen: Screen?
     /// Bumped when playback ends so lists refresh resume state.
     public var generation = 0
+    private var liveTeardowns: [UUID: @MainActor () async -> Void] = [:]
 
     public init() {}
+
+    /// Registers an awaitable Live TV teardown callback (active live player or tvOS guide preview)
+    /// so inbound deep-link tunes always close the prior lease before opening a new one.
+    @discardableResult
+    public func registerLiveTeardown(_ handler: @escaping @MainActor () async -> Void) -> UUID {
+        let id = UUID()
+        liveTeardowns[id] = handler
+        return id
+    }
+
+    public func unregisterLiveTeardown(_ id: UUID) {
+        liveTeardowns.removeValue(forKey: id)
+    }
+
+    /// Awaits teardown of any active Live TV player or guide preview before opening a new lease.
+    public func teardownActiveLive() async {
+        let handlers = Array(liveTeardowns.values)
+        for handler in handlers {
+            await handler()
+        }
+        if case .live = screen {
+            screen = nil
+        }
+    }
 }
 
 /// The app shell. Signed out shows sign-in; signed in shows the platform's tabs.
@@ -275,24 +300,38 @@ struct PlayerScreen: View {
 /// Where a tap goes: Detail for titles, straight to playback for Up Next.
 @MainActor
 enum Navigation {
+    /// Negotiates a VOD presentation without mutating shared coordinator state so callers
+    /// can validate generation and active account identity before presenting.
+    static func negotiatePlay(_ item: Item, account: SessionModel.Account, fromStart: Bool = false) async throws -> PlaybackCoordinator.Screen? {
+        var target = item
+        if item.type == .series {
+            async let resume = account.client.resume()
+            async let nextUp = account.client.nextUp()
+            async let episodes = account.client.episodes(seriesId: item.id)
+            guard let entry = try await EpisodeOrder.entryPoint(seriesId: item.id, resume: resume, nextUp: nextUp, episodes: episodes) else {
+                return nil
+            }
+            target = entry
+        }
+        do {
+            let presentation = try await account.client.presentation(for: target, fromStart: fromStart)
+            return .video(presentation)
+        } catch CorrosionError.incompatible {
+            return .unplayable(item)
+        }
+    }
+
     static func play(_ item: Item, account: SessionModel.Account, session: SessionModel, playback: PlaybackCoordinator, fromStart: Bool = false) async {
         do {
-            var target = item
-            if item.type == .series {
-                async let resume = account.client.resume()
-                async let nextUp = account.client.nextUp()
-                async let episodes = account.client.episodes(seriesId: item.id)
-                guard let entry = try await EpisodeOrder.entryPoint(seriesId: item.id, resume: resume, nextUp: nextUp, episodes: episodes) else {
-                    session.toast = Toast("No episodes available.")
-                    return
-                }
-                target = entry
+            guard let screen = try await negotiatePlay(item, account: account, fromStart: fromStart) else {
+                guard session.account?.stored.accountKey == account.stored.accountKey else { return }
+                session.toast = Toast("No episodes available.")
+                return
             }
-            let presentation = try await account.client.presentation(for: target, fromStart: fromStart)
-            playback.screen = .video(presentation)
-        } catch CorrosionError.incompatible {
-            playback.screen = .unplayable(item)
+            guard session.account?.stored.accountKey == account.stored.accountKey else { return }
+            playback.screen = screen
         } catch {
+            guard session.account?.stored.accountKey == account.stored.accountKey else { return }
             session.report(error)
         }
     }
@@ -300,8 +339,13 @@ enum Navigation {
     static func tune(_ channel: Item, channels: [Item], account: SessionModel.Account, session: SessionModel, playback: PlaybackCoordinator) async {
         do {
             let tune = try await account.client.tune(channel)
+            guard session.account?.stored.accountKey == account.stored.accountKey else {
+                await Task { try? await account.client.closeLiveStream(tune.leaseId) }.value
+                return
+            }
             playback.screen = .live(tune, channels: channels)
         } catch {
+            guard session.account?.stored.accountKey == account.stored.accountKey else { return }
             session.report(error)
         }
     }

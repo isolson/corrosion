@@ -31,11 +31,20 @@ final class LivePlayerModel {
     var paused = false
     /// True while the lease was released on backgrounding without Picture in Picture.
     private(set) var suspendedForBackground = false
+    /// Optional test override so PiP lifecycle tests compile identically on iOS, tvOS, and macOS.
+    var pipOverride: Bool?
     #if os(iOS)
     let pip = LivePiPController()
-    var isPiPActive: Bool { pip.isActive }
+    var isPiPActive: Bool {
+        get { pipOverride ?? pip.isActive }
+        set { pipOverride = newValue }
+    }
     #else
-    var isPiPActive = false
+    private var simulatedPiPActive = false
+    var isPiPActive: Bool {
+        get { pipOverride ?? simulatedPiPActive }
+        set { simulatedPiPActive = newValue }
+    }
     #endif
     /// The channel the person asked for when the last tune failed. Retry targets it.
     private(set) var pendingTarget: Item?
@@ -57,6 +66,7 @@ final class LivePlayerModel {
     private var suspendedChannel: Item?
     private var isBackgrounded = false
     private var backgroundGraceTask: Task<Void, Never>?
+    private var suspendTask: Task<Void, Never>?
     private var stopped = false
     private let nowPlaying = NowPlayingController()
     private let audio = AudioSessionMonitor()
@@ -75,9 +85,17 @@ final class LivePlayerModel {
         player.allowsExternalPlayback = true
         audio.start(
             isPlaying: { [weak self] in !(self?.paused ?? true) },
-            onPause: { [weak self] in self?.pausePlayback() },
+            onPause: { [weak self] in self?.pauseFromAudioSystem() },
             onResume: { [weak self] in self?.resumePlayback() }
         )
+        bindRemoteCommands()
+        play(tune)
+        guideTask?.cancel()
+        guideTask = Task { await loadGuide() }
+        showHUD()
+    }
+
+    private func bindRemoteCommands() {
         nowPlaying.bindLive(
             onPlay: { [weak self] in self?.resumePlayback() },
             onPause: { [weak self] in self?.pausePlayback() },
@@ -85,10 +103,6 @@ final class LivePlayerModel {
             onNextChannel: { [weak self] in Task { await self?.zap(step: 1) } },
             onPreviousChannel: { [weak self] in Task { await self?.zap(step: -1) } }
         )
-        play(tune)
-        guideTask?.cancel()
-        guideTask = Task { await loadGuide() }
-        showHUD()
     }
 
     private func play(_ tune: LiveTune) {
@@ -231,11 +245,17 @@ final class LivePlayerModel {
         await task.value
     }
 
-    func pausePlayback() {
-        audio.cancelPendingResume()
+    /// System audio interruption pause: preserves interruption auto-resume intent.
+    func pauseFromAudioSystem() {
         player.pause()
         paused = true
         refreshNowPlaying()
+    }
+
+    /// Explicit user pause (UI or remote command): cancels pending interruption auto-resume.
+    func pausePlayback() {
+        audio.cancelPendingResume()
+        pauseFromAudioSystem()
     }
 
     func resumePlayback() {
@@ -254,6 +274,7 @@ final class LivePlayerModel {
     }
 
     private func refreshNowPlaying(fetchArtwork: Bool = false) {
+        guard !stopped, !suspendedForBackground else { return }
         let meta = NowPlayingMetadata.live(channel: channel, program: row?.now, paused: paused)
         nowPlaying.update(meta)
         guard fetchArtwork else { return }
@@ -261,7 +282,7 @@ final class LivePlayerModel {
         guard let logoURL = account.client.channelLogoURL(channel, height: 300) else { return }
         artworkTask = Task { [weak self] in
             guard let (data, _) = try? await URLSessionTransport.defaultSession.data(from: logoURL),
-                  !Task.isCancelled, let self else { return }
+                  !Task.isCancelled, let self, !self.stopped, !self.suspendedForBackground else { return }
             let current = NowPlayingMetadata.live(channel: self.channel, program: self.row?.now, paused: self.paused)
             self.nowPlaying.update(current, artworkData: data)
         }
@@ -287,36 +308,55 @@ final class LivePlayerModel {
     }
 
     /// Releases the Live TV tuner lease (including any in-flight tune) when backgrounded without active PiP,
-    /// so backgrounded devices never hold server tuner slots.
+    /// so backgrounded devices never hold server tuner slots. Retains an awaitable task so foreground resume
+    /// or teardown waits for cleanup to finish and never races against a newly opened lease.
     func suspendForBackground() async {
+        if let existing = suspendTask {
+            await existing.value
+            return
+        }
         guard !isPiPActive, !suspendedForBackground, !stopped else { return }
         suspendedForBackground = true
         suspendedChannel = pendingTarget ?? channel
         backgroundGraceTask?.cancel()
         backgroundGraceTask = nil
+        artworkTask?.cancel()
+        artworkTask = nil
         // Invalidate any in-flight PlaybackInfo so a slow channel switch closes its lease on arrival.
         tuneGeneration += 1
         let inFlightTune = activeTuneTask
         activeTuneTask = nil
         pendingTarget = nil
         tuning = false
+        let suspendedLeaseId = tune.leaseId
         cancelWatchers()
         audio.cancelPendingResume()
         nowPlaying.clear()
         player.pause()
         paused = true
         player.replaceCurrentItem(with: nil)
-        await inFlightTune?.value
-        await releaseLease()
+
+        let task = Task { @MainActor in
+            await inFlightTune?.value
+            if self.tune.leaseId == suspendedLeaseId {
+                await self.releaseLease()
+            }
+        }
+        suspendTask = task
+        await task.value
+        if suspendTask == task { suspendTask = nil }
     }
 
     /// Re-tunes the current channel after returning from a background suspension.
+    /// Waits for any in-flight suspension cleanup first so the old cleanup can never close the new lease.
     func resumeFromBackground() async {
-        guard suspendedForBackground, !stopped else { return }
+        await suspendTask?.value
+        guard suspendedForBackground, !stopped, !isBackgrounded else { return }
         let target = suspendedChannel ?? channel
         suspendedForBackground = false
         suspendedChannel = nil
         error = nil
+        bindRemoteCommands()
         await tune(to: target, force: true)
     }
 
@@ -371,6 +411,7 @@ final class LivePlayerModel {
         stopped = true
         backgroundGraceTask?.cancel()
         backgroundGraceTask = nil
+        await suspendTask?.value
         tuneGeneration += 1
         let inFlightTune = activeTuneTask
         activeTuneTask = nil
@@ -413,6 +454,7 @@ struct LivePlayerView: View {
     @State private var drawerQuery = ""
     @State private var drawerGroup: String?
     @State private var clamshell: Clamshell?
+    @State private var teardownToken: UUID?
 
     init(initial: LiveTune, channels: [Item], account: SessionModel.Account) {
         self.initial = initial
@@ -491,6 +533,10 @@ struct LivePlayerView: View {
                 session.toast = Toast(notice)
             }
             #endif
+            let liveModel = model
+            teardownToken = playback.registerLiveTeardown {
+                await liveModel.stop()
+            }
             model.start()
         }
         #if !os(tvOS)
@@ -524,6 +570,10 @@ struct LivePlayerView: View {
             }
         }
         .onDisappear {
+            if let token = teardownToken {
+                playback.unregisterLiveTeardown(token)
+                teardownToken = nil
+            }
             let model = model
             let playback = playback
             Task {

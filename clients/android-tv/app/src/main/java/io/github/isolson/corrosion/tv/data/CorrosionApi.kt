@@ -294,19 +294,24 @@ class CorrosionApi(
     // ---- URLs ----
     /**
      * Resolve a server-relative path ("/Videos/...") or absolute URL against the base,
+     * preserving any reverse-proxy path prefix at most once. Returns `null` if invalid.
+     */
+    fun resolveUrlOrNull(path: String): String? = resolveHttpUrl(path)?.toString()
+
+    /**
+     * Resolve a server-relative path ("/Videos/...") or absolute URL against the base,
      * preserving any reverse-proxy path prefix at most once.
      */
-    fun absolute(path: String): String {
-        resolveHttpUrl(path)?.let { return it.toString() }
-        return baseUrl + "/" + path.trimStart('/')
-    }
+    fun absolute(path: String): String =
+        resolveUrlOrNull(path) ?: (baseUrl + "/" + path.trimStart('/'))
 
     /**
      * System players send no headers, so the token rides in `api_key` — only for same-origin
      * destinations and only when `api_key` is not already present as a query parameter.
+     * Returns `null` if [path] is not a valid HTTP(S) URL.
      */
-    fun withApiKey(path: String): String {
-        val resolved = resolveHttpUrl(path) ?: return absolute(path)
+    fun withApiKeyOrNull(path: String): String? {
+        val resolved = resolveHttpUrl(path) ?: return null
         val base = baseUrl.toHttpUrlOrNull() ?: return resolved.toString()
         val sameOrigin = resolved.scheme.equals(base.scheme, ignoreCase = true) &&
             resolved.host.equals(base.host, ignoreCase = true) &&
@@ -319,9 +324,17 @@ class CorrosionApi(
         return resolved.newBuilder().addQueryParameter("api_key", t).build().toString()
     }
 
+    /** System players send no headers, so the token rides in `api_key` for same-origin URLs. */
+    fun withApiKey(path: String): String = withApiKeyOrNull(path) ?: absolute(path)
+
     private fun resolveHttpUrl(path: String): HttpUrl? {
-        if (path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true)) {
-            return path.toHttpUrlOrNull()
+        if (path.isBlank()) return null
+        if (path.contains("://")) {
+            return if (path.startsWith("http://", ignoreCase = true) || path.startsWith("https://", ignoreCase = true)) {
+                path.toHttpUrlOrNull()
+            } else {
+                null
+            }
         }
         val base = baseUrl.toHttpUrlOrNull() ?: return null
         val prefix = base.encodedPath.trimEnd('/')

@@ -151,7 +151,16 @@ struct SearchView: View {
         if item.type == .tvChannel {
             Task { await Navigation.tune(item, channels: model.channels.isEmpty ? [item] : model.channels, account: account, session: session, playback: playback) }
         } else if item.type == .episode {
-            Task { await Navigation.play(item, account: account, session: session, playback: playback) }
+            Task {
+                // Re-fetch authoritative UserData for partial Jellyfin SearchHints so resume ticks aren't lost.
+                let target: Item
+                if item.userData == nil {
+                    target = (try? await account.client.item(item.id)) ?? item
+                } else {
+                    target = item
+                }
+                await Navigation.play(target, account: account, session: session, playback: playback)
+            }
         } else {
             path.append(Route.item(item))
         }

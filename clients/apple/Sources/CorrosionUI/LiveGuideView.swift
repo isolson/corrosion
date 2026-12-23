@@ -12,7 +12,9 @@ final class LiveModel {
     var channels: [Item] = []
     var loaded = false
     var error: String?
+    var failure: Error?
     var now = Date()
+    private var refreshGeneration = 0
     var refreshing = false
     var query = ""
     var group: String?
@@ -74,26 +76,34 @@ final class LiveModel {
     }
 
     /// Loads channels once (or on user pull-to-refresh) concurrently with airing programmes, then upcoming programmes.
-    /// Failures keep the last rows.
+    /// Failures keep the last rows; overlapping refreshes drop stale completions.
     func refresh(reloadChannels: Bool = false) async {
+        refreshGeneration += 1
+        let mine = refreshGeneration
         let client = account.client
         do {
+            let fetchedChannelList: [Item]
             let airingList: [Item]
             if channels.isEmpty || reloadChannels {
                 async let fetchedChannels = client.channels()
                 async let fetchedAiring = client.airingPrograms()
-                channels = try await fetchedChannels
+                fetchedChannelList = try await fetchedChannels
                 airingList = try await fetchedAiring
             } else {
+                fetchedChannelList = channels
                 airingList = try await client.airingPrograms()
             }
-            let upcoming = try await client.upcomingPrograms(from: Date(), limit: GuideComposer.upcomingLimit(channelCount: channels.count))
+            let upcoming = try await client.upcomingPrograms(from: Date(), limit: GuideComposer.upcomingLimit(channelCount: fetchedChannelList.count))
+            guard mine == refreshGeneration else { return }
             now = Date()
-            rows = GuideComposer.rows(channels: channels, airing: airingList, upcoming: upcoming, at: now)
+            rows = GuideComposer.rows(channels: fetchedChannelList, airing: airingList, upcoming: upcoming, at: now)
             channels = rows.map(\.channel)
             error = nil
+            failure = nil
         } catch {
+            guard mine == refreshGeneration else { return }
             self.error = channels.isEmpty ? "Couldn't load the guide." : "Couldn't refresh the guide."
+            self.failure = error
         }
         loaded = true
     }
@@ -148,6 +158,10 @@ struct LiveGuideView: View {
             guard scenePhase != .background else { return }
             while !Task.isCancelled {
                 await model.refresh()
+                if let error = model.failure as? CorrosionError, error == .unauthorized {
+                    session.report(error)
+                    return
+                }
                 try? await Task.sleep(for: .seconds(60))
             }
         }
@@ -207,7 +221,10 @@ struct LiveGuideView: View {
             }
             .padding(.bottom, Theme.sectionGap)
         }
-        .refreshable { await model.refresh(reloadChannels: true) }
+        .refreshable {
+            await model.refresh(reloadChannels: true)
+            if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+        }
         .scrollIndicators(.hidden)
     }
 }

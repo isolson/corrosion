@@ -6,12 +6,15 @@ import UniformTypeIdentifiers
 #endif
 
 /// Indexes library titles into Apple Spotlight so users can jump straight to a movie or show from the Home Screen.
-/// Scoped to one active `accountKey` at a time so switching profiles never mixes unrestricted and capped catalogs.
+/// Scoped to one active `accountKey` at a time and serialized on a single queue so deletions always finish before
+/// subsequent indexing (preventing an older profile's items from repopulating after sign-out or account switches).
 @MainActor
 public enum SpotlightIndexer {
     public static let domainIdentifier = "io.github.isolson.corrosion.library"
     private static let prefix = "corrosion:item:"
     private static var indexedAccountKey: String?
+    private static var operationGeneration = 0
+    private static var pendingOperation: Task<Void, Never>?
 
     public static func identifier(for itemId: String) -> String {
         prefix + itemId
@@ -28,6 +31,8 @@ public enum SpotlightIndexer {
     public static func index(items: [Item], accountKey: String) {
         let accountChanged = indexedAccountKey != nil && indexedAccountKey != accountKey
         indexedAccountKey = accountKey
+        operationGeneration += 1
+        let gen = operationGeneration
         #if canImport(CoreSpotlight) && !os(tvOS)
         guard CSSearchableIndex.isIndexingAvailable() else { return }
         let searchable: [CSSearchableItem] = items.prefix(40).map { item in
@@ -47,25 +52,33 @@ public enum SpotlightIndexer {
                 attributeSet: attrs
             )
         }
-        if accountChanged {
-            Task { @MainActor in
-                let idx = CSSearchableIndex.default()
+        let prior = pendingOperation
+        pendingOperation = Task { @MainActor in
+            await prior?.value
+            guard operationGeneration == gen, indexedAccountKey == accountKey else { return }
+            let idx = CSSearchableIndex.default()
+            if accountChanged {
                 try? await idx.deleteSearchableItems(withDomainIdentifiers: [domainIdentifier])
-                guard indexedAccountKey == accountKey, !searchable.isEmpty else { return }
-                try? await idx.indexSearchableItems(searchable)
             }
-        } else if !searchable.isEmpty {
-            CSSearchableIndex.default().indexSearchableItems(searchable) { _ in }
+            guard operationGeneration == gen, indexedAccountKey == accountKey, !searchable.isEmpty else { return }
+            try? await idx.indexSearchableItems(searchable)
         }
         #endif
     }
 
-    /// Removes all indexed Corrosion titles (called on sign-out, 401, and account switches).
+    /// Removes all indexed Corrosion titles (called on sign-out, 401, cold-restore mismatch, and account switches).
     public static func clear() {
         indexedAccountKey = nil
+        operationGeneration += 1
+        let gen = operationGeneration
         #if canImport(CoreSpotlight) && !os(tvOS)
         guard CSSearchableIndex.isIndexingAvailable() else { return }
-        CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [domainIdentifier]) { _ in }
+        let prior = pendingOperation
+        pendingOperation = Task { @MainActor in
+            await prior?.value
+            guard operationGeneration >= gen else { return }
+            try? await CSSearchableIndex.default().deleteSearchableItems(withDomainIdentifiers: [domainIdentifier])
+        }
         #endif
     }
 }

@@ -20,6 +20,8 @@ public final class NavigationRouter {
     public var resetToken = 0
 
     private var dispatchGeneration = 0
+    /// Serializes inbound Live TV tunes so a previous lease finishes closing before a new one opens.
+    private var activeTuneTask: Task<Void, Never>?
 
     public init() {}
 
@@ -109,20 +111,29 @@ public final class NavigationRouter {
         await perform(link, account: account, session: session, playback: playback)
     }
 
-    /// Resolves a Handoff activity, validating server identity and clamping explicit playback position.
+    /// Resolves a Handoff activity, validating exact server identity (origin + case-preserved path)
+    /// and clamping explicit playback position.
     public func perform(
         handoff: HandoffPayload,
         account: SessionModel.Account,
         session: SessionModel,
         playback: PlaybackCoordinator
     ) async {
+        guard !handoff.serverKey.isEmpty else {
+            session.toast = Toast("Sign in to that server to continue from Handoff.")
+            return
+        }
         let activeAccount: SessionModel.Account
         let activeIdentity = StoredSession.serverIdentity(for: account.stored.serverURL)
-        if handoff.serverKey.isEmpty || handoff.serverKey == activeIdentity || handoff.serverKey == account.stored.key {
+        let stored = session.storedSessions
+        let exactMatchesActive = handoff.serverKey == activeIdentity
+        let legacyOriginMatchesActive = Self.isOriginOnlyKey(handoff.serverKey)
+            && handoff.serverKey.lowercased() == account.stored.key
+            && stored.filter { $0.key == account.stored.key }.count <= 1
+
+        if exactMatchesActive || legacyOriginMatchesActive {
             activeAccount = account
-        } else if let matching = session.storedSessions.first(where: {
-            StoredSession.serverIdentity(for: $0.serverURL) == handoff.serverKey || $0.key == handoff.serverKey
-        }) {
+        } else if let matching = Self.resolveStoredSession(for: handoff.serverKey, in: stored) {
             await session.switchTo(matching)
             guard let switched = session.account else { return }
             activeAccount = switched
@@ -144,6 +155,21 @@ public final class NavigationRouter {
         }
     }
 
+    private static func isOriginOnlyKey(_ key: String) -> Bool {
+        guard let comps = URLComponents(string: key) else { return false }
+        return comps.path.isEmpty || comps.path == "/"
+    }
+
+    private static func resolveStoredSession(for serverKey: String, in sessions: [StoredSession]) -> StoredSession? {
+        if let exact = sessions.first(where: { StoredSession.serverIdentity(for: $0.serverURL) == serverKey }) {
+            return exact
+        }
+        guard isOriginOnlyKey(serverKey) else { return nil }
+        let lowered = serverKey.lowercased()
+        let matches = sessions.filter { $0.key == lowered }
+        return matches.count == 1 ? matches[0] : nil
+    }
+
     public func perform(
         _ link: DeepLink,
         account: SessionModel.Account,
@@ -152,6 +178,11 @@ public final class NavigationRouter {
     ) async {
         dispatchGeneration += 1
         let mine = dispatchGeneration
+        let expectedAccountKey = account.stored.accountKey
+
+        func isCurrent() -> Bool {
+            mine == dispatchGeneration && session.account?.stored.accountKey == expectedAccountKey
+        }
 
         switch link {
         case .tab(let tab):
@@ -179,12 +210,12 @@ public final class NavigationRouter {
             playback.screen = nil
             do {
                 let item = try await account.client.item(itemId)
-                guard mine == dispatchGeneration else { return }
+                guard isCurrent() else { return }
                 let targetTab: LibraryTab = item.type == .movie ? .movies : .shows
                 selectedTab = targetTab == .movies ? .movies : .shows
                 pendingItems[targetTab] = item
             } catch {
-                guard mine == dispatchGeneration else { return }
+                guard isCurrent() else { return }
                 session.report(error)
             }
 
@@ -203,33 +234,40 @@ public final class NavigationRouter {
                 session.toast = Toast("Live TV isn't available for this account.")
                 return
             }
-            // Dismiss any currently playing screen so its lease closes before tuning a new channel.
-            if playback.screen != nil {
-                playback.screen = nil
-                await Task.yield()
-            }
             selectedTab = .live
             resetToken += 1
-            do {
-                let channels = try await account.client.channels()
-                guard mine == dispatchGeneration else { return }
-                let target: Item
-                if let match = channels.first(where: { $0.id == channelId }) {
-                    target = match
-                } else {
-                    target = try await account.client.item(channelId)
-                    guard mine == dispatchGeneration else { return }
+            let priorTune = activeTuneTask
+            let task = Task { @MainActor in
+                // Serialize behind any prior inbound tune and await full teardown of any active
+                // Live TV player or guide preview BEFORE opening a new server lease.
+                await priorTune?.value
+                guard isCurrent() else { return }
+                await playback.teardownActiveLive()
+                guard isCurrent() else { return }
+                do {
+                    let channels = try await account.client.channels()
+                    guard isCurrent() else { return }
+                    let target: Item
+                    if let match = channels.first(where: { $0.id == channelId }) {
+                        target = match
+                    } else {
+                        target = try await account.client.item(channelId)
+                        guard isCurrent() else { return }
+                    }
+                    let tune = try await Task { try await account.client.tune(target) }.value
+                    guard isCurrent() else {
+                        await Task { try? await account.client.closeLiveStream(tune.leaseId) }.value
+                        return
+                    }
+                    playback.screen = .live(tune, channels: channels.isEmpty ? [target] : channels)
+                } catch {
+                    guard isCurrent() else { return }
+                    session.report(error)
                 }
-                let tune = try await Task { try await account.client.tune(target) }.value
-                guard mine == dispatchGeneration else {
-                    await Task { try? await account.client.closeLiveStream(tune.leaseId) }.value
-                    return
-                }
-                playback.screen = .live(tune, channels: channels.isEmpty ? [target] : channels)
-            } catch {
-                guard mine == dispatchGeneration else { return }
-                session.report(error)
             }
+            activeTuneTask = task
+            await task.value
+            if activeTuneTask == task { activeTuneTask = nil }
         }
     }
 
@@ -248,18 +286,28 @@ public final class NavigationRouter {
             dispatchGeneration += 1
             mine = dispatchGeneration
         }
+        let expectedAccountKey = account.stored.accountKey
+        func isCurrent() -> Bool {
+            mine == dispatchGeneration && session.account?.stored.accountKey == expectedAccountKey
+        }
         do {
             var item = try await account.client.item(itemId)
-            guard mine == dispatchGeneration else { return }
+            guard isCurrent() else { return }
             if let explicit = explicitPositionTicks, explicit > 0 {
                 let clamped = item.runTimeTicks.map { min(explicit, max(0, $0)) } ?? explicit
                 var data = item.userData ?? UserData()
                 data.playbackPositionTicks = clamped
                 item.userData = data
             }
-            await Navigation.play(item, account: account, session: session, playback: playback)
+            let screen = try await Navigation.negotiatePlay(item, account: account)
+            guard isCurrent() else { return }
+            if let screen {
+                playback.screen = screen
+            } else {
+                session.toast = Toast("No episodes available.")
+            }
         } catch {
-            guard mine == dispatchGeneration else { return }
+            guard isCurrent() else { return }
             session.report(error)
         }
     }

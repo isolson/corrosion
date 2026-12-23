@@ -91,7 +91,7 @@ import Testing
     }
 
     @Test func contextMenuQuickActionsMatchItemStateAndType() {
-        let unwatched = Item(id: "m1", name: "Harbor", type: .movie)
+        let unwatched = Item(id: "m1", name: "Harbor", type: .movie, userData: UserData())
         #expect(ItemQuickActions.actions(for: unwatched) == [
             .play(resume: false),
             .toggleWatched(targetPlayed: true),
@@ -110,10 +110,17 @@ import Testing
             .toggleFavorite(targetFavorite: false),
         ])
 
-        let series = Item(id: "s1", name: "Tides", type: .series)
+        let series = Item(id: "s1", name: "Tides", type: .series, userData: UserData())
         #expect(ItemQuickActions.actions(for: series) == [
             .play(resume: false),
             .toggleFavorite(targetFavorite: true),
+        ])
+
+        // Partial Jellyfin SearchHints without UserData omit speculative watched/favorite toggles.
+        let partialMovie = Item(id: "m2", name: "Hint Movie", type: .movie)
+        #expect(ItemQuickActions.actions(for: partialMovie, hasInfo: true) == [
+            .play(resume: false),
+            .moreInfo,
         ])
 
         let ep = Item(
@@ -258,14 +265,14 @@ import Testing
         // Start zapping to ch2 (delayed PlaybackInfo), wait until PlaybackInfo is genuinely in flight,
         // then background before the reply arrives.
         let zapTask = Task { await model.tune(to: ch2) }
-        for _ in 0..<40 where !t.calls.contains(where: { $0.hasPrefix("POST /Items/c2/PlaybackInfo") }) {
+        for _ in 0..<40 where !t.snapshotCalls().contains(where: { $0.hasPrefix("POST /Items/c2/PlaybackInfo") }) {
             try await Task.sleep(for: .milliseconds(5))
         }
         await model.suspendForBackground()
         await zapTask.value
 
         #expect(model.suspendedForBackground == true)
-        let closedLeases = t.calls.filter { $0.hasPrefix("POST /LiveStreams/Close") }
+        let closedLeases = t.snapshotCalls().filter { $0.hasPrefix("POST /LiveStreams/Close") }
         #expect(closedLeases.contains { $0.contains("LiveStreamId=lease-a") })
         #expect(closedLeases.contains { $0.contains("LiveStreamId=lease-b") })
 
@@ -406,5 +413,191 @@ import Testing
         } else {
             Issue.record("Expected video playback screen from Handoff")
         }
+    }
+
+    @Test func naturalEpisodeCompletionAllowsAutoplayAndManualAdvance() async throws {
+        let ep1 = Item(id: "e1", name: "One", type: .episode, runTimeTicks: Ticks(seconds: 1200), seriesId: "s1")
+        let ep2 = Item(id: "e2", name: "Two", type: .episode, runTimeTicks: Ticks(seconds: 1200), seriesId: "s1")
+        let t = ScriptedTransport()
+        t.respond("POST", "/Sessions/Playing", status: 204, body: "")
+        t.respond("POST", "/Sessions/Playing/Stopped", status: 204, body: "")
+        t.respond("POST", "/Items/e2/PlaybackInfo", body: """
+            {"PlaySessionId":"p2","MediaSources":[{"Id":"e2","DirectStreamUrl":"/Videos/e2/stream?Static=true"}]}
+            """)
+
+        let (session, _, _) = makeSession(t)
+        let auth = try JSONDecoder().decode(AuthResult.self, from: Data("{\"AccessToken\":\"x\",\"User\":\(me)}".utf8))
+        session.complete(auth, server: server)
+        let account = try #require(session.account)
+
+        let model = PlayerModel(
+            presentation: Presentation(item: ep1, url: URL(string: "http://tv.test/Videos/e1/stream")!, startTicks: 0, playSessionId: "p1", mediaSourceId: "e1", subtitles: []),
+            account: account
+        )
+        model.start(settings: PlaybackSettings())
+        // Natural completion reports stop without marking the player dismissed.
+        await model.finish()
+        #expect(model.ended == true)
+
+        // Countdown / Play Now advances cleanly to ep2 and starts playback.
+        try await model.advance(to: ep2, settings: PlaybackSettings())
+        #expect(model.presentation.item.id == "e2")
+        #expect(model.ended == false)
+        await model.stop()
+    }
+
+    @Test func foregroundReturnWhileSuspensionAwaitsStaleTuneDoesNotCloseResumedLease() async throws {
+        let ch1 = Item(id: "c1", name: "News", type: .tvChannel, number: "1")
+        let ch2 = Item(id: "c2", name: "Sports", type: .tvChannel, number: "2")
+        let t = ScriptedTransport()
+        t.respond("POST", "/LiveStreams/Close", status: 204, body: "")
+        t.delay("POST", "/Items/c2/PlaybackInfo", by: .milliseconds(120))
+        t.respond("POST", "/Items/c2/PlaybackInfo", body: """
+            {"PlaySessionId":"p2","MediaSources":[{"Id":"c2","LiveStreamId":"lease-stale","TranscodingUrl":"/Videos/c2/live.m3u8?LiveStreamId=lease-stale"}]}
+            """)
+        t.respond("POST", "/Items/c2/PlaybackInfo", body: """
+            {"PlaySessionId":"p3","MediaSources":[{"Id":"c2","LiveStreamId":"lease-fresh","TranscodingUrl":"/Videos/c2/live.m3u8?LiveStreamId=lease-fresh"}]}
+            """)
+
+        let (session, _, _) = makeSession(t)
+        let auth = try JSONDecoder().decode(AuthResult.self, from: Data("{\"AccessToken\":\"x\",\"User\":\(me)}".utf8))
+        session.complete(auth, server: server)
+        let account = try #require(session.account)
+        let initial = LiveTune(channel: ch1, leaseId: "lease-a", url: URL(string: "http://tv.test/Videos/c1/live.m3u8?LiveStreamId=lease-a")!, playSessionId: "p1")
+        let model = LivePlayerModel(tune: initial, channels: [ch1, ch2], account: account)
+
+        let zapTask = Task { await model.tune(to: ch2) }
+        for _ in 0..<40 where !t.snapshotCalls().contains(where: { $0.hasPrefix("POST /Items/c2/PlaybackInfo") }) {
+            try await Task.sleep(for: .milliseconds(5))
+        }
+        // Start suspending while lease-stale's PlaybackInfo is still in flight, then foreground immediately.
+        let suspendTask = Task { await model.suspendForBackground() }
+        try await Task.sleep(for: .milliseconds(15))
+        t.delay("POST", "/Items/c2/PlaybackInfo", by: .zero)
+        let resumeTask = Task { await model.resumeFromBackground() }
+        await suspendTask.value
+        await zapTask.value
+        await resumeTask.value
+
+        #expect(model.suspendedForBackground == false)
+        #expect(model.tune.leaseId == "lease-fresh")
+        let closes = t.snapshotCalls().filter { $0.hasPrefix("POST /LiveStreams/Close") }
+        #expect(closes.contains { $0.contains("LiveStreamId=lease-stale") })
+        #expect(!closes.contains { $0.contains("LiveStreamId=lease-fresh") })
+        await model.stop()
+    }
+
+    @Test func deepLinkTuneAwaitsExistingLiveLeaseTeardownBeforeOpeningNewLease() async throws {
+        let ch1 = Item(id: "c1", name: "News", type: .tvChannel, number: "1")
+        let ch2 = Item(id: "c2", name: "Sports", type: .tvChannel, number: "2")
+        let t = ScriptedTransport()
+        t.delay("POST", "/LiveStreams/Close", by: .milliseconds(50))
+        t.respond("POST", "/LiveStreams/Close", status: 204, body: "")
+        t.respond("GET", "/LiveTv/Channels", body: #"{"Items":[{"Id":"c1","Name":"News","Type":"TvChannel","Number":"1"},{"Id":"c2","Name":"Sports","Type":"TvChannel","Number":"2"}],"TotalRecordCount":2}"#)
+        t.respond("POST", "/Items/c2/PlaybackInfo", body: """
+            {"PlaySessionId":"p2","MediaSources":[{"Id":"c2","LiveStreamId":"lease-2","TranscodingUrl":"/Videos/c2/live.m3u8?LiveStreamId=lease-2"}]}
+            """)
+
+        let (session, _, _) = makeSession(t)
+        let auth = try JSONDecoder().decode(AuthResult.self, from: Data("{\"AccessToken\":\"x\",\"User\":\(me)}".utf8))
+        session.complete(auth, server: server)
+        let account = try #require(session.account)
+        let playback = PlaybackCoordinator()
+        let router = NavigationRouter()
+
+        let active = LiveTune(channel: ch1, leaseId: "lease-1", url: URL(string: "http://tv.test/Videos/c1/live.m3u8?LiveStreamId=lease-1")!, playSessionId: "p1")
+        let liveModel = LivePlayerModel(tune: active, channels: [ch1, ch2], account: account)
+        playback.screen = .live(active, channels: [ch1, ch2])
+        let token = playback.registerLiveTeardown { await liveModel.stop() }
+        defer { playback.unregisterLiveTeardown(token) }
+
+        await router.perform(.tune(channelId: "c2"), account: account, session: session, playback: playback)
+        let calls = t.snapshotCalls()
+        let closeIndex = try #require(calls.firstIndex { $0.hasPrefix("POST /LiveStreams/Close") && $0.contains("lease-1") })
+        let newTuneIndex = try #require(calls.firstIndex { $0.hasPrefix("POST /Items/c2/PlaybackInfo") })
+        #expect(closeIndex < newTuneIndex)
+        if case .live(let next, _) = playback.screen {
+            #expect(next.leaseId == "lease-2")
+        } else {
+            Issue.record("Expected new live tune screen")
+        }
+    }
+
+    @Test func accountSwitchDuringDelayedPlaybackNegotiationIgnoresStalePresentationAnd401() async throws {
+        let t = ScriptedTransport()
+        t.respond("GET", "/Items/m1", body: #"{"Id":"m1","Name":"Adult Movie","Type":"Movie"}"#)
+        t.delay("POST", "/Items/m1/PlaybackInfo", by: .milliseconds(80))
+        t.respond("POST", "/Items/m1/PlaybackInfo", status: 401, body: "")
+
+        let (session, _, _) = makeSession(t)
+        let adminAuth = try JSONDecoder().decode(AuthResult.self, from: Data("{\"AccessToken\":\"admin-tok\",\"User\":\(me)}".utf8))
+        session.complete(adminAuth, server: server)
+        let adminAccount = try #require(session.account)
+        let playback = PlaybackCoordinator()
+        let router = NavigationRouter()
+
+        // Start playback for admin, then switch to a kid profile while PlaybackInfo is in flight.
+        let playTask = Task {
+            await router.perform(.play(itemId: "m1"), account: adminAccount, session: session, playback: playback)
+        }
+        try await Task.sleep(for: .milliseconds(20))
+        let kidUser = #"{"Id":"kid","Name":"Kid","Policy":{"IsAdministrator":false,"EnableLiveTvAccess":false}}"#
+        let kidAuth = try JSONDecoder().decode(AuthResult.self, from: Data(#"{"AccessToken":"kid-tok","User":\#(kidUser)}"#.utf8))
+        session.complete(kidAuth, server: server)
+        router.resetForAccountChange()
+        await playTask.value
+
+        // Stale 401 from admin MUST NOT log out the newly active kid account or present admin's playback.
+        #expect(session.account?.user.id == "kid")
+        #expect(playback.screen == nil)
+    }
+
+    @Test func coldRestoreEvictsPersistedWidgetSnapshotBelongingToAnotherAccount() async throws {
+        let defaultsSuite = "corrosion.test.cold.defaults.\(UUID().uuidString)"
+        let widgetSuite = "corrosion.test.cold.widget.\(UUID().uuidString)"
+        let defaults = UserDefaults(suiteName: defaultsSuite)!
+        let widgetDefaults = UserDefaults(suiteName: widgetSuite)!
+        defer {
+            defaults.removePersistentDomain(forName: defaultsSuite)
+            widgetDefaults.removePersistentDomain(forName: widgetSuite)
+        }
+
+        // Seed persisted widget snapshot owned by admin from a previous app launch.
+        let adminStored = StoredSession(serverURL: server, token: "admin-tok", userId: "admin", userName: "Admin")
+        let movie = Item(id: "m-adult", name: "Restricted", type: .movie, runTimeTicks: Ticks(seconds: 3600),
+                         userData: UserData(playbackPositionTicks: 600 * 10_000_000, played: false, isFavorite: false))
+        UpNextSnapshotStore.update(tab: .movies, items: [movie], accountKey: adminStored.accountKey, defaults: widgetDefaults)
+        defaults.set(adminStored.accountKey, forKey: "corrosion.cache.accountKey")
+        #expect(UpNextSnapshotStore.load(defaults: widgetDefaults).items.count == 1)
+
+        // Cold restore launches offline into a different (kid) stored session on the same server.
+        let kidStored = StoredSession(serverURL: server, token: "kid-tok", userId: "kid", userName: "Kid")
+        let creds = MemoryCredentialStore()
+        try creds.save(kidStored)
+        let t = ScriptedTransport()
+        t.respond("GET", "/Users/Me", status: 599, body: "")
+        let session = SessionModel(
+            credentials: creds,
+            history: MemoryServerHistory(),
+            identity: ClientIdentity(clientName: "Test", deviceName: "Sim", deviceId: "d1", version: "1"),
+            transport: t,
+            defaults: defaults,
+            widgetDefaults: widgetDefaults
+        )
+        await session.restore()
+        #expect(session.account?.user.id == "kid")
+        #expect(UpNextSnapshotStore.load(defaults: widgetDefaults).items.isEmpty)
+    }
+
+    @Test func liveInterruptionPreservesAutoResumeWhileExplicitUserPauseCancelsIt() {
+        var machine = AudioSessionStateMachine()
+        // System interruption while playing pauses, then ended(.shouldResume) resumes.
+        #expect(machine.handleInterruption(typeRaw: AudioSessionDecision.interruptionBegan, optionsRaw: 0, isCurrentlyPlaying: true) == .pause)
+        #expect(machine.handleInterruption(typeRaw: AudioSessionDecision.interruptionEnded, optionsRaw: AudioSessionDecision.shouldResumeOption, isCurrentlyPlaying: false) == .resume)
+
+        // Explicit user pause during an interruption cancels automatic resume.
+        #expect(machine.handleInterruption(typeRaw: AudioSessionDecision.interruptionBegan, optionsRaw: 0, isCurrentlyPlaying: true) == .pause)
+        machine.cancelPendingResume()
+        #expect(machine.handleInterruption(typeRaw: AudioSessionDecision.interruptionEnded, optionsRaw: AudioSessionDecision.shouldResumeOption, isCurrentlyPlaying: false) == .none)
     }
 }

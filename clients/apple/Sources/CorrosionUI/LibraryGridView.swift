@@ -11,6 +11,7 @@ final class LibraryModel {
     var total = 0
     var loading = false
     var error: String?
+    var failure: Error?
     private var generation = 0
 
     init(tab: LibraryTab, account: SessionModel.Account) {
@@ -46,9 +47,11 @@ final class LibraryModel {
             items = HomeComposer.titles(page.items)
             total = page.totalRecordCount
             error = nil
+            failure = nil
         } catch {
             guard mine == generation else { return }
             self.error = "Couldn't load your library."
+            self.failure = error
         }
     }
 
@@ -68,9 +71,11 @@ final class LibraryModel {
             items += HomeComposer.titles(page.items)
             total = page.totalRecordCount
             error = nil
+            failure = nil
         } catch {
             guard mine == generation else { return }
             self.error = "Couldn't load your library."
+            self.failure = error
         }
     }
 }
@@ -126,13 +131,24 @@ struct LibraryGridView: View {
             }
             .padding(.bottom, Theme.sectionGap)
         }
-        .refreshable { await model.refresh() }
+        .refreshable {
+            await model.refresh()
+            if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+        }
         .scrollIndicators(.hidden)
         .background(Theme.canvas.ignoresSafeArea())
-        .task { if model.items.isEmpty { await model.loadMore() } }
+        .task {
+            if model.items.isEmpty {
+                await model.loadMore()
+                if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+            }
+        }
         .onChange(of: playback.generation) { _, _ in
             guard !model.items.isEmpty else { return }
-            Task { await model.refresh() }
+            Task {
+                await model.refresh()
+                if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+            }
         }
     }
 

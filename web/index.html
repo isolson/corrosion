@@ -161,9 +161,9 @@
         >
         <nav data-ui="nav" aria-label="Sections">
           <span class="nav-ind" aria-hidden="true"></span>
-          <button data-ui="tab" data-icon="film" data-tab="Movie" class="fx">Movies</button>
-          <button data-ui="tab" data-icon="tv" data-tab="Series" class="fx">Shows</button>
-          <button data-ui="tab" data-icon="live" data-tab="Live" {{live}} class="fx">Live TV</button>
+          <button data-ui="tab" data-icon="film" data-tab="Movie" class="fx"><span class="lbl">Movies</span></button>
+          <button data-ui="tab" data-icon="tv" data-tab="Series" class="fx"><span class="lbl">Shows</span></button>
+          <button data-ui="tab" data-icon="live" data-tab="Live" {{live}} class="fx"><span class="lbl">Live TV</span></button>
         </nav>
         <button
           data-ui="search-entry"
@@ -182,7 +182,7 @@
         >
           <svg viewBox="0 0 24 24" aria-hidden="true">
             <rect x="3" y="4.5" width="18" height="12.5" rx="2.6" />
-            <path d="M8.5 21h7M12 17v4" />
+            <path d="M8.5 21h7M12 17v4M12 7.75v6M9 10.75h6" />
           </svg>
         </button>
         <button
@@ -224,18 +224,8 @@
                     data-ui="hero-play"
                     class="btn primary fx"
                   ></button>
-                  <button data-ui="hero-secondary" data-icon="info" class="btn glass fx">
-                    More Info
-                  </button>
-                  <button
-                    data-ui="connect-entry"
-                    class="btn glass fx hero-connect"
-                  >
-                    <svg viewBox="0 0 24 24" aria-hidden="true">
-                      <rect x="3" y="4.5" width="18" height="12.5" rx="2.6" />
-                      <path d="M8.5 21h7M12 17v4" />
-                    </svg>
-                    Connect a TV
+                  <button data-ui="hero-secondary" data-icon="info" class="btn glass fx" aria-label="More Info">
+                    <span class="lbl">More Info</span>
                   </button>
                 </div>
               </div>

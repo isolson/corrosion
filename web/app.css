@@ -2687,31 +2687,26 @@ body[data-player] .nav-connect {
   opacity: 0;
   pointer-events: none;
 }
-.hero-connect {
-  display: none;
-}
 @media (max-width: 1023px) {
   /* The hub's top bar is the only chrome on a phone or tablet. */
   body[data-view="connect"] [data-ui="nav"],
   body[data-view="connect"] [data-ui="account-entry"],
   body[data-view="connect"] [data-ui="search-entry"],
+  body[data-view="connect"] .nav-connect,
   body[data-view="connect"] .brand {
     display: none;
   }
   #connect {
     padding-top: calc(max(12px, env(safe-area-inset-top)) + 8px);
   }
-  .nav-connect {
-    display: none;
-  }
-  .hero-connect {
-    display: inline-flex;
-  }
 }
-@media (min-width: 601px) and (max-width: 1023px) {
-  .hero-connect svg {
-    width: 20px;
-    height: 20px;
+/* Phones: Connect a TV is a round glyph between Search and Account. */
+@media (max-width: 600px) {
+  .nav-connect {
+    top: max(12px, env(safe-area-inset-top));
+    right: 68px;
+    width: 48px;
+    height: 48px;
   }
 }
 
@@ -2821,12 +2816,10 @@ html[data-vt="back"]::view-transition-group(hero-art) {
     min-height: 0;
   }
   .hero-lockup .actions {
-    flex-direction: column;
-    gap: 10px;
     margin-top: 18px;
   }
-  .hero-lockup .btn {
-    width: 100%;
+  .hero-lockup [data-ui="hero-play"] {
+    flex: 1;
   }
   #hero > .icon-btn,
   .dots {
@@ -3149,15 +3142,10 @@ body[data-player] .nav-search {
     display: none;
   }
 }
-@media (max-width: 1023px) {
-  .nav-search {
-    right: calc(var(--inset) + var(--nav) + 12px);
-  }
-}
 @media (max-width: 600px) {
   .nav-search {
     top: max(12px, env(safe-area-inset-top));
-    right: 68px;
+    right: 124px;
     width: 48px;
     height: 48px;
     padding: 0;
@@ -4842,6 +4830,47 @@ body[data-player] .nav-search {
   margin-top: 12px;
 }
 
+/* ---- phones and iPhone Duo (≤ 890 px): Play and a round More Info glyph share one row; text reads over bright art ---- */
+@media (max-width: 890px) {
+  .hero-lockup .actions {
+    flex-wrap: nowrap;
+    gap: 10px;
+  }
+  .hero-lockup [data-ui="hero-secondary"] {
+    flex: none;
+    width: 48px;
+    padding: 0;
+    justify-content: center;
+    border-radius: 50%;
+  }
+  .hero-lockup [data-ui="hero-secondary"] .lbl {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  /* The top bar floats over the art: darken its band so the tabs and the title stay legible. */
+  .hero-scrim {
+    background-image:
+      linear-gradient(to bottom, rgba(5, 5, 6, 0.62) 0%, rgba(5, 5, 6, 0.2) 24%, rgba(5, 5, 6, 0) 40%),
+      linear-gradient(
+        to top,
+        #050506 0%,
+        rgba(5, 5, 6, 0.92) 22%,
+        rgba(5, 5, 6, 0.6) 46%,
+        rgba(5, 5, 6, 0.2) 66%,
+        rgba(5, 5, 6, 0) 84%
+      );
+  }
+  .hero-lockup h1,
+  .hero-lockup .meta,
+  #overview {
+    text-shadow: 0 1px 12px rgba(0, 0, 0, 0.7);
+  }
+}
+
 /* ---- phones and iPhone Duo (≤ 890 px): 44 px touch targets, text at least 12 px ---- */
 @media (min-width: 601px) and (max-width: 890px) {
   :root {
@@ -4865,8 +4894,8 @@ body[data-player] .nav-search {
     white-space: nowrap;
   }
 }
-/* Too narrow to centre the tab pill between the wordmark and the buttons: logo, then pill. */
-@media (min-width: 601px) and (max-width: 720px) {
+/* Too narrow to centre the tab pill beside Search, Connect a TV and Account: logo, then pill. */
+@media (min-width: 601px) and (max-width: 820px) {
   .brand span {
     display: none;
   }
@@ -4945,7 +4974,34 @@ body[data-player] .nav-search {
     width: 100%;
   }
 }
+@media (min-width: 601px) and (max-width: 720px) {
+  [data-ui="tab"] svg {
+    display: none;
+  }
+}
 @media (max-width: 360px) {
+  /* Glyph tabs, so the pill clears Search, Connect a TV and Account. */
+  [data-ui="tab"] {
+    width: 44px;
+    padding: 0;
+  }
+  [data-ui="tab"] .lbl {
+    position: absolute;
+    width: 1px;
+    height: 1px;
+    overflow: hidden;
+    clip-path: inset(50%);
+    white-space: nowrap;
+  }
+  [data-ui="account-entry"] {
+    right: 8px;
+  }
+  .nav-connect {
+    right: 60px;
+  }
+  .nav-search {
+    right: 112px;
+  }
   /* "App Password" stays on one line beside "TV Code". */
   .seg-tab svg {
     display: none;

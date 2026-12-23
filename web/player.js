@@ -238,7 +238,7 @@ export async function openLease(item) {
   const info = await api("/Items/" + item.Id + "/PlaybackInfo", "POST", { DeviceProfile: deviceProfile() });
   const source = info.MediaSources?.[0];
   if (!source?.LiveStreamId || !source.Path) {
-    if (source?.LiveStreamId) closeLease(source.LiveStreamId);
+    if (source?.LiveStreamId) await closeLease(source.LiveStreamId);
     throw Object.assign(Error(unsupported), { status: 415 });
   }
   return { lease: source.LiveStreamId, path: source.Path };

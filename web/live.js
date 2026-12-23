@@ -249,12 +249,26 @@ const pv = {
 pv.video.disablePictureInPicture = true;
 const previewOn = () =>
   big.matches && mode() === "timeline" && !!els.body?.isConnected && !$("live").hidden && !document.hidden && !document.body.dataset.player;
+function clearDwell() {
+  clearTimeout(pv.timer);
+  pv.timer = 0;
+}
+function leavePreview(e) {
+  if (!pv.timer) return;
+  const row = e.target.closest("[data-ui=guide-row]");
+  if (row?.dataset.id !== pv.target || row.contains(e.relatedTarget)) return;
+  // The other input can still hold this channel while one leaves.
+  if (row.matches(e.type === "pointerout" ? ":focus-within" : ":hover")) return;
+  clearDwell();
+  pv.target = null;
+  pv.last = null;
+}
 function focusPreview(c) {
   if (!previewOn()) return;
   pv.last = c;
   if (c.Id === pv.target) return;
   pv.target = c.Id;
-  clearTimeout(pv.timer);
+  clearDwell();
   // Back on the channel that is already playing: keep its stream.
   if (c.Id !== pv.id) pv.timer = setTimeout(() => tunePreview(c), PREVIEW_DWELL);
   if (pv.state === "failed") pv.state = "idle";
@@ -265,6 +279,7 @@ function setPreview(state) {
   paintPreview();
 }
 function tunePreview(c) {
+  pv.timer = 0;
   const mine = ++pv.gen,
     prior = pv.chain;
   setPreview("tuning");
@@ -289,7 +304,7 @@ function tunePreview(c) {
     const v = pv.video,
       failed = () => {
         if (mine !== pv.gen) return;
-        releasePreview();
+        pv.chain = Promise.all([pv.chain, releasePreview()]);
         setPreview("failed");
       };
     v.onplaying = () => mine === pv.gen && setPreview("playing");
@@ -315,18 +330,19 @@ function releasePreview() {
   return lease ? closeLease(lease) : Promise.resolve();
 }
 function stopPreview() {
-  clearTimeout(pv.timer);
+  clearDwell();
   pv.gen++;
   pv.target = null;
   pv.state = "idle";
-  const done = releasePreview();
+  // A superseded openLease closes its own lease when it returns. Wait for both closes.
+  pv.chain = Promise.all([pv.chain, releasePreview()]);
   paintPreview();
-  return done;
+  return pv.chain;
 }
 // Opening channel `c` full screen: the preview's open stream of `c` (a tune in flight finishes first), else
 // null once the preview's own lease is back.
 async function takePreview(c) {
-  clearTimeout(pv.timer);
+  clearDwell();
   if (pv.target === c.Id) await pv.chain;
   if (pv.id === c.Id && pv.lease) {
     const out = { lease: pv.lease, path: pv.path };
@@ -667,8 +683,10 @@ function filterBar() {
       e.stopPropagation();
       if (term) return setTerm("");
       const to = firstStop();
-      if (to) to.focus({ preventScroll: true });
-      else input.blur();
+      if (to) {
+        to.focus({ preventScroll: true });
+        to.scrollIntoView({ block: "nearest" });
+      } else input.blur();
     } else if (e.key === "ArrowDown" || e.key === "Enter") {
       const first = visible()[0];
       if (!first) return;
@@ -763,6 +781,7 @@ function paintLive(d) {
   if (channels.length) {
     els.body.addEventListener("keydown", listKeys);
     els.body.addEventListener("wheel", (e) => mode() === "timeline" && e.target.closest?.(".tl") && wheel(e), { passive: false });
+    for (const type of ["focusout", "pointerout"]) els.body.addEventListener(type, leavePreview);
     // Focus and hover both show their programme above the grid.
     for (const type of ["focusin", "pointerover"])
       els.body.addEventListener(type, (e) => {

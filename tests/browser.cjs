@@ -1874,6 +1874,10 @@ async function liveGuide({ browser, origin, state }) {
     assert.equal(await box.locator('[data-ui="preview-logo"]').count(), 1);
     await page.waitForTimeout(2300);
     assert.equal(tunes.length, 0, "the preview tuned without focus or hover");
+    await onNow(1).hover();
+    await page.mouse.move(5, 5);
+    await page.waitForTimeout(2200);
+    assert.equal(tunes.length, 0, "leaving the grid did not cancel the hover dwell");
     // Hover: one tune after the 2 s dwell, muted, beside that channel's programme.
     const hovered = Date.now();
     await onNow(1).hover();
@@ -1983,6 +1987,32 @@ async function liveGuide({ browser, origin, state }) {
     assert.ok(await inView());
     assert.equal(await page.evaluate(() => scrollY), 0, "the page scrolled");
     assert.equal(await page.locator(".guide-head").evaluate((e) => e.getBoundingClientRect().top), headTop, "the head moved");
+    await page.locator(".guide-list").evaluate((l) => (l.scrollTop = l.scrollHeight));
+    await page.keyboard.press("/");
+    await page.keyboard.press("Escape");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "guide-block");
+    assert.ok(await inView(), "closing search left focus outside the visible rows");
+
+    // Hold the preview response while Enter opens a different channel through search.
+    let release;
+    const pending = new Promise((resolve) => (release = resolve));
+    await page.route("**/Items/" + cnn + "/PlaybackInfo*", async (route) => {
+      await pending;
+      await route.fallback();
+    }, { times: 1 });
+    const tuning = page.waitForRequest("**/Items/" + cnn + "/PlaybackInfo*");
+    await onNow(1).focus();
+    await tuning;
+    const beforeClose = closes.length;
+    await page.keyboard.press("/");
+    await page.keyboard.press("Enter");
+    release();
+    await playing(page);
+    assert.equal(tunes.at(-1).id, espn);
+    assert.equal(closes.length, beforeClose + 1);
+    assert.ok(closes.at(-1).at <= tunes.at(-1).at, "the player tuned before the pending preview closed");
+    await leasesSettle(context, 1);
+    await stop(page);
     await page.click('[data-tab="Movie"]');
     await leasesSettle(context, 0);
     assert.deepEqual(errors, []);

@@ -688,16 +688,37 @@ struct VideoPlayerView: View {
     }
 
     private func upNextCard(countdown: Int, next: Item) -> some View {
-        HStack(spacing: 16) {
-            VStack(alignment: .leading) {
-                Text("Up next in \(countdown)").font(.system(size: Theme.caption, weight: .semibold)).foregroundStyle(Theme.text2)
-                Text([next.episodeCode, next.name].compactMap { $0 }.joined(separator: " · ")).font(.system(size: Theme.body, weight: .semibold)).foregroundStyle(Theme.text)
-            }
+        let info = VStack(alignment: .leading, spacing: 2) {
+            Text("Up next in \(countdown)")
+                .font(.system(size: Theme.caption, weight: .semibold))
+                .foregroundStyle(Theme.text2)
+                .lineLimit(1)
+            Text([next.episodeCode, next.name].compactMap { $0 }.joined(separator: " · "))
+                .font(.system(size: Theme.body, weight: .semibold))
+                .foregroundStyle(Theme.text)
+                .lineLimit(2)
+        }
+        return Group {
             #if !os(tvOS)
-            Button { self.countdown = 0 } label: { Label("Play now", systemImage: "play.fill") }.playPillStyle()
-            Button { self.countdown = nil; close() } label: { Label("Cancel", systemImage: "xmark") }.glassPillStyle()
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 16) {
+                    info.fixedSize(horizontal: true, vertical: false)
+                    Button { self.countdown = 0 } label: { Label("Play now", systemImage: "play.fill") }.playPillStyle()
+                    Button { self.countdown = nil; close() } label: { Label("Cancel", systemImage: "xmark") }.glassPillStyle()
+                }
+                VStack(alignment: .leading, spacing: 12) {
+                    info
+                    HStack(spacing: 12) {
+                        Button { self.countdown = 0 } label: { Label("Play now", systemImage: "play.fill") }.playPillStyle()
+                        Button { self.countdown = nil; close() } label: { Label("Cancel", systemImage: "xmark") }.glassPillStyle()
+                    }
+                }
+            }
             #else
-            Text("Press Menu to stop").font(.system(size: Theme.caption)).foregroundStyle(Theme.text3)
+            HStack(spacing: 16) {
+                info
+                Text("Press Menu to stop").font(.system(size: Theme.caption)).foregroundStyle(Theme.text3)
+            }
             #endif
         }
         .padding(20)

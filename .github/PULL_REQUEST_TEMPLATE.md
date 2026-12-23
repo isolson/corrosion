@@ -1,6 +1,20 @@
+<!-- Title: <Area>: <imperative change>. Example: Web: Keep tabs responsive while the library loads. -->
+
+## Prompt
+
+<!-- Safe summary of the request. No raw private text. -->
+
+## Goal
+
+<!-- Success condition. One sentence. -->
+
+## Impact
+
+<!-- User-visible difference, or "Internal" and the reason. -->
+
 ## Gap
 
-<!-- Client, request and expected result. Link the FEATURES.md row. -->
+<!-- Affected client and observed problem. Link the FEATURES.md row. -->
 
 ## Fix
 

@@ -4,7 +4,15 @@
 
 ## Fix
 
+## Non-goals
+
+<!-- What this PR does not change. -->
+
 ## Tests
+
+## QA and evidence
+
+<!-- Commands run, with output. Before and after measurements for performance changes. Screenshots for `web/` changes, with private data removed. -->
 
 ## Affected builds, migration risk, rollback
 

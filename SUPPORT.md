@@ -19,7 +19,7 @@ Check screenshots, logs and attachments before you attach them, and use `tv.exam
 
 - [Report a bug](https://github.com/isolson/corrosion/issues/new?template=bug_report.yml) with the server version, the steps to reproduce it and what you expected.
 - [Report a client compatibility problem](https://github.com/isolson/corrosion/issues/new?template=client_compatibility.yml) with the app version, device model, operating system and media format.
-- [Request a feature](https://github.com/isolson/corrosion/issues/new?template=feature_request.yml) and describe the task you're trying to complete.
+- [Suggest a feature](https://github.com/isolson/corrosion/discussions) in Discussions, not in an issue, and describe the task you're trying to complete.
 
 ## Security and privacy
 

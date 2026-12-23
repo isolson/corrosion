@@ -21,7 +21,19 @@ public final class PlaybackCoordinator {
         }
     }
 
-    public var screen: Screen?
+    public var screen: Screen? {
+        didSet {
+            // If an unmounted Live TV presentation is dismissed or replaced before LivePlayerView
+            // claims ownership, close its lease immediately and keep that close awaitable.
+            guard let orphan = unmountedLiveLease else { return }
+            if case .live(let current, _) = screen, current.leaseId == orphan.leaseId { return }
+            unmountedLiveLease = nil
+            let closeTask = Task<Void, Never> { @MainActor in
+                _ = try? await orphan.client.closeLiveStream(orphan.leaseId)
+            }
+            trackPendingLiveTeardown(closeTask, unregistering: nil)
+        }
+    }
     /// Bumped when playback ends so lists refresh resume state.
     public var generation = 0
     private var liveTeardowns: [UUID: @MainActor () async -> Void] = [:]

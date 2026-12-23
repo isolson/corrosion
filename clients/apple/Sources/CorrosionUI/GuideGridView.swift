@@ -40,7 +40,12 @@ struct GuideGridView: View {
                 }
                 Spacer(minLength: 0)
                 if account.user.policy.isAdministrator {
-                    Button { Task { await model.refreshChannels() } } label: { Label("Refresh channels", systemImage: "arrow.clockwise") }
+                    Button {
+                        Task {
+                            await model.refreshChannels()
+                            if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
+                        }
+                    } label: { Label("Refresh channels", systemImage: "arrow.clockwise") }
                         .glassPillStyle()
                         .disabled(model.refreshing)
                 }
@@ -90,11 +95,13 @@ struct GuideGridView: View {
             }
         }
         .onDisappear {
-            if let token = previewTeardownToken {
-                playback.unregisterLiveTeardown(token)
-                previewTeardownToken = nil
+            let token = previewTeardownToken
+            previewTeardownToken = nil
+            let guidePreview = preview
+            let stopTask = Task { @MainActor in
+                await guidePreview.stop()
             }
-            Task { await preview.stop() }
+            playback.trackPendingLiveTeardown(stopTask, unregistering: token)
         }
     }
 

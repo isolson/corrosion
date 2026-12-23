@@ -9,6 +9,11 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
     private var replies: [String: [(Int, String)]] = [:]
     private var delays: [String: Duration] = [:]
     private(set) var calls: [String] = []
+    private var requestHook: (@Sendable (String) -> Void)?
+
+    func onRequest(_ hook: (@Sendable (String) -> Void)?) {
+        lock.withLock { requestHook = hook }
+    }
 
     /// Thread-safe snapshot of recorded requests for polling assertions.
     func snapshotCalls() -> [String] {
@@ -26,13 +31,15 @@ final class ScriptedTransport: Transport, @unchecked Sendable {
 
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
         let key = "\(request.httpMethod ?? "GET") \(request.url?.path ?? "")"
-        let (status, body): (Int, String) = lock.withLock {
-            calls.append(key + (request.url?.query.map { "?\($0)" } ?? ""))
-            guard var queue = replies[key], !queue.isEmpty else { return (599, "unscripted \(key)") }
+        let (status, body, hook): (Int, String, (@Sendable (String) -> Void)?) = lock.withLock {
+            let full = key + (request.url?.query.map { "?\($0)" } ?? "")
+            calls.append(full)
+            guard var queue = replies[key], !queue.isEmpty else { return (599, "unscripted \(key)", requestHook) }
             let first = queue.removeFirst()
             replies[key] = queue.isEmpty ? [first] : queue
-            return first
+            return (first.0, first.1, requestHook)
         }
+        hook?(key)
         if let delay = lock.withLock({ delays[key] }) { try await Task.sleep(for: delay) }
         if status == 599 { throw URLError(.cannotConnectToHost) }
         return (Data(body.utf8), HTTPURLResponse(url: request.url!, statusCode: status, httpVersion: nil, headerFields: nil)!)

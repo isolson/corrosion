@@ -517,18 +517,35 @@ import Testing
         let tune2 = try #require(callsAfterPremount.firstIndex { $0.hasPrefix("POST /Items/c2/PlaybackInfo") })
         #expect(premountClose < tune2)
 
-        // Case 2: Disappearing player's async stop must FINISH closing before the next tune starts.
+        // Case 2: Dismissing an unmounted lease via screen = nil closes it automatically.
+        let abandoned = LiveTune(channel: ch1, leaseId: "lease-abandoned", url: URL(string: "http://tv.test/Videos/c1/live.m3u8?LiveStreamId=lease-abandoned")!, playSessionId: "p0b")
+        playback.presentLive(abandoned, channels: [ch1, ch2], client: account.client)
+        playback.screen = nil
+        await playback.teardownActiveLive()
+        #expect(t.snapshotCalls().contains("POST /LiveStreams/Close?LiveStreamId=lease-abandoned"))
+
+        // Case 3: Disappearing player's async stop must FINISH closing AT THE INSTANT the next PlaybackInfo begins.
         let active = LiveTune(channel: ch1, leaseId: "lease-disappearing", url: URL(string: "http://tv.test/Videos/c1/live.m3u8?LiveStreamId=lease-disappearing")!, playSessionId: "p1")
         let liveModel = LivePlayerModel(tune: active, channels: [ch1, ch2], account: account)
         let token = playback.registerLiveTeardown { await liveModel.stop() }
-        var closeFinished = false
+        let stateLock = NSLock()
+        nonisolated(unsafe) var closeCompleted = false
+        nonisolated(unsafe) var closeCompletedWhenNewTuneBegan: Bool?
+        t.onRequest { key in
+            if key == "POST /Items/c2/PlaybackInfo" {
+                stateLock.withLock {
+                    closeCompletedWhenNewTuneBegan = closeCompleted
+                }
+            }
+        }
         let disappearTask = Task { @MainActor in
             await liveModel.stop()
-            closeFinished = true
+            stateLock.withLock { closeCompleted = true }
         }
         playback.trackPendingLiveTeardown(disappearTask, unregistering: token)
         await router.perform(.tune(channelId: "c2"), account: account, session: session, playback: playback)
-        #expect(closeFinished == true)
+        t.onRequest(nil)
+        #expect(stateLock.withLock { closeCompletedWhenNewTuneBegan } == true)
         if case .live(let next, _) = playback.screen {
             #expect(next.leaseId == "lease-3")
         } else {

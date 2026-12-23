@@ -64,6 +64,10 @@ struct AndroidApp {
 #[derive(Deserialize, Default)]
 #[serde(default, deny_unknown_fields)]
 struct Config {
+    scan_interval_seconds: u32,
+    genre_rules_file: Option<PathBuf>,
+    #[serde(skip)]
+    genre_rules: Option<library::genres::Rules>,
     movies: Vec<PathBuf>,
     shows: Vec<PathBuf>,
     state: PathBuf,
@@ -181,13 +185,20 @@ struct DisabledTuner {
 }
 // Errors never echo serde text or config values, which can hold secrets.
 fn parse_config(raw: &[u8]) -> std::result::Result<Config, String> {
-    let cfg: Config = serde_json::from_slice(raw).map_err(|_| match disabled_feature(raw) {
+    let mut cfg: Config = serde_json::from_slice(raw).map_err(|_| match disabled_feature(raw) {
         Some(feature) => {
             format!("configuration enables {feature}, which requires the '{feature}' Cargo feature")
         }
         None => "invalid configuration".into(),
     })?;
     cfg.validate()?;
+    if let Some(path) = &cfg.genre_rules_file {
+        let bytes = fs::read(path).map_err(|_| "cannot read genre rules")?;
+        cfg.genre_rules = Some(library::genres::Rules::parse(&bytes).ok_or("invalid genre rules")?);
+    }
+    if (1..60).contains(&cfg.scan_interval_seconds) {
+        return Err("scan interval must be zero or at least 60 seconds".into());
+    }
     Ok(cfg)
 }
 // Name an absent feature whose settings the file activates.
@@ -252,7 +263,10 @@ impl Server {
             live.set_slots(slots)
         }
         // Start from the persisted index. A scan brings it up to date.
-        let (items, probes, nfos) = library::load(&cfg);
+        let (mut items, probes, nfos) = library::load(&cfg);
+        if let Some(rules) = &cfg.genre_rules {
+            rules.apply(&mut items);
+        }
         let extra_origins = cfg.android_origins();
         Arc::new(Self {
             auth: auth::Auth::new(&cfg.origin, &extra_origins),
@@ -280,13 +294,20 @@ impl Server {
         // Clone, so a panicking scan leaves the warm cache in place.
         let cache = self.probes.lock().unwrap().clone();
         let nfos = self.nfos.lock().unwrap().clone();
-        let scan = {
+        let mut scan = {
             let prev = self.items.read().unwrap();
             let imported = library::Imported::load(&self.cfg.state);
             let (movies, shows) = (&self.cfg.movies, &self.cfg.shows);
-            library::scan(movies, shows, &cache, &nfos, &prev, &imported)
+            let mut scan = library::scan(movies, shows, &cache, &nfos, &prev, &imported);
+            if let Some(rules) = &self.cfg.genre_rules {
+                rules.retain_movie_genres(&mut scan.items, &prev);
+            }
+            scan
         };
         let saved = library::save(&self.cfg, &scan).is_ok();
+        if let Some(rules) = &self.cfg.genre_rules {
+            rules.apply(&mut scan.items);
+        }
         eprintln!(
             "{}",
             json!({"time":chrono::Utc::now().to_rfc3339(),"event":"library_scan",
@@ -435,11 +456,30 @@ fn setup_code(app: App) -> i32 {
         }
     }
 }
+async fn periodic_scan(server: std::sync::Weak<Server>, interval: Duration) {
+    loop {
+        tokio::time::sleep(interval).await;
+        let Some(app) = server.upgrade() else { break };
+        if let Ok(guard) = app.refresh.clone().try_lock_owned()
+            && app.spawn_scan(guard).await.is_err()
+        {
+            eprintln!("periodic library scan failed");
+        }
+    }
+}
+
 // Serve at once from the persisted index. The first scan runs in the
 // background and holds the refresh lock, so /Library/Refresh waits for it.
 async fn start(app: App, listener: tokio::net::TcpListener) {
     let guard = app.refresh.clone().lock_owned().await;
     app.spawn_scan(guard);
+    let seconds = app.cfg.scan_interval_seconds;
+    if seconds > 0 {
+        tokio::spawn(periodic_scan(
+            Arc::downgrade(&app),
+            Duration::from_secs(seconds.into()),
+        ));
+    }
     #[cfg(feature = "live-tv")]
     if app.live_enabled() {
         let bg = app.clone();

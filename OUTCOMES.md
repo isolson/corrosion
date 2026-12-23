@@ -8,6 +8,7 @@ This document states desired outcomes, hard constraints, and observable acceptan
 ## 1. Direct-play VOD (zero VOD transcoding)
 
 ### Outcomes
+- With periodic scans enabled, discover manual additions and later metadata without a refresh request. Optional genre rules apply to the warm index and each scan. Preserve source tags and rating restrictions. See the genre tests in `src/tests/scan.rs`.
 - Index and serve movie and TV series libraries from configured filesystem directories (reading local `.nfo` metadata, local artwork, external subtitles, and media stream metadata, including embedded subtitle tracks).
 - Serve standard Jellyfin clients used in the household:
   - **Apple TV / iOS / Android:** Neptune, Channels, TellyFlip, Moonfin, Jellyfin iOS, Jellyfin Android TV.

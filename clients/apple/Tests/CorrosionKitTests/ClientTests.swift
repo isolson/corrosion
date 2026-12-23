@@ -10,6 +10,14 @@ import Testing
         #expect(!identity.authorizationHeader(token: nil).contains("Token"))
     }
 
+    @Test func authorizationHeaderIsPrintableASCII() {
+        let identity = ClientIdentity(clientName: "Corrosion macOS", deviceName: "Isaac’s “Café” Mac 🎬", deviceId: "abc", version: "1")
+        let header = identity.authorizationHeader(token: "t0k")
+        #expect(header.contains("Device=\"Isaac's \\\"Cafe\\\" Mac \""))
+        #expect(header.hasSuffix("Token=\"t0k\""))
+        #expect(header.unicodeScalars.allSatisfy { (0x20...0x7E).contains($0.value) })
+    }
+
     @Test func quickConnectFlowStoresTokenAndUser() async throws {
         let t = MockTransport()
         t.respond("POST", "/QuickConnect/Initiate", body: "{\"Code\":\"123456\",\"Secret\":\"s3cret\"}")

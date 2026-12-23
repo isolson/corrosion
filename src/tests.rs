@@ -488,6 +488,27 @@ async fn readonly_one_shot_import() {
     )
 }
 #[tokio::test]
+async fn utf8_device_name_keeps_the_token() {
+    let s = Site::new(json!({})).await;
+    let raw = format!(
+        "MediaBrowser Client=\"Corrosion macOS\", Device=\"Isaac’s Mac mini\", DeviceId=\"d1\", Version=\"1\", Token=\"{}\"",
+        s.app.cfg.api_key
+    );
+    let header = reqwest::header::HeaderValue::from_bytes(raw.as_bytes()).unwrap();
+    expect(
+        s.public("GET", "/Items")
+            .header("authorization", header.clone()),
+        200,
+    )
+    .await;
+    let mut h = HeaderMap::new();
+    h.insert("authorization", header);
+    let fields = browser_fields(&h);
+    assert_eq!(fields["device"], "Isaac’s Mac mini");
+    assert_eq!(fields["token"], s.app.cfg.api_key);
+}
+
+#[tokio::test]
 async fn assets_api_and_telemetry_allowlist() {
     let s = Site::new(json!({})).await;
     for path in [

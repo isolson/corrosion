@@ -109,14 +109,22 @@ pub(crate) fn tracks(f: &File, start: u64, end: u64) -> Vec<(V, u64, u64)> {
         .filter_map(|(a, b)| {
             let mut s = track(f, a, b)?;
             if s["Type"] == "Audio" {
-                mp4_title(f, a, b, &mut s);
+                mp4_udta(f, a, b, &mut s);
+                // FFmpeg can store the only track label after the 24-byte hdlr header.
+                if s["Title"].is_null()
+                    && let Some((start, end)) = find(f, a, b, &[b"mdia", b"hdlr"])
+                    && end - start > 24
+                    && let Some(name) = read(f, start + 24, end - start - 24)
+                {
+                    set_audio_title(&mut s, &name);
+                }
             }
             Some((s, a, b))
         })
         .collect()
 }
 // udta/name holds the track title as plain text. udta/kind holds a DASH role.
-fn mp4_title(f: &File, from: u64, to: u64, s: &mut V) {
+fn mp4_udta(f: &File, from: u64, to: u64, s: &mut V) {
     let Some((a, b)) = find(f, from, to, &[b"udta"]) else {
         return;
     };
@@ -125,18 +133,19 @@ fn mp4_title(f: &File, from: u64, to: u64, s: &mut V) {
             continue;
         };
         match &kind {
-            b"name" => {
-                let title = String::from_utf8_lossy(&text);
-                let title = title.trim_matches('\0').trim();
-                if !title.is_empty() {
-                    s["Title"] = json!(title)
-                }
-            }
+            b"name" => set_audio_title(s, &text),
             b"kind" if text.split(|c| *c == 0).any(|v| v == b"commentary") => {
                 s["IsCommentary"] = json!(true)
             }
             _ => {}
         }
+    }
+}
+fn set_audio_title(s: &mut V, text: &[u8]) {
+    let title = String::from_utf8_lossy(text);
+    let title = title.trim_matches('\0').trim();
+    if !title.is_empty() {
+        s["Title"] = json!(title);
     }
 }
 // tkhd track_ID: after version, flags and two timestamps of 4 or 8 bytes.

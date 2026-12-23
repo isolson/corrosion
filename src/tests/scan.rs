@@ -1319,34 +1319,41 @@ fn dolby_vision_mp4_reports_the_base_codec_and_range() {
     }
 }
 
+fn mp4_atom(kind: &[u8], body: &[u8]) -> Vec<u8> {
+    [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
+}
+fn audio_trak(object: u8, handler: &[u8], udta: &[u8]) -> Vec<u8> {
+    let config = [&[4, 13, object][..], &[0; 12]].concat();
+    let es = [&[0, 0, 0, 0, 3, 18, 0, 0, 0][..], &config].concat();
+    let mut entry = vec![0; 28];
+    entry[17] = 6;
+    entry.extend(mp4_atom(b"esds", &es));
+    let stsd = [&[0, 0, 0, 0, 0, 0, 0, 1][..], &mp4_atom(b"mp4a", &entry)].concat();
+    let hdlr = mp4_atom(
+        b"hdlr",
+        &[&[0; 8][..], b"soun", &[0; 12], handler, &[0]].concat(),
+    );
+    let minf = mp4_atom(b"minf", &mp4_atom(b"stbl", &mp4_atom(b"stsd", &stsd)));
+    let mut mdia = mp4_atom(b"mdia", &[hdlr, minf].concat());
+    if !udta.is_empty() {
+        mdia.extend(mp4_atom(b"udta", udta));
+    }
+    mp4_atom(b"trak", &mdia)
+}
+
 // DTS in an mp4a entry is named by its esds object type. ffmpeg writes such files.
 #[test]
 fn mp4_audio_reports_dts_and_commentary() {
-    let atom = |kind: &[u8], body: &[u8]| {
-        [&(body.len() as u32 + 8).to_be_bytes()[..], kind, body].concat()
-    };
-    let trak = |object: u8, udta: &[u8]| {
-        let config = [&[4, 13, object][..], &[0; 12]].concat();
-        let es = [&[0, 0, 0, 0, 3, 18, 0, 0, 0][..], &config].concat();
-        let mut entry = vec![0; 28];
-        entry[17] = 6;
-        entry.extend(atom(b"esds", &es));
-        let stsd = [&[0, 0, 0, 0, 0, 0, 0, 1][..], &atom(b"mp4a", &entry)].concat();
-        let hdlr = atom(b"hdlr", &[&[0; 8][..], b"soun", &[0; 13]].concat());
-        let minf = atom(b"minf", &atom(b"stbl", &atom(b"stsd", &stsd)));
-        let mdia = atom(b"mdia", &[hdlr, minf].concat());
-        atom(b"trak", &[mdia, atom(b"udta", udta)].concat())
-    };
     let role = b"\0\0\0\0urn:mpeg:dash:role:2011\0commentary\0";
     let moov = [
-        trak(0xA9, &atom(b"name", b"DTS-LolHD")),
-        trak(0xA5, &atom(b"name", b"Commentary")),
-        trak(0xAD, &atom(b"kind", role)),
+        audio_trak(0xA9, b"Commentary", &mp4_atom(b"name", b"DTS-LolHD")),
+        audio_trak(0xA5, b"Main", &mp4_atom(b"name", b"Commentary")),
+        audio_trak(0xAD, b"", &mp4_atom(b"kind", role)),
     ]
     .concat();
     let dir = tempfile::tempdir().unwrap();
     let path = dir.path().join("a.mp4");
-    fs::write(&path, atom(b"moov", &moov)).unwrap();
+    fs::write(&path, mp4_atom(b"moov", &moov)).unwrap();
     let f = fs::File::open(&path).unwrap();
     let got = container::mp4(&f, f.metadata().unwrap().len())
         .unwrap()
@@ -1359,6 +1366,35 @@ fn mp4_audio_reports_dts_and_commentary() {
         [json!("DTS-LolHD"), json!("Commentary"), V::Null]
     );
     assert_eq!(field("IsCommentary"), [V::Null, V::Null, json!(true)]);
+}
+
+#[test]
+fn mp4_audio_skips_commentary_named_only_in_the_handler() {
+    let dir = tempfile::tempdir().unwrap();
+    let path = dir.path().join("Film.mp4");
+    let moov = [
+        audio_trak(0x40, b"Commentary", &[]),
+        audio_trak(0x40, b"Main", &[]),
+    ]
+    .concat();
+    fs::write(&path, mp4_atom(b"moov", &moov)).unwrap();
+    let scan = library::scan(
+        &[dir.path().to_owned()],
+        &[],
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+    );
+    let film = scan
+        .items
+        .iter()
+        .find(|i| i.path.ends_with("Film.mp4"))
+        .unwrap();
+    let source = &film.data()["MediaSources"][0];
+    assert_eq!(source["DefaultAudioStreamIndex"], 1);
+    assert_eq!(source["MediaStreams"][0]["Title"], "Commentary");
+    assert_eq!(source["MediaStreams"][1]["Title"], "Main");
 }
 
 #[test]

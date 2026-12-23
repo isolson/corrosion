@@ -35,8 +35,10 @@ Build the Apple TV app and run the kit and UI tests on the Apple TV Simulator. T
 
 ```sh
 xcodebuild build -project Corrosion.xcodeproj -scheme "Corrosion TV" -destination 'generic/platform=tvOS' CODE_SIGNING_ALLOWED=NO
-xcodebuild test -project Corrosion.xcodeproj -scheme "Corrosion TV" -destination 'platform=tvOS Simulator,name=Apple TV 4K (3rd generation)'
+xcodebuild test -project Corrosion.xcodeproj -scheme "Corrosion TV" -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation)'
 ```
+
+On Xcode 26.3 (tvOS 26.2 Simulator), use `name=Apple TV 4K (3rd generation),OS=26.2`.
 
 The E2E tests start the server with `Process` and compile on macOS only.
 
@@ -88,5 +90,5 @@ The app handles events delivered to its active window. System gestures and accou
 | Target | Status |
 |---|---|
 | tvOS | Compiles for device and Simulator with Xcode 26.3 (tvOS 26.2 SDK) and Xcode 27.3 (tvOS 27.3 SDK). Kit and UI tests pass on the tvOS 26.2 and 27.3 Simulators. Installs, signs and launches on an Apple TV 4K (AppleTV6,2) on tvOS 27. |
-| iOS | Compiles for device with Xcode 27.3 (iOS 27.3 SDK). Not yet run on an iPhone. |
+| iOS | Compiles for device and Simulator with Xcode 27.3 (iOS 27.3 SDK). Verified on iPhone, iPad and iPhone Duo Simulators; not yet run on a physical iPhone. |
 | macOS | `swift build` and local tests, E2E included, pass on macOS 27.3. The E2E live-window test needs `ffmpeg` on the host. A macOS 15 host compiles the tests but cannot load them, because the deployment target is macOS 26. |

@@ -170,12 +170,20 @@ The app also signs in to a server that uses the Jellyfin API, with that server's
 ## Screenshots
 
 Use only the review server's content: Blender open films and the looped channels. Show no other title, channel logo or server address.
+Focus playback shots on player controls (subtitles menu, scrubber, AirPlay or the Live TV channel picker) rather than bare video frames, and keep iPhone screenshots in portrait for a uniform carousel.
 Confirm the required sizes and counts in App Store Connect before capture. They change.
 
-| # | iPhone | iPad | Apple TV |
-|---|---|---|---|
-| 1 | Movies tab with Up Next and Recently Added | Movies with the sidebar open | Movies with the top tab bar |
-| 2 | Title page: Play, Start Over, Watched, Favorite | Title page in landscape | Title page with Play in focus |
-| 3 | Player in landscape with the controls shown | Player with the Subtitles menu open | Live TV guide time grid |
-| 4 | Live TV channel cards | Live TV channel cards | Live player with the channel picker |
-| 5 | Search results for a film title | Search results for a film title | Search results for a film title |
+| # | iPhone | iPad | iPhone Duo (Outer / Inner) | Apple TV |
+|---|---|---|---|---|
+| 1 | Movies tab with Up Next and Recently Added | Movies with the sidebar open | Outer: Movies tab; Inner: Movies grid unfolded | Movies with the top tab bar |
+| 2 | Title page: Play, Start Over, Watched, Favorite | Title page in landscape | Outer: Title page; Inner: Show page with episodes | Title page with Play in focus |
+| 3 | Player with the Subtitles and AirPlay controls shown | Player with the Subtitles menu open | Inner (clamshell): video on top half, control deck below | Live TV guide time grid |
+| 4 | Live TV channel cards | Live TV channel cards | Inner (clamshell): Live TV on top half, channel list below | Live player with the channel picker |
+| 5 | Search results for a film title | Search results for a film title | Outer: Search results; Inner: Live TV channel cards | Search results for a film title |
+
+iPhone Duo screenshot sets are flattened PNG/JPEG with no alpha channel:
+
+- **Outer Display (folded):** `1398 × 2034` (portrait) or `2034 × 1398` (landscape)
+- **Inner Display (unfolded):** `2007 × 2853` (portrait) or `2853 × 2007` (landscape)
+
+Submitting iPhone Duo screenshots adds the optimized-for-iPhone-Duo badge on the product page and becomes required starting April 2027 for apps built with the iOS 27.1+ SDK.

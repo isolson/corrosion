@@ -205,6 +205,10 @@ struct HeroView: View {
         ZStack(alignment: .bottomLeading) {
             // Sizes the hero. A lockup taller than this box grows the hero instead of clipping the title.
             Color.clear.heroAspect().frame(maxWidth: .infinity)
+            // Every slide's lockup, hidden, so the hero takes the tallest one's height and Play never moves.
+            ForEach(slides) { item in
+                lockup(item).hidden().disabled(true).accessibilityHidden(true)
+            }
             if let current {
                 lockup(current)
                     .id(current.id)
@@ -299,7 +303,7 @@ struct HeroView: View {
                     Label(item.isInProgress ? "Resume" : "Play", systemImage: "play.fill")
                 }
                 .playPillStyle()
-                Button { onInfo(item) } label: { Label("More Info", systemImage: "info.circle") }.glassPillStyle()
+                Button { onInfo(item) } label: { Label("More Info", systemImage: "info") }.glassIconStyle()
             }
             .padding(.top, 4)
         }

@@ -8,36 +8,39 @@ Defines required outcomes, hard constraints, and automated verification criteria
 ## 1. Direct-play VOD (zero VOD transcoding)
 
 ### Required outcomes
-- Index and serve movie and TV series libraries from configured read-only directories (local `.nfo`, sidecar artwork, external subtitles, stream metadata).
+- With periodic scans enabled, discover manual additions and later metadata without a refresh request. Optional genre rules apply to the warm index and each scan. Preserve source tags and rating restrictions. See the genre tests in `src/tests/scan.rs`.
+- Index and serve movie and TV series libraries from configured filesystem directories (reading local `.nfo` metadata, local artwork, external subtitles, and media stream metadata, including embedded subtitle tracks).
 - Serve target Jellyfin clients:
-  - Apple TV / iOS / Android: Neptune, Channels, TellyFlip, Moonfin, Jellyfin iOS, Jellyfin Android TV.
+  - **Apple TV / iOS / Android / Desktop:** Swiftfin, Infuse, Neptune, Channels, TellyFlip, Moonfin, Jellyfin iOS, Jellyfin Android TV, Findroid, Streamyfin, Jellyfin Media Player, Jellyfin Web.
   - Roku: HEVC-capable Jellyfin Roku client.
-  - Automation: `GET /Sessions`, `POST /Library/Refresh`, `POST /Items/{id}/Refresh`, `GET /System/Info`, `GET /health`.
+  - Automation: `GET /Sessions`, `POST /Library/Refresh`, `POST /Library/Media/Updated`, `POST /Items/{id}/Refresh`, `GET /System/Info`, `GET /health`.
 - Implement v10 and v12 Jellyfin browse/discovery routes:
   - `/Users/{id}/Views`, `/UserViews`, `/Users/{id}/Items`, `/Items`, `/Users/{id}/Items/{id}`, `/Items/{id}`, `/Items/Latest`, `/Users/{id}/Items/Latest`, `/UserItems/Resume`, `/Users/{id}/Items/Resume`, `/Shows/NextUp`, `/Shows/{id}/Seasons`, `/Shows/{id}/Episodes`, `/Items/{id}/Similar`, `/Movies/Recommendations`, `/Genres`, `/Items/Filters`, `/Items/Counts`, `/Search/Hints`.
   - Artwork delivery: `/Items/{id}/Images/{Primary,Backdrop,Logo,Thumb}` with sizing/format parameters.
   - Empty compatibility stubs: `/SyncPlay/List`, `/MediaSegments/{id}`, `/SpecialFeatures`, `/LocalTrailers`, `/ThemeSongs`, `/ThemeMedia`, `/AdditionalParts`.
 - Stream VOD via `GET`/`HEAD /Videos/{id}/stream` with `206 Partial Content` byte-range seeking and external subtitles (`WebVTT`/`SRT`).
+- **Chapters.** A Matroska or WebM file's default edition (else its first visible, unordered edition) and an MP4 `chpl` list become `Chapters: [{StartPositionTicks, Name}]` in start order, without hidden or disabled chapters. A file without chapters has no `Chapters` field. A QuickTime chapter text track (named by another track's `tref/chap`) is not a `MediaStreams` entry. `src/tests/scan.rs` and the E2E harness cover both containers.
+- **Embedded text subtitles.** A SubRip, ASS/SSA, WebVTT or `mov_text` track inside an MKV, WebM, MP4, M4V or MOV file appears in `MediaStreams` with `IsExternal: false`, `IsTextSubtitleStream: true`, `DeliveryMethod: "External"` and `DeliveryUrl: "/Videos/{id}/{id}/Subtitles/{index}/Stream.vtt"`. It keeps the container's `Language`, `Title`, `IsDefault` and `IsForced` and adds a `DisplayTitle`. That route converts the track to WebVTT under normal auth and rating checks. One pass over the file converts every text track. At most two passes run at once. Results are cached in `<state_dir>/subtitle-cache`, keyed by path, device, inode, size, mtime and stream index. Corrosion never writes beside or into a media file. Image subtitles (PGS, VobSub, DVB) and encrypted tracks are listed without a `DeliveryUrl`, and their route returns `404`. Client rule: a Subtitle stream with a `DeliveryUrl` is deliverable as WebVTT at that URL, whatever `IsExternal` says.
 - Track per-user state: played (`/Users/{id}/PlayedItems/{id}`), resume position and playback reporting (`/Sessions/Playing`, `/Sessions/Playing/Progress`, `/Sessions/Playing/Stopped`, `/Sessions/Capabilities/Full`), favorites, and optional parental rating caps (`MaxParentalRatingScore`).
 - **Parental rating rule:**
   - Only uncapped accounts (`MaxParentalRatingScore == None`) may view or play unrated movies, series, or episodes.
   - Keep library views visible to all accounts.
-  - Season inherits series rating only when the season lacks a rating tag.
-  - Apply the strictest explicit rating across series, season, and episode; an explicitly unrated season blocks its episodes for every capped account.
-  - Treat missing/empty ratings, `NR`, `Unrated`, `Not Rated`, and every unrecognized label (including `TV-PG-BOGUS`) as unrated.
-  - Deny unrated items across browse, item detail, playback negotiation, and streaming for every configured cap (including `0` and `u32::MAX`). No numeric score or parent rating overrides this rule.
+  - Season or episode inherits its parent rating only when it lacks a rating tag of its own (matching Kodi/Sonarr/Jellyfin `tvshow.nfo` metadata).
+  - Apply the strictest explicit rating across series, season, and episode; an explicitly unrated season or episode blocks playback for every capped account.
+  - Treat missing movie/series ratings, empty `<mpaa>` tags, `NR`, `Unrated`, `Not Rated`, and every unrecognized label (including `TV-PG-BOGUS`) as unrated.
+  - Deny unrated items across browse, item detail, playback negotiation, and streaming for every configured cap (including `0` and `u32::MAX`). No numeric score or parent rating overrides an explicit unrated tag.
 - Provide one-shot read-only import of users and per-user watch state (played, resume, favorites) from `jellyfin.db`.
 
 ### Hard constraint: zero VOD transcoding
 - Never transcode or remux VOD files on the fly.
-- In `POST /Items/{id}/PlaybackInfo`, validate container, video codec, and audio codec against `DeviceProfile.DirectPlayProfiles`.
+- During `POST /Items/{id}/PlaybackInfo`, Corrosion evaluates the item's container, video codec, and audio codec against the client's `DeviceProfile.DirectPlayProfiles`. Automatic audio selection skips commentary when any non-commentary audio track exists. An explicit `AudioStreamIndex` can select any compatible track.
 - On mismatch (e.g., HEVC on non-HEVC client), return `ErrorCode: "NoCompatibleStream"` with empty `MediaSources`.
 - Reject VOD HLS routes (`/Videos/{id}/master.m3u8`, `/Videos/{id}/main.m3u8`, `/Videos/{id}/hls1/...`) cleanly without spawning a transcoder.
 
 ### Non-goals
 - No VOD transcoding or VOD HLS generation.
 - No music/audio libraries.
-- No trickplay, intro-skipper/media segments, user playlists, SyncPlay, or plugin runtime.
+- No trickplay, intro-skipper/media segments, user playlists, SyncPlay, metadata scraping, or plugin runtime.
 
 ---
 
@@ -68,14 +71,17 @@ Defines required outcomes, hard constraints, and automated verification criteria
 - Visual fidelity target: match Apple TV app layout, typography, frosted pill nav, full-bleed hero carousel, 16:9 Up Next cards, 2:3 poster rails, spring button physics, focus/hover elevation, and transitions per [docs/apple-tv-ui-spec.md](docs/apple-tv-ui-spec.md). Keep Rust API unchanged for presentation-only edits.
 
 ### Auth & UI outcomes
+- **Phones.** Every screen works on iPhone Duo folded (466×678), iPhone Duo unfolded (890×626), iPhone (390×844) and compact (320×568). That covers sign-in, Connect a TV, Home, Movies and Shows A–Z, Search, detail, player, Live TV, Settings and the admin rows. Screens have no horizontal overflow and no floating chrome over content at rest. Touch targets are at least 44 px. Text is at least 12 px and inputs at least 16 px, and axe-core finds no serious or critical WCAG 2.2 AA violations. With the soft keyboard open (466×298 and 390×414), the focused input stays on screen and uncovered. `tests/browser.cjs` `phones()` checks every case.
+- **Big-screen Live TV guide.** A TV-connected computer or a large window gets the Apple TV guide. From 891 px the Live TV page is the Guide grid alone: no title, channel count, view switcher, axis buttons or Refresh button (the Admin portal refreshes the guide). From 1280×760 px, the Guide grid shows a muted 16:9 live preview at the top left, the focused programme beside it (channel number and name, LIVE badge, title, time range, overview) with the group pills under it, the half-hour axis below, and the channel × time grid in the rest of the window. Narrower windows keep the programme details without video. On the Live TV tab, the nav Search button and `/` open a search field in the guide that filters in place and never navigates to `#/search`; other tabs keep the Search page. The field hides when it is empty and loses focus. Escape clears the term, and a second Escape closes the field and returns focus to the programme on now. Up from the top row reaches the open field, else the selected pill; Down from a pill enters the grid. A sideways swipe or Shift+wheel pages the window half an hour; the Now chip returns to now and hands focus to the grid. Phones keep the title, field and pills above the channel list. From 891×600 px only the rows scroll, in their own region; the top never moves, keyboard focus moves keep the focused row in view, and no row draws or takes a click above the axis or behind the nav. Shorter windows scroll the page under a sticky head with the same guarantee. The preview tunes the focused or hovered channel after it rests for 2 s, the same dwell as the Apple TV and Android TV guides, and shows the channel logo, a spinner or "Channel unavailable" until video plays. It holds at most one lease: it closes the old lease before every tune, closes a superseded lease, and stops when the page leaves the Live tab or the Guide view, hides, or opens the player. Opening the previewed channel hands its lease and stream to the player without a second `PlaybackInfo`; opening another channel closes the preview lease first. `tests/browser.cjs` `liveGuide()` checks every case.
 - **Passkeys (WebAuthn):** Only local browser sign-in method. Remove web password form; reject `POST /auth/password` with 404/405. Gate initial admin bootstrap to configured loopback `api_key` or offline `setup-code`.
-- **Passkey invites:** Admin-issued onboarding/recovery for existing accounts. 15m TTL, single-use, signs in user on completion. Reject expired, revoked, invalid, or used links. Keep invite pool bounded and isolated. Strip fragment on page load; send token only in `POST` bodies; omit tokens from lists and logs.
+- **Passkey invites:** Admin-issued onboarding/recovery for existing accounts. 24h TTL, single-use, signs in user on completion. Reject expired, revoked, invalid, or used links. Keep invite pool bounded and isolated. Strip fragment on page load; send token only in `POST` bodies; omit tokens from lists and logs.
 - **Generic OIDC:** Configurable discovery, PKCE/state/nonce validation, and verified `sub` → user ID mapping.
 - **Web player:** Browse movies, series, Live TV; direct-play compatible media; display clear error on incompatible codecs.
+- **App sign-in link:** `#/connect?code=<6 digits>&return=corrosion` fills the code and shows the preview, after passkey sign-in if needed. It never approves without a tap, because a link can carry another person's code. After a successful approval, `return=corrosion` navigates to exactly `corrosion://connected`. Any other value is ignored, and so is any code that isn't exactly six digits.
 - **Quick Connect:** Implement `GET /QuickConnect/Enabled`, `POST /QuickConnect/Initiate`, `GET /QuickConnect/Connect`, `POST /QuickConnect/Authorize`, `POST /Users/AuthenticateWithQuickConnect`. Signed-in user previews TV/app before approval; rate-limit previews and failed approvals per user ID across sessions; only admins choose another profile; TV inherits chosen profile's rating cap.
-- **Operator/account controls:** Inspect sessions, tuner slots, and EPG health; trigger library/EPG refreshes; manage users, devices, and revocable app passwords.
+- **Operator and account controls:** Separate the Admin portal (`#/admin`) from the viewer UI. View active sessions, inspect active Live TV tuner slots and EPG guide health, trigger library/EPG refreshes, manage users (including granting and revoking administrator access) and active devices, and generate/revoke per-user app passwords.
 - **Compatibility fallbacks:**
-  - App passwords accepted only at `POST /Users/AuthenticateByName` (returns native access token, no browser cookie). Format: 4×4 unambiguous chars, exact case/hyphen match, digest-only storage.
+  - Accept per-user app passwords only at `POST /Users/AuthenticateByName`. Return a native access token without a browser cookie. Generate three groups of three unambiguous lowercase characters (`xxx-xxx-xxx`). Match case and hyphens exactly. Store only digests.
   - Display app password label, created/last-used timestamps, and active status. Revoking an app password immediately terminates all its sessions and Live TV leases. Report app, device, user, sign-in method, last activity, and current title in `/account/devices` and `/Sessions`.
   - Support `Authorization: MediaBrowser ... Token="..."` API keys for loopback automation.
   - Support `GET /System/Info/Public` and `GET /Users/Public`.
@@ -84,7 +90,8 @@ Defines required outcomes, hard constraints, and automated verification criteria
 
 ## 4. Observability, deployment, and verification
 
-- Emit sanitized JSONL request telemetry on `stderr` (`time`, normalized `route`, `method`, `client`/`device`/`version`, `status`, `bytes`, `latency_ms`, direct-play rejection `reason`). Redact tokens, passwords, API keys, and provider URLs.
+- Provide a read-only, strictly redacted local Jellyfin evaluation script (`scripts/audit.py`) covering snapshot schema detection (10.11+ unified vs 10.10 split), WAL refusal, 30-day VOD/Live playback, device/permission/rating/path-match and `MediaStreamInfos` summaries, fail-closed FFmpeg log categorization (VOD vs Live TV), and fast strided per-root `ffprobe` media summaries — verified offline with synthetic fixtures and redaction canaries (`scripts/test_audit.py`).
+- Emit structured, sanitized request telemetry (normalized route, allowlisted client app/device/version including `Swiftfin`, `Infuse`, `Jellyfin Media Player`, `Jellyfin Web`, `Findroid`, `Streamyfin` and first-party/household clients, status, bytes, latency, direct-play rejection reason) with tokens, passwords, API keys, and provider URLs strictly redacted.
 - Build static Linux `x86_64-unknown-linux-musl` binary for deployment behind reverse proxy (e.g., nginx/Caddy on Debian 12).
 - Maintain offline automated test coverage for every capability:
   - VOD indexing, `.nfo`/artwork/subtitles, byte-range streaming, watch state, parental caps, `jellyfin.db` import.
@@ -92,3 +99,27 @@ Defines required outcomes, hard constraints, and automated verification criteria
   - Live TV mock-provider fault suite covering all 7 reliability requirements.
   - Auth E2E: Passkey (WebAuthn), mock OIDC IdP, Quick Connect full flow, app-password fallback, API key auth.
   - Web UI asset serving, API integration, and secret-redaction assertions.
+
+## 5. Native clients
+
+Implementation notes: [docs/native-clients.md](docs/native-clients.md).
+
+### Outcomes
+- Ship first-party clients for Apple TV, iPhone and iPad, macOS and Android TV under `clients/`. Each one follows its platform's navigation, focus and player conventions and the product grammar of [docs/apple-tv-ui-spec.md](docs/apple-tv-ui-spec.md).
+- Sign in with Quick Connect first and an app password as the fallback. Keep the session in the platform keystore. On Apple platforms, sync the session and server history through iCloud so a second device signs in without a new code.
+- Browse Movies, Shows, Up Next, genres, search and detail with seasons and episodes. Play by direct play through the system player, resume, report progress, mark played and favorite.
+- Watch Live TV with a guide, a player HUD, channel zapping and lease release on exit.
+- On the Android TV guide, keep only the muted preview, the focused programme, the M3U group pills and the time axis above the grid. Search filters the grid in place by channel and show while Live TV is selected. Channel refresh stays in the web Admin portal.
+- On Apple TV, the Mac and the web player, change channels from a remote or keyboard the same way: the first up or down reveals a channel picker, later presses step it, and it tunes once they stop or at once on Select.
+- On Mac, browse, search, play and change channels with a trackpad alone. Restore the pointer outside the active window and keep the display awake during playback.
+- In Mac Couch Mode, show the Apple TV Live TV guide: a muted preview and programme info above a channel × time grid with the same paging and the same single preview lease. A Mac window outside Couch Mode keeps the channel cards. Guide rows never draw over the header, the preview or the tab bar.
+- On Apple TV and in Mac Couch Mode, keep the guide's header to the preview, the programme info and the playlist's categories under it. Search on Live TV filters the guide in place from a field beside the categories, shown only while in use or holding a term. Back clears it, then closes it. Channel refresh lives in Settings, not the guide.
+- On a foldable iPhone in Clamshell, show video on the upper half and the player controls (or the Live TV channel list) on the lower half, with nothing on the fold.
+- Show the direct-play incompatibility as a clear message, never a hang.
+
+### Acceptance
+- Automated tests with mock servers cover sign-in (Quick Connect polling, app password, 401 recovery), credential lifecycle, home composition, resume, playback reporting payloads, guide now/next, guide group pills and in-guide search, zapping order and lease release. `ClamshellTests` cover the fold posture decision.
+- `SessionTests` and `CouchTests` prove the surf picker reveals first, steps, and tunes only on commit, on Apple TV and in Mac Couch Mode. `tests/browser.cjs` proves the same on the web player.
+- Mac tests cover gesture classification, focus, search and keyboard fallback, lease ordering and display assertions. `CouchGuideTests` prove the guide appears only in Couch Mode, its header holds only the preview, the programme and the categories, search opens beside the categories and filters in place, its × shows only with a term and clears it without closing the field, Back clears and then closes it, the remote steers and pages the grid, the preview holds one lease through window, hide and player changes (and keeps playing across an app switch) and hands it to the player, the in-player drawer expands into the grid and back, and the rows scroll in a clipped view. `GuideGridClipTests` prove the clipping on Apple TV, and `GuideSearchTests` the Back order on both. `clients/apple/scripts/check-mac-sandbox.sh` checks sandbox settings and linked APIs.
+- `swift build` and `swift test` pass for the shared package and the macOS app. `./gradlew assembleDebug testDebugUnitTest` passes for Android TV.
+- The tvOS and iOS targets build in Xcode from `clients/apple/project.yml`. Record any target not built on the development host in the PR.

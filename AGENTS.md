@@ -4,7 +4,7 @@ Entrypoint for coding agent sessions (`CLAUDE.md` symlinks here).
 
 ## Safety, SSH, and secrets
 
-- Assume the operator provides full SSH access to evaluate migrator hosts ([EVALUATION.md](EVALUATION.md)) and deploy/operate Corrosion ([docs/HOW-TO-USE.md](docs/HOW-TO-USE.md)).
+- Use local redacted counts or authorized SSH access to evaluate migrator hosts ([EVALUATION.md](EVALUATION.md)) and obtain approval before deploying or operating Corrosion ([docs/HOW-TO-USE.md](docs/HOW-TO-USE.md)).
 - Run read-only host inspection over SSH when authorized. Obtain explicit operator approval before modifying live services, configs, proxy rules, or media files.
 - Never commit, print, or log secrets: `.env` files, API keys, access tokens, cookies, passkey secrets, OIDC client secrets, passwords, or IPTV M3U, EPG, and stream URLs.
 - Branch from `origin/main`. Keep diffs minimal and in scope.

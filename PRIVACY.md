@@ -3,7 +3,7 @@
 ## Architecture invariants
 
 - Self-hosted only. Do not add central servers, analytics, telemetry export, advertising, or third-party tracking SDKs.
-- Embedded web, Apple, and Android clients connect only to the operator-configured Corrosion server.
+- The web app uses its own server. Apple and Android clients use the Corrosion or Jellyfin server selected at sign-in.
 
 ## Data boundaries
 
@@ -13,17 +13,25 @@
 - **Apple sync:** iCloud Keychain may sync sign-in sessions; iCloud KVS may sync recent server URLs and last usernames (under Apple terms).
 - **Android TV backup:** Android Auto Backup may back up recent server URLs and usernames; encrypted sessions remain local and excluded from backup.
 
+## On your Apple devices
+
+- Voice search on Mac uses the microphone and on-device speech recognition. The app sends no audio to any server. It sends only the search text to your server.
+- On iPhone and iPad, the app stores up to eight Up Next titles and their progress on the device for the Home Screen widget. The widget makes no network requests.
+- On iPhone, iPad and Mac, the app adds recent titles to the device's Spotlight index.
+- Sign-out or a change of account clears the widget data and the Spotlight entries.
+- Handoff sends the open title's name, ID, server and playback position to your other Apple devices through Apple.
+
 ## Data removal and reset procedures
 
 - **Clear client session:** App `Settings → Sign out`; browser sign out + clear site data.
-- **Clear saved servers:** Remove server entry in app; clear OS sync/backup if required.
+- **Clear saved servers:** Sign out on Apple devices. Clear app storage on Android TV. Check OS sync and backups separately.
 - **Revoke device remotely:** `Account → Connect a TV → Connected devices` (or `DELETE /account/devices/{id}`).
-- **Delete non-admin account:** `Account → Users` (or `DELETE /account/users/{id}`).
+- **Delete non-admin account:** `Admin → Users` (or `DELETE /account/users/{id}`).
 - **Full server reset (destroys all accounts and watch history; preserves media, indexes, logs, backups):**
   1. Stop `corrosion` on host via SSH.
   2. Delete configured `state.json`.
   3. Restart server and re-run admin passkey setup.
-  4. Delete `state.json.library`, `state.json.meta`, `thumb-cache`, `artwork`, logs, or backups separately if requested.
+  4. Delete `state.json.library`, `state.json.meta`, `thumb-cache`, `subtitle-cache`, `artwork`, logs, or backups separately if requested.
 
 ## Reporting
 

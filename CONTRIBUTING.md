@@ -2,13 +2,37 @@
 
 Follow [AGENTS.md](AGENTS.md). Scope each PR to one observed gap in [FEATURES.md](FEATURES.md) (record affected client, request, expected result).
 
+## Outside contributions
+
+Outside PRs are closed by default. The operator can reopen, narrow or reimplement one, and always credits the author.
+No detailed review is promised. Automated review and merge run only on the operator's PRs.
+
+- **Feature ideas:** start a [Discussion](https://github.com/isolson/corrosion/discussions), not an issue or a PR.
+- **Bugs:** open an issue with a reproduction.
+- **Bug fixes:** include a regression test that fails before the fix.
+- **Performance claims:** include before and after [measurements](#cross-build-and-measurements).
+- **Size:** send one focused change. A PR with more than about 3,000 lines of production code is unlikely to be taken.
+- **Agent-written code:** permitted. Run it yourself and show the evidence in the PR.
+
 ## Workflow
 
 - Reproduce the gap with a failing offline test using synthetic fixtures; update [OUTCOMES.md](OUTCOMES.md) if acceptance criteria change.
 - Implement the minimal patch without unrelated refactors.
 - Verify success and failure paths across the Rust feature matrix (and browser/UI checks if touching `web/`).
 - Update [FEATURES.md](FEATURES.md) and [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md) when behavior or config changes.
-- Open a PR against `main` documenting gap, fix, tests, affected feature builds, migration risk, and rollback. Leave merging to the operator.
+- Use `<Area>: <imperative change>` for the PR title. Open a PR against `main` documenting gap, fix, tests, affected feature builds, migration risk, and rollback. Leave merging to the operator.
+
+## Write the PR
+
+| Section | Content |
+|---|---|
+| Prompt | A safe summary of the request. Never paste raw private text, chat logs or names. |
+| Goal | The success condition. One sentence. |
+| Impact | What a user sees differently. If nothing, write `Internal` and the reason. |
+| Gap | Affected client and observed problem. Link the [FEATURES.md](FEATURES.md) row. |
+| Fix | What changed and why. |
+| Tests | New and changed tests, and the matrix runs. |
+| Affected builds, migration risk, rollback | Features and targets touched. Data or config migration. How to revert. |
 
 ## Module boundaries
 
@@ -41,6 +65,8 @@ Follow [AGENTS.md](AGENTS.md). Scope each PR to one observed gap in [FEATURES.md
 
 ## Browser and UI verification
 
-- Install `playwright-core@1.66.0` + Chromium in a temp dir once before offline runs and expose via `NODE_PATH`.
+- Install `playwright-core@1.66.0` + `axe-core@4.11.0` + Chromium in a temp dir once before offline runs and expose via `NODE_PATH`.
 - Run against `target/debug/corrosion`: build `--no-default-features` and run `VOD_ONLY=1 node tests/browser.cjs`; rebuild default features and run `VOD_ONLY=1 node tests/browser.cjs`, `node tests/browser.cjs`, and `node tests/ui-eval/run.cjs --headed`.
 - For `web/` changes, include [ui-eval scores](tests/ui-eval/README.md) and sanitized captures; verify keyboard focus, pointer input, reduced motion, and small viewports; distinguish protocol/browser checks from physical hardware results.
+
+`phones()` in `tests/browser.cjs` checks every screen at the iPhone and iPhone Duo sizes. Set `PHONE_SHOTS=<dir>` to save a capture per screen and viewport, `PHONE_REPORT=<file>` to write the failure list to a file, and `PHONE_ONLY=<name>` (for example `duo-folded`) to check one viewport.

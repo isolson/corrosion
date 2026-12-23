@@ -10,7 +10,7 @@ Built to meet and improve the utilized features and usage patterns of my server 
 | Cold start to `200` on `GET /health` | ~7 ms | ~7 ms |
 | Idle RSS (empty library) | 9.7 MiB | 8.6 MiB |
 
-- [x] Byte-range playback, resume, Up Next, `.nfo` metadata, and `.srt`/`.vtt` subtitles
+- [x] Byte-range playback, resume, Up Next, `.nfo` metadata, and sidecar or embedded text subtitles
 - [x] Infuse, Swiftfin, Neptune, and the built-in web UI (EPG timeline, typo search, foldable postures)
 - [x] Passkey-only browser auth, TV Quick Connect & app passwords, strict parental rating caps
 - [x] Compile-out Cargo islands: `live-tv` (M3U + XMLTV), `oidc` SSO, `jellyfin-import`
@@ -19,7 +19,7 @@ Built to meet and improve the utilized features and usage patterns of my server 
 
 ## Quickstart
 
-Download a [release binary](https://github.com/isolson/corrosion/releases) (or `cargo build --release --locked --no-default-features`), create a `0600` [config file](docs/HOW-TO-USE.md#build-and-configuration), and register the first admin passkey at `https://<origin>/#setup`:
+Download and verify a [release binary](https://github.com/isolson/corrosion/releases) (or `cargo build --release --locked --no-default-features`), create a `0600` [config file](docs/HOW-TO-USE.md#build-and-configuration), and [configure HTTPS](docs/HOW-TO-USE.md#https-on-a-private-lan-zero-open-ports). Run these commands, then register the first admin passkey at `https://<origin>/#setup`:
 
 ```sh
 corrosion server.json setup-code       # prints one-time XXXXX-XXXXX code
@@ -28,6 +28,8 @@ curl -fsS http://127.0.0.1:8097/health # {"healthy":true,"scanning":true}
 ```
 
 ## Evaluate & set up with your AI agent
+
+Run the [local audit](EVALUATION.md#migrator-audit-jellyfin-or-plex) and share only redacted counts. No SSH access required.
 
 ```text
 Check out https://github.com/isolson/corrosion and follow EVALUATION.md

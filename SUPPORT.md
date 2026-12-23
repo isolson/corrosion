@@ -20,5 +20,5 @@
 - **Mandatory redaction:** Strip API keys, passwords, tokens, cookies, sign-in codes, M3U/XMLTV/stream URLs, media filenames, and personal hostnames (replace with `tv.example.com`) from text, logs, and screenshots before uploading.
 - **Bug report** ([template](https://github.com/isolson/corrosion/issues/new?template=bug_report.yml)): include server version, repro steps, expected vs actual behavior.
 - **Client compatibility** ([template](https://github.com/isolson/corrosion/issues/new?template=client_compatibility.yml)): include app version, device model, OS, container/video/audio/subtitle codecs.
-- **Feature request** ([template](https://github.com/isolson/corrosion/issues/new?template=feature_request.yml)): describe target workflow; verify it is not excluded in [FEATURES.md](FEATURES.md).
+- [Suggest a feature](https://github.com/isolson/corrosion/discussions) in Discussions, not in an issue, and describe the task you're trying to complete.
 - **Vulnerabilities:** Never post publicly; use [Private Vulnerability Reporting](https://github.com/isolson/corrosion/security/advisories/new).

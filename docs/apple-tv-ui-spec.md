@@ -120,9 +120,9 @@ Order: Hero → Up Next (omit if empty) → Shelves.
 
 - Backdrop `[data-ui=detail-backdrop]` ≥ 56 vh with hero scrims; `[data-ui=back]` glass circle top-left (`Escape` + browser Back via `history.pushState`, URL `#/item/{id}`).
 - Lockup: logo or `[data-ui=detail-title]`, `[data-ui=detail-meta]`, full overview (max 70ch).
-- Actions: `[data-ui=detail-play]` white pill; "Mark as Watched" & "Favorite" glass pills (`POST/DELETE /Users/{uid}/PlayedItems/{id}`, `/Users/{uid}/FavoriteItems/{id}`).
+- Action cluster: Play / Resume `[data-ui=detail-play]` white pill; for a movie or episode in progress, Start Over `[data-ui=detail-start-over]` plays from 0; "Mark as Watched" and "Favorite" (`POST/DELETE /Users/{uid}/PlayedItems/{id}`, `/Users/{uid}/FavoriteItems/{id}`); "Add to Up Next" not needed. As on Apple TV, Start Over, Watched and Favorite are round glass glyphs (`.act`, label in `aria-label`) that open into labeled pills on hover or focus, and from the keyboard only the focused button is white: Play gives up its fill while another action has focus.
 - Movie: direct play; external subtitles (`MediaStreams[].IsExternal`) as `<track>`.
-- Series: `[data-ui=season-select]` glass segmented control (`/Shows/{id}/Seasons`); `[data-ui=episode]` rows (`/Shows/{id}/Episodes?SeasonId=`): 16:9 thumb (`Primary` else series `Thumb`) + progress bar, "E3 · Title", runtime, 2-line overview, played glyph. Click plays episode.
+- Series: season segmented control `[data-ui=season-select]` (glass pill group; `/Shows/{id}/Seasons`; focusing a season selects it, as on Apple TV), episode rows `[data-ui=episode]` (`/Shows/{id}/Episodes?SeasonId=`): 16:9 thumb (`Primary` of the episode, else series `Thumb`) with a progress bar when started, "E3 · Undertow", runtime, 2-line overview, played check glyph. Selecting a row plays it.
 - Similar shelf (`/Items/{id}/Similar`) below.
 
 ### 4.4 Live TV
@@ -138,10 +138,10 @@ Order: Hero → Up Next (omit if empty) → Shelves.
 ### 4.5 Player `[data-ui=player]` (`id=player`, `<video>`, close `id=stop`)
 
 - Full-viewport overlay (`position: fixed; inset: 0; background: #000`); hide nav/brand (`opacity: 0`, `inert`).
-- `[data-ui=player-chrome]`: top gradient (`[data-ui=player-close]` + title/context); bottom gradient (play/pause, −10 s/+10 s, scrubber with buffer/progress/white thumb, remaining time, mute, subtitles menu if tracks exist, fullscreen). Keys: `Space`, `←`/`→` 10 s, `F`, `M`, `Escape`.
+- Custom chrome `[data-ui=player-chrome]`: top gradient with back/close `[data-ui=player-close]` and title + context; bottom gradient with play/pause, −10 s / +10 s, scrubber (buffer + progress, white thumb), time remaining, mute, subtitles menu when tracks exist, fullscreen. Glass buttons. Keyboard: Space, ←/→ 10 s, F, M, Escape (close). Live, as on Apple TV: the first ↑/↓ (or Page Up/Down) reveals the surf picker `[data-ui=surf-picker]` (the picked channel `[data-ui=surf-channel][aria-current]` between its neighbours, programme and a lit arrow for the direction); later presses step it, and it tunes 1.2 s after the last one or at once on Enter. Escape or 3 s without a step closes it untouched. ←/→ open the Guide drawer, G toggles it, L recalls the last channel. Touch swipes and the HUD's channel buttons zap at once.
 - Auto-hide chrome + cursor after 3 s idle while playing (320 ms fade); reveal on pointer/key/touch (160 ms).
 - Live mode: hide scrubber; show "LIVE" pill + channel pill.
-- Codec/playback error (`NoCompatibleStream` or `<video>` error): centered glass card "Can't play this title on this browser. It needs HEVC/DTS support. Try the Apple TV app." + Close button; never spin forever.
+- Errors: `NoCompatibleStream` or `<video>` error → centered glass card "Can't play this title on this browser. It needs HEVC/DTS support. Try the Apple TV app." with a Close button. The player must not hang with a spinner. A `<video>` error after playback starts reopens the stream at the same position once per 10 s; only a repeat shows the card. A network error before the first frame says "The stream stopped loading."
 - Report `/Sessions/Playing`, `/Progress` (15 s), `/Stopped`, `pagehide` beacon; resume from `UserData.PlaybackPositionTicks`.
 
 ### 4.6 Sign-in `[data-ui=sign-in]` (`id=login`)
@@ -163,13 +163,13 @@ Order: Hero → Up Next (omit if empty) → Shelves.
 ### 4.8 Account `[data-ui=account]` (`id=account`)
 
 - Header: initial avatar, username (`id=username`), `[data-ui=add-passkey]` (`id=register`) "Add passkey".
-- Glass cards (16 px radius, 20 px padding): Quick Connect (§ 4.7); Devices & app passwords (ids `password`, `owner`, `label`, `generated`, `devices`, `.row` + "Remove"); Operator (admin-only `id=operator`): Users (ids `user`, `newname`, `cap`, `users`), Server (ids `scan`, `refresh`, `check`, `status`, `sessions`). `[data-ui=server-status]` renders slot meter, guide health dots, session rows.
+- Glass cards (16 px radius, 20 px padding): Quick Connect (§ 4.7); Devices & app passwords (ids `password`, `owner`, `label`, `generated`, `devices`, `.row` + "Remove"); Admin portal (`#/admin`, admin-only `id=operator`): Users (ids `user`, `newname`, `cap`, `users`), Server (ids `scan`, `refresh`, `check`, `status`, `sessions`). `[data-ui=server-status]` renders slot meter, guide health dots, session rows.
 
 ### 4.9 Connect a TV `[data-ui=connect]` (`#/connect`)
 
 Single-task flow; one pane visible at a time; no multi-column card grids.
 
-- Route `#/connect` (push history; Back returns to caller). Entry `[data-ui=connect-entry]` ("Connect a TV" + TV glyph): mobile Home hero row after Play (above fold at 390×844), Account first card primary action, and nav glyph left of sign-out at ≥ 1024.
+- Route `#/connect` (history entry; Back returns to where it was opened from). Entry point `[data-ui=connect-entry]`: a round glass glyph, a TV with a plus inside (`aria-label="Connect a TV"`), in the top bar between Search and Account at every width; on Account it is also the first card's primary action. Both open `#/connect`. An app's sign-in sheet opens `#/connect?code=<6 digits>&return=corrosion` (or `#connect?…`). The code fills the keypad without focus and loads the preview, but approval still takes the explicit tap. The address bar keeps only `#/connect`. A signed-out visitor keeps the fragment through passkey sign-in. After a successful approval, `return=corrosion` shows `[data-ui=qc-return]` and navigates to the fixed `corrosion://connected`.
 - Top bar: `[data-ui=connect-back]` (`‹`, `aria-label="Back"`) + `[data-ui=connect-title]` "Connect a TV" (no subtitle). **At < 1024, hide `[data-ui=nav]`, nav `connect-entry`, and `[data-ui=sign-out]` while `#/connect` is active** (G2). At ≥ 1024, keep nav and center a single 520 px column.
 - Segmented control `[data-ui=connect-mode]` (`role=tablist`, 44 px, 12 px below top bar): two `[data-ui=connect-mode-option]` tabs (`data-mode="code|password"`): **"TV Code"** (default on every open) and **"App Password"**. Thumb `--surface-2` + specular rim slides 220 ms; 15 px/600 labels; ArrowLeft/Right switch; 180 ms pane crossfade, zero layout shift.
 - Panes: `[data-ui=quick-connect]` (§ 4.10) and `[data-ui=app-connect]` (§ 4.11). Primary button of each pane's initial state must sit above the fold at 390×844 (`scrollY == 0`).
@@ -203,7 +203,7 @@ In-place states in `[data-ui=app-connect]`: **name → details**.
    - `[data-ui=app-password-create]` (`form#password`) white pill "Create app password" (≥ 48 px, full width). Zero copy rows or "three details" copy in this state.
 2. **Details** (180 ms crossfade):
    - 1-line instruction: "In your app, add a Jellyfin server using these three details."
-   - 3 `[data-ui=copy-field]` rows: **Server URL** (`location.origin`), **Username**, **App Password** (`id=generated`, 28 px mono, grouped spaces, unmasked). Each has `[data-ui=copy-value]` + ≥ 44 px `[data-ui=copy]` ("Copy" → "Copied" 1.5 s; `navigator.clipboard.writeText` + selection fallback).
+   - 3 `[data-ui=copy-field]` rows: **Server URL** (`location.origin`), **Username**, **App Password** (`id=generated`, 28 px mono, three lowercase groups with hyphens, unmasked). Each has `[data-ui=copy-value]` + ≥ 44 px `[data-ui=copy]` ("Copy" → "Copied" 1.5 s; `navigator.clipboard.writeText` + selection fallback).
    - `[data-ui=connect-status]`: polls `GET /account` every 3 s; amber pulse "Waiting for device…" → green dot "Connected · `<label>`" when `LastActive` becomes non-null; after 60 s "Still waiting? Check the Server URL on the TV."
    - Single "Done" glass pill returns to Name and clears password from DOM (also auto-clear on Connected or after 5 min).
 3. **Connected devices `[data-ui=devices]` (`id=devices`):** Collapsible under `[data-ui=devices-open]`. One `[data-ui=device-card]` per device (never raw UUID): line 1 `Label` or `Client · DeviceName` (600); line 2 avatar + username + " · Last active X" or " · Playing now · Title"; one-tap `[data-ui=revoke]` "Revoke" (no modal, toast "Revoked. `<name>` will ask to sign in again."). Sort: playing now, then most recent. Empty: "Nothing is connected yet." Badge `[data-ui=devices-count]` == card count.
@@ -211,7 +211,7 @@ In-place states in `[data-ui=app-connect]`: **name → details**.
 ### 4.12 Passkey invites
 
 - Trigger `[data-ui=invite-open]` (admins only) opens bottom sheet `[data-ui=invite]` (`role=dialog`, 24 px radius, 220 ms slide up, Escape/scrim close) with admin profile chips.
-- Sheet body: "Invite `<name>`", local inline `<svg>`/`<canvas>` QR `[data-ui=invite-qr]` (200–240 px on white 12 px-padded tile, QR v4–6 EC M, zero external requests), middle-ellipsized `[data-ui=invite-link]` (`https://host/#invite=<token>`), `[data-ui=invite-copy]` "Copy link", `[data-ui=invite-share]` "Share…" (if `navigator.share`), footer "Single use · expires in 15 minutes", "Cancel invite" button.
+- Sheet body: "Invite `<name>`", local inline `<svg>`/`<canvas>` QR `[data-ui=invite-qr]` (200–240 px on white 12 px-padded tile, QR v4–6 EC M, zero external requests), middle-ellipsized `[data-ui=invite-link]` (`https://host/#invite=<token>`), `[data-ui=invite-copy]` "Copy link", `[data-ui=invite-share]` "Share…" (if `navigator.share`), footer "Single use · expires in 24 hours", "Cancel invite" button.
 - Redemption `/#invite=<token>` `[data-ui=invite-redeem]`: replaces sign-in sheet with "You're invited" + profile name/avatar + white pill `[data-ui=passkey]` "Continue with Face ID" (`POST /auth/invites/{token}/passkey` → finish). Expired/used: "This invite has expired or was already used." + "Back to sign in". No password fallback.
 
 ### 4.13 Loading, empty, and error states
@@ -275,7 +275,9 @@ Budgets: ≥ 3 intermediate frames at 60 fps, within duration envelopes, CLS ≤
 | 1920×1080 | 7 posters/rail, 52 px nav pill, prominent focus ring, hide cursor after 3 s idle. |
 | 1440×900 | 6 posters/rail, hover physics, 66 vh hero. |
 | 1024×768 | 5 posters/rail, touch press physics, 46 px nav pill. |
-| 390×844 | Nav pill ≤ 358 px with 44 px targets; 56 vh hero + full-width Play + glass More Info; 132 px posters; 288 px Up Next; full-width auth/QC sheets; `viewport-fit=cover`, `theme-color #050506`; zero horizontal overflow everywhere. |
+| 890×626 (iPhone Duo unfolded), 601–890 | Top nav pill 54 px with 44 px tabs; Search and Connect a TV are round glyph buttons beside Account; at ≤ 820 px the wordmark hides and the pill sits beside the logo, and at ≤ 720 px the tabs drop their glyphs. Play and a round More Info glyph (ⓘ) share one row. Hero dots keep an 8 px look inside 44 px tap areas. |
+| 466×678 (iPhone Duo folded), 320×568 (compact) | Same as iPhone. At ≤ 360 px the tabs are 44 px glyphs with their names kept for screen readers. Every control at ≤ 890 px is at least 44 px. The hero grows past 56 vh when its lockup needs the room, so the title never slides under the nav. At ≤ 360 px the Connect a TV segment labels drop their glyphs to stay on one line and the film dock packs its zones so full screen stays in view. Hub rows and device cards wrap their text instead of clipping. |
+| 390×844 (iPhone) | Nav pill fits (≤ 358 px) with 44 px targets; hero at least 56 vh with the lockup at the bottom, a top scrim and text shadow so the title reads over bright art, and one row of a wide Play pill and a round More Info glyph; posters 132 px; Up Next cards 288 px; sign-in and Quick Connect sheets full width; `viewport-fit=cover`, `theme-color #050506`; no horizontal overflow on any screen. |
 
 ## 8. Selector and compatibility contract
 
@@ -302,7 +304,7 @@ Mirror table in `tests/ui-eval/lib/selectors.cjs`. Harness resolves `[data-ui]` 
 | `skeleton`, `empty`, `error-state` | States (§ 4.13) | — |
 
 - Required strings for `tests/browser.cjs`: `"Passkey saved."`, `"TV approved."`, `"Library refreshed."`, `"Guides healthy"`, `"1 viewers"`, `"cannot direct-play"`, `"News · Today"` (both strings on one channel row).
-- Required strings for Connect hub (G): `"Connect a TV"`, `"TV Code"`, `"App Password"`, `"Jellyfin"` or `"Moonfin"`, `location.host`, `"Connected"`, `"put your phone away"`, `"Jellyfin server"`, `"Waiting for device"`, `"#invite="`, `"15 min"`, `"expired"`, plus preview displaying `Jellyfin Roku` and `Roku Express 4K`.
+- Required strings for Connect hub (G): `"Connect a TV"`, `"TV Code"`, `"App Password"`, `"Jellyfin"` or `"Moonfin"`, `location.host`, `"Connected"`, `"put your phone away"`, `"Jellyfin server"`, `"Waiting for device"`, `"#invite="`, `"24 hours"`, `"expired"`, plus preview displaying `Jellyfin Roku` and `Roku Express 4K`.
 - Forbidden strings in `[data-ui=connect]`: `"Open Corrosion on the TV"`, `"three details below"` prior to Create.
 
 ## 9. Backend mapping
@@ -318,7 +320,7 @@ Mirror table in `tests/ui-eval/lib/selectors.cjs`. Harness resolves `[data-ui]` 
 | Detail | `GET /Items/{id}`; `/Shows/{id}/Seasons`; `/Shows/{id}/Episodes?SeasonId=`; `/Items/{id}/Similar` |
 | Artwork | `GET /Items/{id}/Images/{Primary\|Backdrop\|Logo\|Thumb}?maxWidth=&format=webp` |
 | User flags | `POST\|DELETE /Users/{uid}/PlayedItems/{id}`, `/Users/{uid}/FavoriteItems/{id}` |
-| Playback | `POST /Items/{id}/PlaybackInfo` with `DeviceProfile.DirectPlayProfiles` probed via `video.canPlayType` (containers `mp4,m4v,webm,mkv`; video `h264,vp9,av1` + `hevc` if `canPlayType('video/mp4; codecs="hvc1"')`; supported audio `aac,mp3,opus,vorbis,flac,ac3`). Uses `MediaSources[0].DirectStreamUrl` or handles `ErrorCode:"NoCompatibleStream"`. |
+| Playback | `POST /Items/{id}/PlaybackInfo` with `{"DeviceProfile":{"DirectPlayProfiles":[{"Type":"Video","Container":"<containers>","VideoCodec":"<codecs>","AudioCodec":"<codecs>"}]}}` built from `video.canPlayType` (containers `mp4,m4v,webm,mkv`; video `h264,vp9,av1` plus `hevc` only when `canPlayType('video/mp4; codecs="hvc1"')` is non-empty; `dvh1` and `dvhe` only when Dolby Vision profile 5 is supported; audio `aac,mp3,opus,vorbis,flac,ac3,eac3` only when supported). Response `MediaSources[0].DirectStreamUrl`, or `ErrorCode:"NoCompatibleStream"` → error card. |
 | Progress | `POST /Sessions/Playing`, `/Sessions/Playing/Progress` (15 s), `/Sessions/Playing/Stopped` `{ItemId, PositionTicks}` |
 | Live TV | `GET /LiveTv/Channels`; `/LiveTv/Programs?IsAiring=true`; `POST /Items/{channelId}/PlaybackInfo`; `POST /LiveStreams/Close?LiveStreamId=`; `GET /LiveTv/Status` |
 | Quick Connect | `GET /account/quickconnect/{code}` (preview); `POST /QuickConnect/Authorize?Code=` (optional `{"user_id"}` admin) |
@@ -353,7 +355,7 @@ Executable copy: `tests/ui-eval/lib/rubric.cjs`. Run `node tests/ui-eval/run.cjs
 | D. Transitions & Motion | 15 | D1 Home ↔ Detail ≥ 4 frames, 200–600 ms, CLS ≤ 0.02, animated return, **v2** fresh `#/item/{id}` Back → Home (4); D2 tab switch ≥ 3 frames, 150–500 ms, CLS ≤ 0.02 (3); D3 hero crossfade ≥ 4 frames, 300–900 ms, no shift (3); D4 player overlay, animated open/close, chrome auto-hide ≤ 4 s, **v2** `popstate` closes player (3); D5 reduced motion honored (2) |
 | E. Responsive & Mobile | 15 | E1 zero horizontal overflow at 1920/1440/**v2** 1024/390 on all screens (3); E2 mobile nav fits, 44 px targets, **v2** settled indicator on Account tab (2); E3 mobile hero ≥ 45%, title ≥ 28 px (2); E4 mobile posters 100–170 px, rails scroll (2); E5 sign-in passkey ≥ 80% width, 44 px controls, `webauthn` autocomplete (3); E6 Quick Connect numeric, 6 digits, ≥ 24 px, 44 px submit (2); E7 `viewport-fit=cover` + `theme-color` (1) |
 | F. Functional Parity | 15 | F1 OIDC (3); F2 passkey register+login (3); F3 Quick Connect approve+exchange (2); F4 VOD direct play (2); F5 unsupported codec error card, **v2** Close focused, `NoCompatibleStream` (2); F6 Live TV plays/advances/now-playing (2); F7 server status (1) |
-| G. Connect hub (separate) | 20 | G1 passkey-only sign-in, no password input, SSO if configured, `/#invite=` redeem (3); G2 entry above fold on mobile Home & Account, `#/connect` focused top bar at 390 (nav/sign-out hidden), 2-tab segment (TV Code default) (2); G3 6 numeric `qc-digit` cells ≥ 44 px / ≥ 32 px digits, auto-advance/Backspace/paste, helper names Jellyfin/Moonfin (never "Open Corrosion"), `connect-host`, Continue above fold (3); G4 preview `Roku Express 4K · Jellyfin Roku`, admin profile picker ≥ 2, exchange lands on picked profile (3); G5 Connected state fits 390×844, keypad hidden, 1 action (2); G6 App Password pane: 3–4 unique presets in 1 row, `app-label`, Create above fold, zero copy rows/"three details" before Create, then 3 copy rows (≥ 44 px) + "Jellyfin server" + `Waiting for device → Connected` ≤ 10 s (3); G7 inline QR ≥ 160 px (30–70% dark), `#invite=`, Copy/Share, 15 min, zero external requests (2); G8 Connected devices count == cards, app+user+status+Revoke, no UUIDs (2) |
+| G. Connect hub (separate) | 20 | G1 passkey-only sign-in, no password input, SSO if configured, `/#invite=` redeem (3); G2 entry above fold on mobile Home & Account, `#/connect` focused top bar at 390 (nav/sign-out hidden), 2-tab segment (TV Code default) (2); G3 6 numeric `qc-digit` cells ≥ 44 px / ≥ 32 px digits, auto-advance/Backspace/paste, helper names Jellyfin/Moonfin (never "Open Corrosion"), `connect-host`, Continue above fold (3); G4 preview `Roku Express 4K · Jellyfin Roku`, admin profile picker ≥ 2, exchange lands on picked profile (3); G5 Connected state fits 390×844, keypad hidden, 1 action (2); G6 App Password pane: 3–4 unique presets in 1 row, `app-label`, Create above fold, zero copy rows/"three details" before Create, then 3 copy rows (≥ 44 px) + "Jellyfin server" + `Waiting for device → Connected` ≤ 10 s (3); G7 inline QR ≥ 160 px (30–70% dark), `#invite=`, Copy/Share, 24 hours, zero external requests (2); G8 Connected devices count == cards, app+user+status+Revoke, no UUIDs (2) |
 
 Pass criteria: core ≥ 90 (no core category < 80%), Connect hub ≥ 16/20 once backend endpoints exist (G1 always 3/3), `tests/browser.cjs` green, cargo checks green.
 

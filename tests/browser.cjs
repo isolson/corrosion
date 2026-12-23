@@ -1756,6 +1756,33 @@ async function liveGuide({ browser, origin, state }) {
     await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "HBO");
     assert.ok(await page.evaluate(() => !("guide" in document.querySelector("#player").dataset)));
     await playing(page);
+    // Regression: timeupdate/progress during a press must not replace button icons and drop Safari clicks.
+    const kept = await page.evaluate(() => {
+      const v = document.querySelector("video");
+      const muteSvg = document.querySelector('[data-act="mute"] svg');
+      const toggleSvg = document.querySelector('[data-act="toggle"] svg');
+      v.dispatchEvent(new Event("timeupdate"));
+      v.dispatchEvent(new Event("progress"));
+      return (
+        document.querySelector('[data-act="mute"] svg') === muteSvg &&
+        document.querySelector('[data-act="toggle"] svg') === toggleSvg
+      );
+    });
+    assert.ok(kept, "timeupdate/progress replaced transport button SVG nodes");
+    const muteBox = await page.locator('[data-act="mute"]').boundingBox();
+    await page.mouse.move(muteBox.x + muteBox.width / 2, muteBox.y + muteBox.height / 2);
+    await page.mouse.down();
+    await page.evaluate(() => {
+      const v = document.querySelector("video");
+      v.dispatchEvent(new Event("timeupdate"));
+      v.dispatchEvent(new Event("progress"));
+    });
+    await page.mouse.up();
+    assert.equal(await page.evaluate(() => document.querySelector("video").muted), true, "mute did not toggle on first press");
+    assert.equal(await page.locator('[data-act="mute"]').getAttribute("aria-label"), "Unmute");
+    await page.click('[data-act="mute"]');
+    assert.equal(await page.evaluate(() => document.querySelector("video").muted), false, "unmute did not toggle on first press");
+    assert.equal(await page.locator('[data-act="mute"]').getAttribute("aria-label"), "Mute");
     await stop(page);
     assert.deepEqual(errors, []);
     await context.close();

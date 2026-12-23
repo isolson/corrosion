@@ -377,16 +377,27 @@ function paint() {
   q(".remaining").textContent =
     live || !ok ? "" : "-" + clock(d - video.currentTime);
   const paused = video.paused;
+  const playGlyph = paused ? "play" : "pause";
   for (const t of player.querySelectorAll("[data-act=toggle], [data-deck=toggle]")) {
-    t.replaceChildren(icon(paused ? "play" : "pause"));
-    t.setAttribute("aria-label", paused ? "Play" : "Pause");
+    if (t.dataset.glyph !== playGlyph) {
+      t.dataset.glyph = playGlyph;
+      t.replaceChildren(icon(playGlyph));
+      t.setAttribute("aria-label", paused ? "Play" : "Pause");
+    }
   }
   q(".live-pill").toggleAttribute(
     "data-behind",
     live && (video.paused || (hls?.liveSyncPosition != null && hls.liveSyncPosition - video.currentTime > 8)),
   );
-  for (const mute of player.querySelectorAll("[data-act=mute], [data-deck=mute]"))
-    mute.replaceChildren(icon(video.muted || video.volume === 0 ? "muted" : "volume"));
+  const muted = video.muted || video.volume === 0;
+  const muteGlyph = muted ? "muted" : "volume";
+  for (const mute of player.querySelectorAll("[data-act=mute], [data-deck=mute]")) {
+    if (mute.dataset.glyph !== muteGlyph) {
+      mute.dataset.glyph = muteGlyph;
+      mute.replaceChildren(icon(muteGlyph));
+      mute.setAttribute("aria-label", muted ? "Unmute" : "Mute");
+    }
+  }
 }
 for (const e of [
   "timeupdate",
@@ -434,6 +445,13 @@ const seek = (s) => {
     );
 };
 const toggle = () => (video.paused ? video.play() : video.pause());
+function toggleMute() {
+  if (video.muted || video.volume === 0) {
+    video.muted = false;
+    if (video.volume === 0) video.volume = 1;
+  } else video.muted = true;
+  paint();
+}
 function fullscreen() {
   if (document.fullscreenElement) document.exitFullscreen();
   else if (player.requestFullscreen) player.requestFullscreen();
@@ -807,7 +825,7 @@ const actions = {
   "guide-close": () => closeGuide(),
   back: () => seek(-10),
   fwd: () => seek(10),
-  mute: () => (video.muted = !video.muted),
+  mute: toggleMute,
   full: fullscreen,
   cc: () => {
     const m = q(".menu");
@@ -920,7 +938,7 @@ document.addEventListener(
     } else if (!e.metaKey && !e.ctrlKey && key.toLowerCase() === "f")
       fullscreen();
     else if (!e.metaKey && !e.ctrlKey && key.toLowerCase() === "m")
-      video.muted = !video.muted;
+      toggleMute();
   },
   true,
 );

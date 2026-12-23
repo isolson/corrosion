@@ -23,6 +23,9 @@ final class PlayerModel {
     var episodes: [Item] = []
     var audioGroup: AVMediaSelectionGroup?
     var audioOption: AVMediaSelectionOption?
+    #if os(tvOS)
+    private var legibleGroup: AVMediaSelectionGroup?
+    #endif
     var isPiPActive = false
     /// The track the captions toggle turns back on.
     private var lastSubtitle: SubtitleTrack?
@@ -61,6 +64,13 @@ final class PlayerModel {
         duration = presentation.item.runTimeTicks?.seconds ?? 0
         audioGroup = nil
         audioOption = nil
+        #if os(tvOS)
+        legibleGroup = nil
+        player.setMediaSelectionCriteria(
+            Self.legibleSelectionCriteria(tracks: presentation.subtitles),
+            forMediaCharacteristic: .legible
+        )
+        #endif
         player.allowsExternalPlayback = true
         let item = AVPlayerItem(url: presentation.url)
         #if os(tvOS)
@@ -78,6 +88,7 @@ final class PlayerModel {
         // The first periodic report comes 15 s after the start report.
         schedule = ReportSchedule(startedAt: Date())
         startReport = Task { await report(.start) }
+        select(nil)
         if let language = settings.preferredSubtitleLanguage, let track = presentation.preferredSubtitle(language: language) {
             select(track)
         }
@@ -125,6 +136,9 @@ final class PlayerModel {
             DispatchQueue.main.async {
                 guard let self, !self.stopped else { return }
                 self.playing = player.timeControlStatus != .paused
+                #if os(tvOS)
+                self.clearEmbeddedSubtitlesIfNeeded()
+                #endif
                 self.refreshNowPlaying()
             }
         }
@@ -208,6 +222,9 @@ final class PlayerModel {
 
     private func tick(_ time: CMTime) {
         if time.seconds.isFinite, resumeApplied, time.seconds != position { position = time.seconds }
+        #if os(tvOS)
+        clearEmbeddedSubtitlesIfNeeded()
+        #endif
         if !cues.isEmpty {
             let nextText = WebVTT.text(at: time.seconds, in: cues)
             if nextText != subtitleText {
@@ -250,11 +267,26 @@ final class PlayerModel {
         })
     }
 
+    /// Overrides system legible criteria (including Closed Captions + SDH) while our menu owns subtitles.
+    static func legibleSelectionCriteria(tracks: [SubtitleTrack]) -> AVPlayerMediaSelectionCriteria? {
+        tracks.isEmpty ? nil : AVPlayerMediaSelectionCriteria(preferredLanguages: [], preferredMediaCharacteristics: [])
+    }
+
     /// `SubtitleLayer` draws the cues, so an auto-selected embedded track would draw them twice.
+    /// Keep the legible group deselected even when Closed Captions + SDH or AVKit re-selects one.
     private func deselectEmbeddedSubtitles(_ item: AVPlayerItem) async {
         guard !presentation.subtitles.isEmpty,
               let group = try? await item.asset.loadMediaSelectionGroup(for: .legible),
-              player.currentItem === item else { return }
+              !stopped, player.currentItem === item else { return }
+        legibleGroup = group
+        item.select(nil, in: group)
+    }
+
+    private func clearEmbeddedSubtitlesIfNeeded() {
+        guard !presentation.subtitles.isEmpty,
+              let group = legibleGroup,
+              let item = player.currentItem,
+              item.currentMediaSelection.selectedMediaOption(in: group) != nil else { return }
         item.select(nil, in: group)
     }
     #endif
@@ -366,6 +398,9 @@ final class PlayerModel {
         artworkTask = nil
         watchers.forEach { $0.cancel() }
         watchers = []
+        #if os(tvOS)
+        legibleGroup = nil
+        #endif
         statusObservation?.invalidate()
         statusObservation = nil
         rateObservation?.invalidate()

@@ -3,6 +3,20 @@
 Start with one observed gap in [FEATURES.md](FEATURES.md). Describe the affected client, request and expected result.
 Follow [AGENTS.md](AGENTS.md). The same checks apply to human authors and coding agents.
 
+## Outside contributions
+
+Outside PRs are closed by default. The operator can reopen, narrow or reimplement one, and always credits the author.
+No detailed review is promised. Automated review and merge run only on the operator's PRs.
+
+- **Feature ideas:** start a [Discussion](https://github.com/isolson/corrosion/discussions), not an issue or a PR.
+- **Bugs:** open an issue with a reproduction.
+- **Bug fixes:** include a regression test that fails before the fix.
+- **Performance claims:** include before and after [measurements](README.md#reproduce-the-measurements).
+- **Size:** send one focused change. A PR with more than about 3,000 lines of production code is unlikely to be taken.
+- **Agent-written code:** permitted. Run it yourself and show the evidence in the PR.
+
+## Make the change
+
 1. Reproduce the gap with a failing test and synthetic data. Update [OUTCOMES.md](OUTCOMES.md) if the acceptance criteria change.
 2. Make the smallest change that covers the behavior. Keep unrelated refactors separate.
 3. Run the matrix below. Include both success and failure cases.

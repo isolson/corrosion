@@ -1,5 +1,8 @@
 blank_issues_enabled: false
 contact_links:
+  - name: Suggest a feature
+    url: https://github.com/isolson/corrosion/discussions
+    about: Feature ideas go to Discussions, not issues.
   - name: Report a security vulnerability
     url: https://github.com/isolson/corrosion/security/advisories/new
     about: Report vulnerabilities privately. Do not open a public issue.

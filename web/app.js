@@ -91,6 +91,7 @@ function setTab(t, remember = true) {
   const find = $("home").querySelector("[data-ui=search-entry]");
   if (t === "Search") find.setAttribute("aria-current", "page");
   else find.removeAttribute("aria-current");
+  if (t !== "Search") find.querySelector(".lbl").textContent = t === "Live" ? "Search Live TV" : "Search";
   indicator(!placed);
   placed = true;
 }
@@ -242,9 +243,14 @@ async function closeAdmin() {
 }
 
 // Search is a history entry like the Connect hub: Back (or Escape) returns to the screen it was opened from.
+// On Live TV, Search searches the guide in place instead.
 async function openSearch(push = true) {
   if (!views.search.hidden) return focusSearch();
   if (!views.detail.hidden) return;
+  if (push && !views.live.hidden && views.live.querySelector("[data-ui=live-filter]")) {
+    document.dispatchEvent(new CustomEvent("live-search"));
+    return;
+  }
   const g = ++gen;
   searchBack = { view: current(), y: scrollY, tab };
   if (push) history.pushState({ search: true }, "", "#/search");

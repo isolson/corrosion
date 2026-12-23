@@ -8,8 +8,7 @@ import { SLOT, cellAt, displayName, gridRows, isAiring, slotStart } from "./comp
 const HOUR = 3600e3,
   AHEAD = 6 * HOUR,
   PAGE_SIZE = 2000,
-  GUIDE_EVERY = 5 * 60e3,
-  VIEW_KEY = "corrosion.live.view";
+  GUIDE_EVERY = 5 * 60e3;
 const wide = matchMedia("(min-width: 891px)");
 const roomy = matchMedia("(min-width: 1280px)");
 // The muted live preview needs room beside the programme details; app.css uses the same query.
@@ -23,18 +22,10 @@ let programs = [],
   offset = 0,
   info = null,
   term = "",
-  group = "",
-  view = readView();
+  group = "";
 const els = {};
-function readView() {
-  try {
-    return localStorage.getItem(VIEW_KEY) === "grid" ? "grid" : "timeline";
-  } catch {
-    return "timeline";
-  }
-}
-// Phones and narrow windows always get the compact list; the switcher only exists from 891 px.
-const mode = () => (wide.matches ? view : "list");
+// From 891 px the Guide grid, like the Apple TV and Android TV guides; phones and narrow windows get the compact list.
+const mode = () => (wide.matches ? "timeline" : "list");
 const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const range = (p) => {
   const a = clock(p.StartDate),
@@ -422,7 +413,11 @@ function gridKeys(e) {
       i = rows.indexOf(row),
       up = k === "ArrowUp" || k === "PageUp",
       j = i + (up ? -1 : 1) * (k.startsWith("Page") ? 8 : 1);
-    if (up && i === 0) to = els.input;
+    // Up from the top row: the open search field, else the selected group pill, else it opens the field.
+    if (up && i === 0) {
+      to = fieldShown() ? els.input : els.groups.querySelector("[aria-pressed=true]");
+      if (!to) return (e.preventDefault(), e.stopPropagation(), openFilter());
+    }
     else {
       const next = rows[Math.min(rows.length - 1, Math.max(0, j))];
       if (next !== row) to = block ? blockAt(next, anchor(el)) : next.querySelector("[data-ui=channel]");
@@ -456,8 +451,25 @@ const channelButton = (row) => (row.dataset.ui === "channel" ? row : row.querySe
 function setTerm(v) {
   term = v;
   els.input.value = v;
+  if (document.activeElement !== els.input) searching(!!v);
   applyFilter();
 }
+function searching(on) {
+  $("live").toggleAttribute("data-searching", on);
+}
+// The first visible row, at the programme on now on the Guide grid; null when the filter hides every row.
+function firstStop() {
+  const first = visible()[0];
+  return first ? (first.dataset.ui === "guide-row" ? blockAt(first, nowIn()) : first) : null;
+}
+const fieldShown = () => !!els.input?.offsetParent;
+// The nav's Search button and `/` open this field while Live TV is up (app.js sends "live-search").
+function openFilter() {
+  searching(true);
+  els.input.focus({ preventScroll: true });
+  els.input.select();
+}
+document.addEventListener("live-search", () => els.input && openFilter());
 
 // A rebuild must not drop the keyboard: remember what had focus inside the Live screen and refocus its twin.
 function focusKey() {
@@ -479,13 +491,12 @@ function keepFocus(rebuild) {
   if (key?.block) {
     // The same channel at the same time; a channel that left the grid hands focus to the filter.
     const row = rowOf(key.block.id);
-    (row && !row.hidden ? blockAt(row, key.block.t) : els.input)?.focus({ preventScroll: true });
+    (row && !row.hidden ? blockAt(row, key.block.t) : firstStop() || els.input)?.focus({ preventScroll: true });
     return;
   }
   let el = key && $("live").querySelector(key.sel);
-  // An axis button that just disabled or vanished (Later at the end, Now at 0) hands focus to a live neighbour.
-  if (key?.axis && (!el || el.disabled || el.hidden))
-    el = $("live").querySelector(".axis button:not([disabled]):not([hidden])");
+  // The Now chip vanishes back at now: focus moves to the programme on now in the first row.
+  if (key?.axis && (!el || el.disabled || el.hidden)) el = firstStop();
   if (!el) return;
   el.focus({ preventScroll: true });
   if (key.from != null && el.setSelectionRange) el.setSelectionRange(key.from, key.to);
@@ -494,20 +505,26 @@ function keepFocus(rebuild) {
 // ---- time axis ----
 // "+1h 30m" ahead of now.
 const ahead = (min) => "+" + [min >= 60 ? Math.floor(min / 60) + "h" : "", min % 60 ? (min % 60) + "m" : ""].filter(Boolean).join(" ");
+function shift(dir) {
+  const next = Math.min(maxOffset(), Math.max(0, offset + dir));
+  if (next === offset) return;
+  offset = next;
+  paintTime();
+}
+// A sideways trackpad swipe or Shift+wheel moves the window half an hour per notch.
+let swept = 0;
+function wheel(e) {
+  const dx = e.deltaX || (e.shiftKey ? e.deltaY : 0);
+  if (Math.abs(dx) <= Math.abs(e.shiftKey ? 0 : e.deltaY)) return;
+  e.preventDefault();
+  swept += dx;
+  if (Math.abs(swept) < 80) return;
+  shift(Math.sign(swept));
+  swept = 0;
+}
 function axis() {
   const t0 = winStart();
-  const step = (dir) => {
-    offset = Math.min(maxOffset(), Math.max(0, offset + dir));
-    paintTime();
-  };
-  const btn = (label, glyph, dir, disabled) => {
-    const b = h("button", { type: "button", class: "ax-btn glass fx", "aria-label": label, title: label, disabled }, icon(glyph));
-    b.addEventListener("click", () => step(dir));
-    return b;
-  };
-  // The buttons move an hour; the arrow keys page half an hour at the grid's edges.
-  const back = btn("Earlier", "minus", -2, offset === 0);
-  const fwd = btn("Later", "plus", 2, offset >= maxOffset());
+  // The arrow keys page half an hour at the grid's edges; a sideways swipe or wheel pages too (wheel()).
   const nowBtn = h("button", { type: "button", class: "ax-now glass fx", hidden: offset === 0, title: "Now", "aria-label": "Now", data: { ui: "live-now" } }, icon("live"), h("span", { class: "ax-label", text: "Now" }));
   nowBtn.addEventListener("click", () => ((offset = 0), paintTime()));
   return h(
@@ -517,7 +534,7 @@ function axis() {
       "div",
       { class: "corner" },
       h("span", { class: "now-tag" + (offset ? " off" : "") }, h("i", {}), offset ? ahead(offset * 30) : "NOW"),
-      h("span", { class: "shift" }, back, fwd, nowBtn),
+      h("span", { class: "shift" }, nowBtn),
     ),
     h("div", { class: "ticks" }, ...Array.from({ length: slots() }, (_, i) => h("span", { text: clock(t0 + i * SLOT) }))),
   );
@@ -554,7 +571,11 @@ function renderRows() {
   });
   // The Guide grid moves focus itself (gridKeys); the card views use the shared D-pad list.
   const list = h("div", { class: "guide-list", data: m === "timeline" ? {} : { group: "v" } }, items.map((it) => it.row));
-  const top = h("div", { class: "guide-top" }, previewBox(), h("div", { class: "guide-info", data: { ui: "guide-info" } }));
+  const side = h("div", { class: "guide-side" }, h("div", { class: "guide-info", data: { ui: "guide-info" } }));
+  const top = h("div", { class: "guide-top" }, previewBox(), side);
+  // The Guide grid carries the search and the group pills under the programme; the list keeps them above it.
+  if (m === "timeline") side.append(els.bar);
+  else els.head.after(els.bar);
   const head = h("div", { class: "guide-head" }, top, axis());
   // A playing preview's video moves into the new head in the same task, so a rebuild keeps it playing.
   els.body.replaceChildren(h("div", { class: "tl", data: { view: m } }, m === "timeline" ? head : null, list));
@@ -587,48 +608,6 @@ async function refresh() {
       list.querySelector(".live-head").after(errorState("Couldn't refresh the guide.", () => refresh()));
   }
 }
-// Admins reload the playlist and guides from the guide itself, e.g. after adding a channel.
-function reloadButton() {
-  const b = h("button", { class: "btn glass small fx", type: "button", data: { ui: "refresh-channels" } }, icon("refresh"), "Refresh channels");
-  on(b, async () => {
-    b.setAttribute("aria-busy", "true");
-    b.disabled = true;
-    try {
-      // A failed guide still updates the channels, so reload either way.
-      const failed = await api("/LiveTv/Refresh", "POST").then(() => false, () => true);
-      const data = await liveData();
-      // Decide at completion: focus the new button only if it still belongs there, never over a field the user moved to.
-      const stay = document.activeElement === b || document.activeElement === document.body;
-      renderLive(data, true);
-      if (stay) $("live").querySelector("[data-ui=refresh-channels]").focus({ preventScroll: true });
-      if (failed) throw Error("Couldn't refresh every channel source.");
-      message("Channels refreshed.");
-    } finally {
-      b.removeAttribute("aria-busy");
-      b.disabled = false;
-    }
-  });
-  return b;
-}
-function switcher() {
-  const pick = (v) => {
-    view = v;
-    try {
-      localStorage.setItem(VIEW_KEY, v);
-    } catch {
-      // Private mode: the choice lasts for this page only.
-    }
-    for (const b of box.children) b.setAttribute("aria-pressed", String(b.dataset.view === v));
-    renderBody();
-  };
-  const one = (v, text, glyph) => {
-    const b = h("button", { type: "button", class: "seg-btn fx", "aria-pressed": String(view === v), data: { ui: "live-view", view: v } }, icon(glyph), text);
-    b.addEventListener("click", () => pick(v));
-    return b;
-  };
-  const box = h("div", { class: "seg glass", role: "group", "aria-label": "Channel view" }, one("timeline", "Guide", "guide"), one("grid", "Grid", "grid"));
-  return box;
-}
 function pills() {
   const tags = [...new Set(channels.map(tag).filter(Boolean))];
   // The pills hide below two groups; a selection that no longer exists must not hide every channel.
@@ -639,16 +618,32 @@ function pills() {
     b.addEventListener("click", () => {
       group = g;
       applyFilter();
+      if (document.activeElement !== els.input) searching(!!term);
     });
+    b.addEventListener("keydown", pillKeys);
     return b;
   });
+}
+// Left and Right walk the pills; Down enters the channels, Up reaches the search field when it shows.
+function pillKeys(e) {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const all = [...els.groups.children],
+    i = all.indexOf(e.currentTarget);
+  const to =
+    e.key === "ArrowRight" ? all[i + 1] : e.key === "ArrowLeft" ? all[i - 1] : e.key === "ArrowDown" ? firstStop() : e.key === "ArrowUp" && fieldShown() ? els.input : null;
+  if (!e.key.startsWith("Arrow")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!to) return;
+  to.focus({ preventScroll: true });
+  to.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 function filterBar() {
   const input = h("input", {
     type: "search",
     class: "live-filter-input",
-    placeholder: "Filter channels or shows…",
-    "aria-label": "Filter channels or shows",
+    placeholder: "Search channels and shows",
+    "aria-label": "Search Live TV",
     autocomplete: "off",
     autocapitalize: "off",
     spellcheck: "false",
@@ -658,15 +653,22 @@ function filterBar() {
   const clear = h("button", { type: "button", class: "live-filter-clear fx", "aria-label": "Clear filter", data: { ui: "live-filter-clear" }, hidden: true }, icon("x"));
   Object.assign(els, { input, clear });
   input.addEventListener("input", () => setTerm(input.value));
+  // On the Guide grid the field only shows while it has focus or a search term.
+  input.addEventListener("focus", () => searching(true));
+  // Focus first: the field stays open for the next search.
   clear.addEventListener("click", () => {
-    setTerm("");
     input.focus({ preventScroll: true });
+    setTerm("");
   });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && term) {
+    if (e.key === "Escape") {
+      // Escape clears the search first; a second press closes the field and returns to the guide.
       e.preventDefault();
       e.stopPropagation();
-      setTerm("");
+      if (term) return setTerm("");
+      const to = firstStop();
+      if (to) to.focus({ preventScroll: true });
+      else input.blur();
     } else if (e.key === "ArrowDown" || e.key === "Enter") {
       const first = visible()[0];
       if (!first) return;
@@ -674,7 +676,7 @@ function filterBar() {
       e.stopPropagation();
       // Enter tunes the first match; Down enters the list, on the Guide grid at the block on now.
       if (e.key === "Enter") channelButton(first).click();
-      else (first.dataset.ui === "guide-row" ? blockAt(first, nowIn()) : first).focus();
+      else firstStop().focus();
     }
   });
   return h("div", { class: "live-filter" }, icon("search"), input, clear);
@@ -705,8 +707,7 @@ document.addEventListener(
     if (e.key === "/" && !typing) {
       e.preventDefault();
       e.stopPropagation();
-      els.input.focus({ preventScroll: true });
-      els.input.select();
+      openFilter();
     } else if (e.key === "Escape" && term && !typing) {
       e.stopPropagation();
       setTerm("");
@@ -718,32 +719,35 @@ wide.addEventListener("change", () => els.body?.isConnected && renderBody());
 // Four or six slots: the window changes length, so the grid repaints.
 roomy.addEventListener("change", () => els.body?.isConnected && mode() === "timeline" && paintTime());
 
-// `keep`: the admin reloaded the channels in place, so the filter they typed stays.
-export function renderLive(d, keep = false) {
-  keepFocus(() => paintLive(d, keep));
+export function renderLive(d) {
+  keepFocus(() => paintLive(d));
 }
-function paintLive(d, keep) {
+function paintLive(d) {
   channels = d.channels;
   index(d.programs, d.guide || []);
   share();
-  if (!keep) {
-    term = "";
-    group = "";
-  }
+  term = "";
+  group = "";
+  searching(false);
   offset = 0;
   info = null;
   els.groups = h("div", { class: "pills", role: "group", "aria-label": "Channel groups" }, pills());
   els.count = h("span", { class: "count", data: { ui: "live-count" } });
   els.none = h("p", { class: "empty", data: { ui: "live-no-match" }, text: "No matching channels.", hidden: true });
   els.body = h("div", { class: "live-body", data: { ui: "live-body" } });
-  const bar = h("div", { class: "live-bar" }, filterBar(), els.groups);
+  // Refreshing channels lives in the Admin portal; the guide keeps only what a viewer needs.
+  els.bar = h("div", { class: "live-bar" }, filterBar(), els.groups);
+  // An empty field closes once focus leaves the bar. A press on a pill keeps it open until the click lands,
+  // so the pills do not move under the pointer.
+  els.bar.addEventListener("focusout", (e) => {
+    if (!els.bar.contains(e.relatedTarget) && !els.bar.querySelector(":active")) searching(!!term);
+  });
   els.input.value = term;
-  const head = h(
+  const head = (els.head = h(
     "header",
     { class: "live-head" },
     h("div", { class: "live-title" }, h("h1", { class: "page-title", text: "Live TV" }), els.count),
-    h("div", { class: "live-tools" }, switcher(), session.admin ? reloadButton() : null),
-  );
+  ));
   const empty = h("p", {
     class: "empty",
     data: { ui: "empty" },
@@ -753,11 +757,12 @@ function paintLive(d, keep) {
   delete $("live").dataset.view;
   $("live").replaceChildren(
     head,
-    ...(channels.length ? [bar, els.body, els.none] : [empty]),
+    ...(channels.length ? [els.bar, els.body, els.none] : [empty]),
   );
   if (!channels.length) stopPreview();
   if (channels.length) {
     els.body.addEventListener("keydown", listKeys);
+    els.body.addEventListener("wheel", (e) => mode() === "timeline" && e.target.closest?.(".tl") && wheel(e), { passive: false });
     // Focus and hover both show their programme above the grid.
     for (const type of ["focusin", "pointerover"])
       els.body.addEventListener(type, (e) => {

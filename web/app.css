@@ -3826,38 +3826,11 @@ body[data-player] .nav-search {
   font-size: var(--t-caption);
   font-variant-numeric: tabular-nums;
 }
-.live-tools {
-  display: flex;
-  align-items: center;
-  gap: 12px;
-}
 .seg {
   display: inline-flex;
   gap: 2px;
   padding: 3px;
   border-radius: 999px;
-}
-.seg-btn {
-  display: inline-flex;
-  align-items: center;
-  gap: 8px;
-  height: 34px;
-  padding: 0 16px 0 12px;
-  border: 0;
-  border-radius: 999px;
-  background: transparent;
-  color: var(--text-2);
-  font: 600 15px/1 var(--font);
-  cursor: pointer;
-}
-.seg-btn svg {
-  width: 18px;
-  height: 18px;
-}
-.seg-btn[aria-pressed="true"] {
-  background: rgba(255, 255, 255, 0.18);
-  box-shadow: var(--rim);
-  color: var(--text);
 }
 .live-bar {
   display: flex;
@@ -4112,6 +4085,21 @@ body[data-player] .nav-search {
   padding: 14px 18px 0;
   overflow: hidden;
 }
+/* The programme, then search and the group pills under it. */
+.guide-side {
+  display: flex;
+  flex-direction: column;
+  min-width: 0;
+}
+.guide-side .live-bar {
+  flex-wrap: wrap;
+  gap: 10px;
+  margin: 0;
+  padding: 6px 18px 14px;
+}
+.guide-side .live-filter {
+  flex: 0 1 380px;
+}
 /* The muted live preview: only on big screens (the same query as `big` in live.js). */
 .guide-preview {
   display: none;
@@ -4183,12 +4171,19 @@ body[data-player] .nav-search {
     border-radius: 50%;
     animation: spin 900ms linear infinite;
   }
+  .guide-side {
+    flex: 1;
+    max-height: clamp(180px, 21vh, 270px);
+  }
   .guide-top .guide-info {
     flex: 1;
     gap: 8px;
     height: auto;
-    max-height: clamp(180px, 21vh, 270px);
+    min-height: 0;
     padding: 6px 0 0;
+  }
+  .guide-side .live-bar {
+    padding: 8px 0 0;
   }
   .guide-top .gi-line {
     font-size: 15px;
@@ -4222,8 +4217,10 @@ body[data-player] .nav-search {
     padding-top: calc(var(--nav) + 32px);
     padding-bottom: 24px;
   }
-  #live[data-view="timeline"] .live-head {
-    margin-bottom: 14px;
+  /* The tab names the screen; the search field shows only once Search opens it. */
+  #live[data-view="timeline"] .live-head,
+  #live[data-view="timeline"]:not([data-searching]) .live-filter {
+    display: none;
   }
   #live[data-view="timeline"] > .live-body,
   #live[data-view="timeline"] .tl {
@@ -4340,35 +4337,22 @@ body[data-player] .nav-search {
   align-items: center;
   gap: 6px;
 }
-.ax-btn,
 .ax-now {
   display: inline-flex;
   align-items: center;
   justify-content: center;
+  gap: 5px;
   height: 28px;
-  padding: 0;
+  padding: 0 10px 0 8px;
   border: 0;
+  border-radius: 999px;
   color: var(--text);
+  font: 700 12px/1 var(--font);
   cursor: pointer;
 }
-.ax-btn {
-  width: 28px;
-  border-radius: 50%;
-}
-.ax-btn:disabled {
-  opacity: 0.35;
-  cursor: default;
-}
-.ax-btn svg,
 .ax-now svg {
   width: 16px;
   height: 16px;
-}
-.ax-now {
-  gap: 5px;
-  padding: 0 10px 0 8px;
-  border-radius: 999px;
-  font: 700 12px/1 var(--font);
 }
 .ticks {
   position: relative;
@@ -4558,12 +4542,7 @@ body[data-player] .nav-search {
     padding: 0;
   }
 }
-/* Grid view (wide) and the compact list (narrow) share one card structure. */
-#live .tl[data-view="grid"] .guide-list {
-  display: grid;
-  grid-template-columns: repeat(auto-fill, minmax(280px, 1fr));
-  gap: 12px;
-}
+/* The compact list (narrow) cards. */
 #live .tl:not([data-view="timeline"]) .channel {
   grid-template-columns: 44px minmax(0, 1fr);
   grid-template-areas: "logo who" "now now" "bar bar" "next next";
@@ -4631,9 +4610,6 @@ body[data-player] .nav-search {
   color: var(--text-3);
   font-size: 13px;
   font-variant-numeric: tabular-nums;
-}
-#live .tl[data-view="grid"] .left {
-  display: none;
 }
 #live .tl[data-view="list"] .when {
   display: none;

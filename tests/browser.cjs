@@ -1477,18 +1477,26 @@ async function liveGuide({ browser, origin, state }) {
     assert.equal(await viewers(context), n, "tuner leases");
   };
 
-  // ---- 1920 x 1080: Guide grid, filter, groups, Grid toggle ----
+  // ---- 1920 x 1080: Guide grid, search, groups, paging ----
   {
     const { page, context, errors, guides } = await open({ width: 1920, height: 1080 });
-    await page.evaluate(() => localStorage.removeItem("corrosion.live.view"));
-    guides.length = 0;
-    await page.reload();
-    await page.click('[data-tab="Live"]');
-    await page.locator('[data-ui="channel"]').first().waitFor();
     const rows = page.locator('[data-ui="channel"]');
     assert.equal(await rows.count(), 16);
-    assert.equal(await page.locator('[data-ui="live-count"]').textContent(), "16 channels");
-    assert.ok(await page.locator('[data-ui="live-axis"]').isVisible(), "wide screens default to the Guide grid");
+    assert.ok(await page.locator('[data-ui="live-axis"]').isVisible(), "wide screens show the Guide grid");
+    // Decluttered: the tab names the screen, so no title or count; no view switcher, axis buttons or Refresh.
+    assert.ok(await page.locator("#live .live-head").isHidden(), "the title and count show on the Guide grid");
+    assert.equal(await page.locator('[data-ui="live-view"], [data-ui="refresh-channels"], .ax-btn').count(), 0);
+    // The search field hides until Search opens it; the group pills sit beside the preview, under the programme.
+    const input = page.locator('[data-ui="live-filter"]');
+    assert.ok(await input.isHidden(), "the search field shows with no search");
+    const side = await page.evaluate(() => {
+      const r = (s) => document.querySelector(s).getBoundingClientRect();
+      const p = r('[data-ui="guide-preview"]'),
+        g = r(".pills"),
+        i = r('[data-ui="guide-info"]');
+      return { beside: g.left >= p.right && g.top < p.bottom && g.bottom <= p.bottom + 1, under: g.top >= i.bottom - 1 };
+    });
+    assert.ok(side.beside && side.under, "pills beside the preview " + JSON.stringify(side));
     assert.equal(await page.locator(".ticks span").count(), 6, "six half-hour columns");
     // The guide is one window, 6 h ahead from the current half hour, fetched page by page.
     const slot0 = Math.floor(Date.now() / 18e5) * 18e5;
@@ -1548,8 +1556,9 @@ async function liveGuide({ browser, origin, state }) {
     await upcoming.click();
     await page.locator("#message").filter({ hasText: upcomingName + " starts at " }).waitFor();
     assert.equal(await page.evaluate(() => !!document.body.dataset.player), false, "a future programme tuned");
-    // Keyboard: Down from the filter lands on the programme on now; arrows walk blocks and rows.
-    await page.locator('[data-ui="live-filter"]').focus();
+    // Keyboard: Down from the search field lands on the programme on now; arrows walk blocks and rows.
+    await page.keyboard.press("/");
+    assert.ok(await input.isVisible());
     await page.keyboard.press("ArrowDown");
     assert.deepEqual(await focus(), { ui: "guide-block", row: ids[0], on: true });
     assert.equal(await infoTitle(), await page.evaluate(() => document.activeElement.querySelector(".t").textContent));
@@ -1578,22 +1587,54 @@ async function liveGuide({ browser, origin, state }) {
     assert.deepEqual(await page.locator(".ticks span").allTextContents(), first6, "the grid never pages before now");
     assert.equal((await focus()).ui, "channel");
     await page.keyboard.press("ArrowRight");
+    assert.ok(await input.isHidden(), "the empty field closes once focus leaves it");
+    // Up from the first row reaches the selected group pill (the field is closed); Down returns to the grid.
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter", "Up from the first row returns to the filter");
-    // Later / Earlier / Now move the 3 h window.
+    assert.deepEqual(await page.evaluate(() => [document.activeElement.dataset.ui, document.activeElement.getAttribute("aria-pressed")]), ["live-group", "true"]);
+    await page.keyboard.press("ArrowRight");
+    assert.equal(await page.evaluate(() => document.activeElement.textContent), "Sports", "Right walks the pills");
+    await page.keyboard.press("ArrowDown");
+    assert.deepEqual(await focus(), { ui: "guide-block", row: ids[0], on: true }, "Down from a pill enters the grid");
+    // A sideways swipe or Shift+wheel pages the window half an hour; Now returns.
     const ticks = () => page.locator(".ticks span").allTextContents();
     const first = await ticks();
     assert.ok(await page.locator('[data-ui="live-now"]').isHidden());
-    await page.click('[aria-label="Later"]');
-    const later = await ticks();
-    assert.notDeepEqual(later, first);
-    assert.equal(later[0], first[2], "Later shifts the axis by one hour");
+    const mid = await page.locator('[data-ui="guide-row"]').nth(3).boundingBox();
+    await page.mouse.move(mid.x + mid.width / 2, mid.y + mid.height / 2);
+    await page.mouse.wheel(120, 0);
+    await page.waitForFunction((t) => document.querySelector(".ticks span").textContent === t, first[1]);
+    assert.equal(await page.locator(".now-tag").textContent(), "+30m");
+    await page.mouse.wheel(40, 0);
+    await page.waitForTimeout(100);
+    assert.equal((await ticks())[0], first[1], "a small swipe waits for more");
+    await page.keyboard.down("Shift");
+    await page.mouse.wheel(0, 50);
+    await page.keyboard.up("Shift");
+    await page.waitForFunction((t) => document.querySelector(".ticks span").textContent === t, first[2]);
+    await page.mouse.wheel(-200, 0);
+    await page.waitForFunction((t) => document.querySelector(".ticks span").textContent === t, first[1]);
+    const scrolled = await page.locator(".guide-list").evaluate((l) => l.scrollTop);
+    await page.mouse.wheel(0, 200);
+    await page.waitForFunction((y) => document.querySelector(".guide-list").scrollTop > y, scrolled);
+    assert.equal((await ticks())[0], first[1], "a vertical wheel scrolls the rows, not the time");
+    await page.locator(".guide-list").evaluate((l) => (l.scrollTop = 0));
     assert.ok(await page.locator('[data-ui="live-now"]').isVisible());
-    await page.click('[data-ui="live-now"]');
+    // The Now chip vanishes back at now and hands focus to the programme on now.
+    await page.locator('[data-ui="live-now"]').focus();
+    await page.keyboard.press("Enter");
     assert.deepEqual(await ticks(), first);
+    assert.ok(await page.locator('[data-ui="live-now"]').isHidden());
+    assert.deepEqual(await focus(), { ui: "guide-block", row: ids[0], on: true }, "focus fell off with the Now chip");
+    // Search on Live TV searches the guide in place: the nav button opens the field, never #/search.
+    const find = page.locator('[data-ui="search-entry"]');
+    assert.equal(await find.locator(".lbl").textContent(), "Search Live TV");
+    await find.click();
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter");
+    assert.ok(await input.isVisible());
+    assert.equal(await page.locator("#search:visible").count(), 0);
+    assert.ok(!page.url().includes("#/search"), page.url());
     // Filter: name, number, programme; clear button; empty state.
-    const input = page.locator('[data-ui="live-filter"]');
     assert.ok(await page.locator('[data-ui="live-filter-clear"]').isHidden());
     await input.fill("espn");
     assert.equal(await shown(page), 1);
@@ -1622,17 +1663,36 @@ async function liveGuide({ browser, origin, state }) {
     assert.equal(await shown(page), 4);
     await pills.first().click();
     assert.equal(await shown(page), 16);
-    // Keyboard: `/` focuses the filter, Down walks into the list, Escape clears, Page keys jump.
-    await page.locator("h1.page-title").click();
+    assert.ok(await input.isHidden(), "a pill click closes the empty field");
+    // Keyboard: `/` opens the field, Down walks into the list, Escape clears, Page keys jump.
+    await page.evaluate(() => document.activeElement.blur());
     await page.keyboard.press("/");
     assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter");
     await page.keyboard.type("cnn");
     assert.equal(await shown(page), 1);
     await page.keyboard.press("ArrowDown");
     assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "guide-block");
+    assert.ok(await input.isVisible(), "a search term keeps the field open");
     await page.keyboard.press("Escape");
     assert.equal(await shown(page), 16, "Escape clears the filter from the list");
+    assert.ok(await input.isHidden());
     assert.equal(await page.locator("#search:visible").count(), 0, "/ must not open Search on this screen");
+    // In the field, Escape clears the term, then a second Escape closes the field and returns to the grid.
+    await page.keyboard.press("/");
+    await page.keyboard.type("hbo");
+    await page.keyboard.press("Escape");
+    assert.equal(await input.inputValue(), "");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter");
+    await page.keyboard.press("Escape");
+    assert.deepEqual(await focus(), { ui: "guide-block", row: ids[0], on: true });
+    assert.ok(await input.isHidden());
+    // `/` typed into another field stays text.
+    await page.evaluate(() => document.body.append(Object.assign(document.createElement("input"), { id: "probe" })));
+    await page.locator("#probe").focus();
+    await page.keyboard.press("/");
+    assert.equal(await page.locator("#probe").inputValue(), "/");
+    assert.ok(await input.isHidden());
+    await page.locator("#probe").evaluate((e) => e.remove());
     await rows.first().focus();
     await page.keyboard.press("ArrowDown");
     assert.equal(await page.evaluate(() => document.activeElement.dataset.id), await rows.nth(1).getAttribute("data-id"));
@@ -1642,95 +1702,42 @@ async function liveGuide({ browser, origin, state }) {
     assert.equal(await page.evaluate(() => document.activeElement.dataset.id), await rows.nth(1).getAttribute("data-id"));
     await page.keyboard.press("ArrowUp");
     await page.keyboard.press("ArrowUp");
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter", "Up from the first row returns to the filter");
-    await input.fill("x");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-group", "Up from the first row reaches the pills");
+    // Up from the first row reaches the open search field instead.
+    await page.keyboard.press("/");
+    await page.keyboard.type("n");
+    await rows.first().focus();
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter");
     await page.keyboard.press("Escape");
-    assert.equal(await input.inputValue(), "");
-    // Grid view: dense cards, saved choice, no sideways scroll.
-    await page.click('[data-ui="live-view"][data-view="grid"]');
-    assert.equal(await page.locator(".tl").getAttribute("data-view"), "grid");
-    assert.ok(await page.locator('[data-ui="live-axis"]').isHidden().catch(() => true));
-    const grid = await page.evaluate(() => {
-      const r = [...document.querySelectorAll('[data-ui="channel"]')].map((b) => b.getBoundingClientRect());
-      return { cols: new Set(r.map((x) => Math.round(x.left))).size, fit: r.filter((x) => x.bottom <= innerHeight).length, w: r[0].width };
-    });
-    assert.ok(grid.cols >= 4 && grid.fit >= 12 && grid.w >= 280, JSON.stringify(grid));
-    assert.ok((await overflow(page)) <= 0, "1920 grid: horizontal overflow");
-    assert.equal(await page.evaluate(() => localStorage.getItem("corrosion.live.view")), "grid");
-    assert.equal(await page.locator('[data-ui="channel"] [data-ui="program-progress"]').count(), 16);
-    await fits(page, '[data-ui="channel"] .logo', 6, "grid");
-    await textButtonsHaveIcons(page, "live grid");
-    await page.reload();
-    await page.click('[data-tab="Live"]');
-    await page.locator('[data-ui="channel"]').first().waitFor();
-    assert.equal(await page.locator(".tl").getAttribute("data-view"), "grid", "the view survives a reload");
-    await page.click('[data-ui="live-view"][data-view="timeline"]');
-    assert.equal(await page.locator(".tl").getAttribute("data-view"), "timeline");
-    assert.equal(await page.evaluate(() => localStorage.getItem("corrosion.live.view")), "timeline");
-    assert.deepEqual(errors, []);
-
-    // The axis keeps keyboard focus when it is rebuilt (the 60 s refresh rebuilds it too).
-    await page.locator('[aria-label="Later"]').focus();
-    await page.keyboard.press("Enter");
-    assert.equal(await page.evaluate(() => document.activeElement.getAttribute("aria-label")), "Later");
-    // Pressing Later twice more reaches +3h, the end of the 6 h guide, and disables it: focus moves to an
-    // enabled axis button, not <body>.
-    const onAxis = () => page.evaluate(() => { const a = document.activeElement; return a.tagName === "BUTTON" && !!a.closest(".axis") && !a.disabled; });
-    await page.keyboard.press("Enter");
-    assert.equal(await page.locator('[aria-label="Later"]').isDisabled(), false);
-    await page.keyboard.press("Enter");
-    assert.equal(await page.locator(".now-tag").textContent(), "+3h");
-    assert.equal(await page.locator('[aria-label="Later"]').isDisabled(), true);
-    assert.ok(await onAxis(), "focus fell off the axis at +2h");
-    // Now disappears at 0; Earlier disables at 0. Neither strands focus.
-    await page.locator('[data-ui="live-now"]').focus();
-    await page.keyboard.press("Enter");
-    assert.ok(await page.locator('[data-ui="live-now"]').isHidden());
-    assert.ok(await onAxis(), "focus fell off the axis when Now vanished");
-    await page.locator('[aria-label="Later"]').focus();
-    await page.keyboard.press("Enter");
-    await page.locator('[aria-label="Earlier"]').focus();
-    await page.keyboard.press("Enter");
-    assert.equal(await page.locator('[aria-label="Earlier"]').isDisabled(), true);
-    assert.ok(await onAxis(), "focus fell off the axis at Now");
-    // Refresh channels keeps the typed filter, and a group that vanished never traps the list.
-    let channelsNow = mock.lineup;
+    await page.keyboard.press("Escape");
+    // On another tab, Search still opens the Search page.
+    await page.click('[data-tab="Movie"]');
+    await page.locator("#browse").waitFor();
+    assert.equal(await find.locator(".lbl").textContent(), "Search");
+    await find.click();
+    await page.locator("#search").waitFor();
+    assert.ok(page.url().includes("#/search"), page.url());
+    await page.goBack();
+    await page.locator("#search").waitFor({ state: "hidden" });
+    // Re-entering the tab with one group left hides the pills and shows every channel.
+    let channelsNow = mock.lineup.map((c) => ({ ...c, Tags: ["Sports"] }));
     await page.route("**/LiveTv/Channels*", (route) => route.fulfill({ json: { Items: channelsNow, TotalRecordCount: channelsNow.length } }));
-    const reload = async () => {
-      await page.click('[data-ui="refresh-channels"]');
-      await page.getByText("Channels refreshed.").waitFor();
-    };
-    await input.fill("cnn");
-    await reload();
-    assert.equal(await input.inputValue(), "cnn", "Refresh channels keeps the filter");
-    assert.equal(await shown(page), 1);
-    await input.fill("");
-    await pills.filter({ hasText: "Kids" }).click();
-    assert.equal(await shown(page), 4);
-    channelsNow = mock.lineup.map((c, i) => ({ ...c, Tags: [i % 2 ? "News" : "Sports"] }));
-    await reload();
-    assert.equal(await shown(page), 16, "a vanished group is dropped, not kept as a hidden filter");
-    assert.deepEqual(await pills.allTextContents(), ["All", "Sports", "News"]);
-    assert.equal(await pills.first().getAttribute("aria-pressed"), "true");
-    await pills.filter({ hasText: "News" }).click();
-    channelsNow = mock.lineup.map((c) => ({ ...c, Tags: ["Sports"] }));
-    await reload();
-    assert.equal(await shown(page), 16, "one group left: the pills hide and every channel shows");
+    await page.click('[data-tab="Live"]');
+    await page.locator("#live").waitFor();
+    assert.equal(await shown(page), 16, "one group left: every channel shows");
     assert.ok(await page.locator(".pills").isHidden());
-    // A slow reload never pulls focus back from the field the user moved to meanwhile.
-    await page.route("**/LiveTv/Refresh", async (route) => {
-      await new Promise((r) => setTimeout(r, 600));
-      await route.fulfill({ status: 204 });
-    });
-    await page.click('[data-ui="refresh-channels"]');
-    await input.focus();
-    await page.getByText("Channels refreshed.").waitFor();
-    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter", "reload stole focus");
-    await page.unroute("**/LiveTv/Refresh");
+    await rows.first().focus();
+    await page.keyboard.press("ArrowUp");
+    assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "live-filter", "with no pills, Up opens the search field");
+    await page.keyboard.press("Escape");
     channelsNow = mock.lineup;
-    await reload();
+    await page.click('[data-tab="Movie"]');
+    await page.click('[data-tab="Live"]');
+    await page.locator("#live").waitFor();
     assert.deepEqual(await pills.allTextContents(), ["All", "Sports", "News", "Entertainment", "Kids"]);
     assert.equal(await shown(page), 16);
+    assert.deepEqual(errors, []);
 
     // ---- in-player Guide drawer ----
     await rows.first().click();
@@ -1940,10 +1947,13 @@ async function liveGuide({ browser, origin, state }) {
     await leasesSettle(context, 0);
     await hide(false);
     await showing(cnn);
-    // The Grid view drops the preview; so does leaving the tab.
-    await page.click('[data-ui="live-view"][data-view="grid"]');
+    // Narrowing the window to the list drops the preview; so does leaving the tab.
+    await page.setViewportSize({ width: 890, height: 1080 });
+    await page.locator('.tl[data-view="list"]').waitFor();
+    assert.equal(await page.locator("#live > .live-bar").count(), 1, "the search bar moves back above the list");
     await leasesSettle(context, 0);
-    await page.click('[data-ui="live-view"][data-view="timeline"]');
+    await page.setViewportSize({ width: 1920, height: 1080 });
+    await page.locator('.tl[data-view="timeline"]').waitFor();
     await onNow(1).hover();
     await showing(cnn);
     await page.click('[data-tab="Movie"]');
@@ -1993,9 +2003,11 @@ async function liveGuide({ browser, origin, state }) {
   {
     const { page, context, errors, guides } = await open({ width: 890, height: 800 }, { clock: true });
     assert.equal(await page.locator(".tl").getAttribute("data-view"), "list", "890 px keeps the channel cards");
+    assert.equal(await page.locator("#live > .live-bar").count(), 1, "890: the search bar sits above the cards");
     await page.setViewportSize({ width: 891, height: 800 });
     await page.locator('.tl[data-view="timeline"]').waitFor();
-    assert.ok(await page.locator('[data-ui="live-view"]').first().isVisible());
+    assert.equal(await page.locator(".guide-side > .live-bar").count(), 1, "891: the search bar moves under the programme");
+    assert.ok(await page.locator("#live .live-head").isHidden());
     assert.equal(await page.locator(".ticks span").count(), 4, "four half-hour slots below 1280 px");
     assert.ok((await overflow(page)) <= 0, "891: horizontal overflow");
     const pages = Math.ceil(mock.guide.length / 50),
@@ -2029,7 +2041,11 @@ async function liveGuide({ browser, origin, state }) {
   {
     const { page, context, errors } = await open({ width: 390, height: 844 }, { touch: true });
     assert.equal(await page.locator(".tl").getAttribute("data-view"), "list");
-    assert.ok(await page.locator('[data-ui="live-view"]').first().isHidden(), "the view switcher needs a wide screen");
+    // The narrow list keeps its title, search field and pills above the cards.
+    for (const sel of ["h1.page-title", '[data-ui="live-filter"]', ".pills"])
+      assert.ok(await page.locator("#live " + sel).isVisible(), "390: " + sel + " hidden");
+    const order = await page.evaluate(() => ['.live-head', '.live-bar', '.guide-list'].map((s) => document.querySelector("#live " + s).getBoundingClientRect().top));
+    assert.ok(order[0] < order[1] && order[1] < order[2], "390: title, then search, then cards " + order);
     assert.ok(await page.locator('[data-ui="live-axis"]').count() === 0);
     const m = await page.evaluate(() => {
       const r = [...document.querySelectorAll('[data-ui="channel"]')].map((b) => b.getBoundingClientRect());
@@ -2466,14 +2482,8 @@ async function test() {
     assert.ok(await page.locator('[data-ui="nav"]').isHidden());
     await page.click('[data-ui="connect-back"]');
     await page.click('[data-tab="Live"]');
-    // Admins reload channels from the guide.
-    await Promise.all([
-      page.waitForResponse(
-        (r) => r.url().endsWith("/LiveTv/Refresh") && r.status() === 204,
-      ),
-      page.click('[data-ui="refresh-channels"]'),
-    ]);
-    await page.getByText("Channels refreshed.").waitFor();
+    // Refreshing channels lives in the Admin portal (#refresh below), not on the guide.
+    assert.equal(await page.locator('[data-ui="refresh-channels"]').count(), 0);
     await Promise.all([
       page.waitForResponse(
         (r) => r.url().includes("/PlaybackInfo") && r.status() === 200,

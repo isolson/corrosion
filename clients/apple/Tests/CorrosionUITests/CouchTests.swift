@@ -121,7 +121,7 @@ private func gesture(_ fingers: Int, x: Double = 0, y: Double = 0, duration: Dou
         defer { window.contentView = nil }
         host.layoutSubtreeIfNeeded()
         try await Task.sleep(for: .milliseconds(60))
-        remote.focusDefault()
+        #expect(remote.selection != nil)
         remote.send(gesture(1, click: true))
         remote.send(gesture(1, x: 0.1))
         remote.send(gesture(1, y: 0.1))

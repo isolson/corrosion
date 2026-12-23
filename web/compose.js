@@ -81,6 +81,13 @@ export function genreShelves(items, day, featured = [], lead = 6, minimum = 3) {
 }
 
 // ---- Live TV guide grid ----
+// Keep the first match when the provider lists overlapping programmes.
+export function airingByChannel(programs) {
+  const by = new Map();
+  for (const p of programs) if (!by.has(p.ChannelId)) by.set(p.ChannelId, p);
+  return by;
+}
+
 export const SLOT = 30 * 60e3;
 // The half hour at or before `t` (ms).
 export const slotStart = (t) => Math.floor(t / SLOT) * SLOT;

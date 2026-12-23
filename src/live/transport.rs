@@ -259,27 +259,28 @@ pub fn leading_audio(prefix: &[u8], tracks: &Tracks) -> Vec<u8> {
 // Partition packets between a video IDR PES start (`cut`) and the packet that
 // confirmed the IDR NAL. Leading PUSI=0 continuation packets of non-video PIDs
 // stay with the closing segment so multi-packet audio PES units are never split.
-pub fn split_tail(tail: &[u8], video: u16) -> (Vec<u8>, Vec<u8>) {
-    let packets = tail.as_chunks::<SIZE>().0;
-    let mut keep = vec![];
-    let mut next = Vec::with_capacity(tail.len());
+// Append new packets after the tables in next. Compact continuations in place
+// and return the number of bytes to retain at the start of tail.
+pub fn split_tail(tail: &mut [u8], video: u16, next: &mut Vec<u8>) -> usize {
+    let mut kept = 0;
     let mut started = vec![];
-    for p in packets {
+    let (packets, _) = tail.as_chunks_mut::<SIZE>();
+    for i in 0..packets.len() {
+        let p = &packets[i];
         let stream = pid(&p[1..]);
-        if stream == video || stream == 8191 {
-            next.extend_from_slice(p);
-        } else if p[1] & 0x40 != 0 {
-            if !started.contains(&stream) {
-                started.push(stream);
+        if stream != video && stream != 8191 && !started.contains(&stream) {
+            if p[1] & 0x40 == 0 {
+                if i != kept {
+                    packets[kept] = packets[i];
+                }
+                kept += 1;
+                continue;
             }
-            next.extend_from_slice(p);
-        } else if started.contains(&stream) {
-            next.extend_from_slice(p);
-        } else {
-            keep.extend_from_slice(p);
+            started.push(stream);
         }
+        next.extend_from_slice(p);
     }
-    (keep, next)
+    kept * SIZE
 }
 // Seconds between two 90 kHz timestamps, across a 33-bit wrap.
 pub fn seconds(from: u64, to: u64) -> f64 {

@@ -105,7 +105,9 @@ pub(crate) fn tracks(f: &File, start: u64, end: u64) -> Vec<(V, u64, u64)> {
         .collect();
     traks
         .into_iter()
-        .filter(|&(a, b)| track_id(f, a, b).is_none_or(|id| !chapter_ids.contains(&id)))
+        .filter(|&(a, b)| {
+            chapter_ids.is_empty() || track_id(f, a, b).is_none_or(|id| !chapter_ids.contains(&id))
+        })
         .filter_map(|(a, b)| {
             let mut s = track(f, a, b)?;
             if s["Type"] == "Audio" {

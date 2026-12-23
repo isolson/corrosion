@@ -13,7 +13,7 @@ settings:
   base:
     SWIFT_VERSION: "6.0"
     SWIFT_STRICT_CONCURRENCY: complete
-    MARKETING_VERSION: 0.1.0
+    MARKETING_VERSION: 1.0.0
     CURRENT_PROJECT_VERSION: 1
     CODE_SIGN_STYLE: Automatic
     GENERATE_INFOPLIST_FILE: NO
@@ -40,7 +40,7 @@ targets:
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         UIUserInterfaceStyle: Dark
         ITSAppUsesNonExemptEncryption: false
-        NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted Corrosion media server on your local network.
+        NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted media server on your local network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         CFBundleURLTypes:
@@ -80,7 +80,7 @@ targets:
         UISupportedInterfaceOrientations~ipad: [UIInterfaceOrientationPortrait, UIInterfaceOrientationPortraitUpsideDown, UIInterfaceOrientationLandscapeLeft, UIInterfaceOrientationLandscapeRight]
         UIBackgroundModes: [audio]
         ITSAppUsesNonExemptEncryption: false
-        NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted Corrosion media server on your local network.
+        NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted media server on your local network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         CFBundleURLTypes:
@@ -165,7 +165,7 @@ targets:
         NSSpeechRecognitionUsageDescription: Corrosion transcribes searches on this Mac.
         LSApplicationCategoryType: public.app-category.entertainment
         ITSAppUsesNonExemptEncryption: false
-        NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted Corrosion media server on your local network.
+        NSLocalNetworkUsageDescription: Corrosion connects to your self-hosted media server on your local network.
         NSAppTransportSecurity:
           NSAllowsLocalNetworking: true
         CFBundleURLTypes:

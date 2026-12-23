@@ -2,7 +2,12 @@ import CorrosionKit
 import SwiftUI
 
 struct SettingsView: View {
+    /// The same addresses go in the App Store listing.
+    private static let privacyURL = URL(string: "https://github.com/isolson/corrosion/blob/main/PRIVACY.md")!
+    private static let supportURL = URL(string: "https://github.com/isolson/corrosion/blob/main/SUPPORT.md")!
+
     var account: SessionModel.Account
+    @Environment(\.openURL) private var openURL
     @Environment(SessionModel.self) private var session
     #if os(macOS)
     @Environment(\.couch) private var remote
@@ -20,6 +25,16 @@ struct SettingsView: View {
         }
     }
     #endif
+
+    /// Apple TV has no browser, so it shows the address to open on another device.
+    @ViewBuilder
+    private func webPage(_ title: String, _ url: URL, systemImage: String) -> some View {
+        #if os(tvOS)
+        LabeledContent(title, value: url.absoluteString.replacingOccurrences(of: "https://", with: "")).readOnlyRow()
+        #else
+        Button { openURL(url) } label: { Label(title, systemImage: systemImage) }
+        #endif
+    }
 
     var body: some View {
         @Bindable var session = session
@@ -95,6 +110,8 @@ struct SettingsView: View {
                 Section("About") {
                     LabeledContent("Corrosion", value: session.identity.version).readOnlyRow()
                     LabeledContent("This device", value: session.identity.deviceName).readOnlyRow()
+                    webPage("Privacy Policy", Self.privacyURL, systemImage: "hand.raised")
+                    webPage("Support", Self.supportURL, systemImage: "questionmark.circle")
                 }
             }
             #if os(macOS)

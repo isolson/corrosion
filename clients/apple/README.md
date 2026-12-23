@@ -1,6 +1,7 @@
 # Corrosion for Apple TV, iPhone, iPad and Mac
 
 One SwiftUI codebase, three app targets, direct play through the system player. Spec: [docs/native-clients.md](../../docs/native-clients.md).
+App Store Connect text, review notes and screenshot list: [app-store.md](app-store.md).
 
 ## Layout
 

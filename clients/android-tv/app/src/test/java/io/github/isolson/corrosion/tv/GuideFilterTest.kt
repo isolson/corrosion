@@ -109,6 +109,15 @@ class GuideFilterTest {
         assertFalse("clearing from the grid also hides the field", fromGrid.shown)
     }
 
+    @Test fun upFromTheTopRowOpensSearchWhenThereAreNoPills() {
+        val closed = GuideSearch()
+        assertEquals("no pills: Up opens the search", GuideSearch.Up.OpenSearch, closed.upFromTop(hasPills = false))
+        assertTrue("and the field then shows", closed.opened().shown)
+        assertEquals("with pills: Up goes to the selected pill", GuideSearch.Up.Pill, closed.upFromTop(hasPills = true))
+        assertEquals(GuideSearch.Up.Field, GuideSearch(open = false, term = "news").upFromTop(hasPills = false))
+        assertEquals(GuideSearch.Up.Field, GuideSearch(open = false, term = "news").upFromTop(hasPills = true))
+    }
+
     @Test fun focusReturnsToTheFocusedChannelElseTheFirstRow() {
         assertEquals("b", GuideSearch.returnRow(listOf("a", "b"), "b"))
         assertEquals("a", GuideSearch.returnRow(listOf("a", "b"), "z"))

@@ -244,13 +244,16 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
                                 vm.preview.focus(row.channel.id)
                             },
                             onPage = { forward -> page(row, forward) },
-                            // Up from the top row: the open search field, else the selected group pill.
+                            // Up from the top row: the shown search field, else the selected pill, else (no pills) open the search.
                             onUp = if (!top) null else {
                                 {
-                                    when {
-                                        search.shown -> runCatching { fieldFocus.requestFocus() }.isSuccess
-                                        groups.isNotEmpty() -> runCatching { pillFocus.requestFocus() }.isSuccess
-                                        else -> false
+                                    when (search.upFromTop(groups.isNotEmpty())) {
+                                        GuideSearch.Up.Field -> runCatching { fieldFocus.requestFocus() }.isSuccess
+                                        GuideSearch.Up.Pill -> runCatching { pillFocus.requestFocus() }.isSuccess
+                                        GuideSearch.Up.OpenSearch -> {
+                                            setSearch(search.opened())
+                                            true
+                                        }
                                     }
                                 }
                             },

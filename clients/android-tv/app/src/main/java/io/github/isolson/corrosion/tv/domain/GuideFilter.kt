@@ -65,6 +65,20 @@ data class GuideSearch(val open: Boolean = false, val term: String = "") {
         else -> null
     }
 
+    /** Where Up from the grid's top row goes. */
+    enum class Up { Field, Pill, OpenSearch }
+
+    /**
+     * Up from the top row: the shown search field, else the selected pill. Without pills there is
+     * nothing to move up from, so it opens the search, which a remote whose Search key the
+     * Assistant takes could not reach otherwise.
+     */
+    fun upFromTop(hasPills: Boolean): Up = when {
+        shown -> Up.Field
+        hasPills -> Up.Pill
+        else -> Up.OpenSearch
+    }
+
     companion object {
         /** The row that takes focus when the search hands back to the grid: the focused channel if still shown, else the first. */
         fun returnRow(visible: List<String>, focused: String?): String? = focused?.takeIf { it in visible } ?: visible.firstOrNull()

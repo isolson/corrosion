@@ -3,6 +3,7 @@ package io.github.isolson.corrosion.tv.ui
 import android.view.KeyEvent as AKeyEvent
 import androidx.annotation.OptIn
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -19,6 +20,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
@@ -28,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -40,6 +44,7 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.input.key.KeyEventType
 import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.platform.LocalSoftwareKeyboardController
 import androidx.compose.ui.input.key.type
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.style.TextOverflow
@@ -60,9 +65,12 @@ import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.domain.GridCell
 import io.github.isolson.corrosion.tv.domain.GridRow
 import io.github.isolson.corrosion.tv.domain.GuideComposer
+import io.github.isolson.corrosion.tv.domain.GuideFilter
 import io.github.isolson.corrosion.tv.domain.GuideGrid
+import io.github.isolson.corrosion.tv.domain.GuideSearch
 import io.github.isolson.corrosion.tv.domain.LIVE_MAX_OFFSET_MS
 import io.github.isolson.corrosion.tv.domain.LIVE_TARGET_OFFSET_MS
+import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -77,13 +85,21 @@ private val slotFormat = DateTimeFormatter.ofPattern("h:mm a")
 
 private fun Instant.local(f: DateTimeFormatter) = atZone(ZoneId.systemDefault()).format(f)
 
+/** The remote's Search key, or `/` on a keyboard. */
+fun isGuideSearchKey(e: AKeyEvent): Boolean = e.keyCode == AKeyEvent.KEYCODE_SEARCH || e.unicodeChar == '/'.code
+
 /**
- * The TV guide: a muted live preview and the focused programme on top, channels down and half-hour
- * slots across below. Moving past the right edge pages the window forward 30 minutes; moving past
- * the left edge pages back, never before now. Same rules as the Apple TV `GuideGridView`.
+ * The TV guide: a muted live preview with the focused programme and the group pills beside it, then
+ * the time axis, channels down and half-hour slots across. Moving past the right edge pages the
+ * window forward 30 minutes; moving past the left edge pages back, never before now. Same rules as
+ * the Apple TV `GuideGridView`.
+ *
+ * [searchKey] fires when the remote's Search key or `/` is pressed; it opens a search field in the
+ * pills row, as does moving up from the pills. Typing filters the grid in place. Back clears the
+ * term, then closes the field and returns to the grid.
  */
 @Composable
-fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi) {
+fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow<Unit>) {
     val graph = nav.graph
     val grid by vm.grid.collectAsState()
     val now by tickingNow(30_000)
@@ -91,7 +107,22 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi) {
     val windowStart = maxOf(Instant.ofEpochSecond(savedStart), GuideGrid.slotStart(now))
     val windowEnd = windowStart.plusSeconds(VISIBLE_SLOTS * GuideGrid.SLOT_SECONDS)
     val channels = remember(ui.rows) { ui.rows.map { it.channel } }
-    val rows = remember(channels, grid.programs, windowStart) { GuideGrid.rows(channels, grid.programs, windowStart, windowEnd) }
+    val allRows = remember(channels, grid.programs, windowStart) { GuideGrid.rows(channels, grid.programs, windowStart, windowEnd) }
+    // Group pills and search narrow the grid in place; the preview and the programme info keep the focused channel.
+    var pickedGroup by rememberSaveable { mutableStateOf<String?>(null) }
+    var searchOpen by rememberSaveable { mutableStateOf(false) }
+    var searchTerm by rememberSaveable { mutableStateOf("") }
+    val search = GuideSearch(searchOpen, searchTerm)
+    fun setSearch(s: GuideSearch) {
+        searchOpen = s.open
+        searchTerm = s.term
+    }
+    val groups = remember(ui.rows) { GuideFilter.groups(ui.rows) }
+    val group = GuideFilter.selectedGroup(pickedGroup, groups)
+    val shownIds = remember(ui.rows, group, search.term) {
+        GuideFilter.filter(ui.rows, group, search.term).mapTo(HashSet()) { it.channel.id }
+    }
+    val rows = remember(allRows, shownIds) { allRows.filter { it.channel.id in shownIds } }
     var selectedChannel by remember { mutableStateOf<String?>(null) }
     var selectedCell by remember { mutableStateOf<String?>(null) }
     // After paging: the row and time whose cell takes focus once the new window is drawn.
@@ -129,23 +160,86 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi) {
         }
     }
 
-    val selectionRow = rows.firstOrNull { it.channel.id == selectedChannel }
+    val selectionRow = allRows.firstOrNull { it.channel.id == selectedChannel }
     val selection = selectionRow?.let { r -> r to (r.cells.firstOrNull { it.id == selectedCell } ?: GuideGrid.cell(r, now)) }
 
-    Column(Modifier.fillMaxSize().padding(horizontal = Tokens.SafeX), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-        Row(Modifier.fillMaxWidth().height(150.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
+    val fieldFocus = remember { FocusRequester() }
+    val pillFocus = remember { FocusRequester() }
+    val keyboard = LocalSoftwareKeyboardController.current
+    // Focus moves to the field once it is drawn, and the on-screen keyboard opens for remotes.
+    LaunchedEffect(searchOpen) {
+        if (!searchOpen) return@LaunchedEffect
+        withFrameNanos { }
+        runCatching { fieldFocus.requestFocus() }
+        keyboard?.show()
+    }
+    LaunchedEffect(searchKey) { searchKey.collect { searchOpen = true } }
+
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
+    /** Hands focus back to the grid: the focused channel if still shown, else the first row. */
+    fun toGrid() {
+        scope.launch {
+            val id = GuideSearch.returnRow(rows.map { it.channel.id }, selectedChannel) { index ->
+                if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+                    listState.scrollToItem(index)
+                }
+            } ?: return@launch
+            refocus = id to maxOf(Instant.now(), windowStart)
+        }
+    }
+
+    Column(
+        Modifier.fillMaxSize().padding(horizontal = Tokens.SafeX)
+            // Back belongs to the search while it shows. Acting on key-up, as the player overlays do,
+            // keeps Compose from spending the press on moving focus.
+            .onPreviewKeyEvent { e ->
+                if (e.nativeKeyEvent.keyCode != AKeyEvent.KEYCODE_BACK) return@onPreviewKeyEvent false
+                val next = search.back() ?: return@onPreviewKeyEvent false
+                if (e.type == KeyEventType.KeyUp) {
+                    // Closing the focused field hands focus to the grid; clearing from the grid leaves focus put.
+                    if (search.open && !next.shown) toGrid()
+                    setSearch(next)
+                }
+                true
+            },
+        verticalArrangement = Arrangement.spacedBy(10.dp),
+    ) {
+        Row(Modifier.fillMaxWidth().height(170.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
             PreviewPane(nav, vm, selectionRow?.channel)
-            SelectionInfo(selection, now, Modifier.weight(1f))
+            Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                val bar = groups.isNotEmpty() || search.shown
+                SelectionInfo(selection, now, Modifier.weight(1f), compact = bar)
+                if (bar) {
+                    FilterBar(
+                        groups = groups,
+                        group = group,
+                        search = search,
+                        fieldFocus = fieldFocus,
+                        pillFocus = pillFocus,
+                        onGroup = { pickedGroup = it },
+                        onSearch = ::setSearch,
+                        onDone = ::toGrid,
+                    )
+                }
+            }
+        }
+        if (rows.isEmpty()) {
+            Text("No matching channels.", style = Tokens.Body, color = Tokens.Text2, modifier = Modifier.padding(vertical = 16.dp))
+            return@Column
         }
         BoxWithConstraints(Modifier.fillMaxSize()) {
             val perMinute: Dp = ((maxWidth - ChannelColumn - Gap) / (VISIBLE_SLOTS * 30f)).coerceAtLeast(1.dp)
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 TimeHeader(windowStart, perMinute)
                 LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(vertical = 4.dp, horizontal = 0.dp),
                     verticalArrangement = Arrangement.spacedBy(Gap),
                 ) {
                     items(rows, key = { it.channel.id }, contentType = { "grid-row" }) { row ->
+                        val top = row.channel.id == rows.first().channel.id
                         GridRowView(
                             nav = nav,
                             row = row,
@@ -162,6 +256,19 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi) {
                                 vm.preview.focus(row.channel.id)
                             },
                             onPage = { forward -> page(row, forward) },
+                            // Up from the top row: the shown search field, else the selected pill, else (no pills) open the search.
+                            onUp = if (!top) null else {
+                                {
+                                    when (search.upFromTop(groups.isNotEmpty())) {
+                                        GuideSearch.Up.Field -> runCatching { fieldFocus.requestFocus() }.isSuccess
+                                        GuideSearch.Up.Pill -> runCatching { pillFocus.requestFocus() }.isSuccess
+                                        GuideSearch.Up.OpenSearch -> {
+                                            setSearch(search.opened())
+                                            true
+                                        }
+                                    }
+                                }
+                            },
                             onChannel = { play(row.channel) },
                             onCell = { choose(it, row) },
                         )
@@ -244,13 +351,10 @@ private fun PreviewPane(nav: Nav, vm: LiveGuideViewModel, channel: Item?) {
 }
 
 @Composable
-private fun SelectionInfo(selection: Pair<GridRow, GridCell?>?, now: Instant, modifier: Modifier) {
-    Column(modifier.fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
-        if (selection == null) {
-            Text("Live TV", style = Tokens.DetailTitle, color = Tokens.Text)
-            return@Column
-        }
-        val (row, cell) = selection
+private fun SelectionInfo(selection: Pair<GridRow, GridCell?>?, now: Instant, modifier: Modifier, compact: Boolean) {
+    Column(modifier.fillMaxWidth(), verticalArrangement = Arrangement.spacedBy(6.dp, Alignment.CenterVertically)) {
+        // Nothing above the grid but the preview and its programme: no screen title before focus lands.
+        val (row, cell) = selection ?: return@Column
         val program = cell?.program
         Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             row.channel.number?.let { Text(it, style = Tokens.MonoCaption, color = Tokens.Text3) }
@@ -260,13 +364,68 @@ private fun SelectionInfo(selection: Pair<GridRow, GridCell?>?, now: Instant, mo
         Text(
             program?.name ?: "No guide information",
             style = Tokens.DetailTitle.copy(fontSize = Tokens.DetailTitle.fontSize * 0.7f),
-            color = Tokens.Text, maxLines = 2, overflow = TextOverflow.Ellipsis,
+            color = Tokens.Text, maxLines = if (compact) 1 else 2, overflow = TextOverflow.Ellipsis,
         )
         if (program?.startDate != null && program.endDate != null) {
             Text("${timeOf(program.startDate)} – ${timeOf(program.endDate)}", style = Tokens.Body, color = Tokens.Text2)
         }
         program?.overview?.takeIf { it.isNotBlank() }?.let {
-            Text(it, style = Tokens.Body, color = Tokens.Text2, maxLines = 3, overflow = TextOverflow.Ellipsis)
+            Text(it, style = Tokens.Body, color = Tokens.Text2, maxLines = if (compact) 1 else 3, overflow = TextOverflow.Ellipsis)
+        }
+    }
+}
+
+/**
+ * The pills row under the programme: the search field while it shows, then All and one pill per M3U
+ * group (none below two groups). Up from a pill opens the search.
+ */
+@Composable
+private fun FilterBar(
+    groups: List<String>,
+    group: String?,
+    search: GuideSearch,
+    fieldFocus: FocusRequester,
+    pillFocus: FocusRequester,
+    onGroup: (String?) -> Unit,
+    onSearch: (GuideSearch) -> Unit,
+    onDone: () -> Unit,
+) {
+    var fieldFocused by remember { mutableStateOf(false) }
+    val upOpensSearch = Modifier.onPreviewKeyEvent { e ->
+        if (e.type != KeyEventType.KeyDown || e.nativeKeyEvent.keyCode != AKeyEvent.KEYCODE_DPAD_UP) return@onPreviewKeyEvent false
+        if (search.shown) runCatching { fieldFocus.requestFocus() } else onSearch(search.opened())
+        true
+    }
+    Row(
+        Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()).padding(vertical = 4.dp),
+        horizontalArrangement = Arrangement.spacedBy(10.dp),
+        verticalAlignment = Alignment.CenterVertically,
+    ) {
+        if (search.shown) {
+            GlassField(
+                value = search.term,
+                onValueChange = { onSearch(search.typed(it)) },
+                placeholder = "Search channels and shows",
+                width = 360.dp,
+                onDone = onDone,
+                modifier = Modifier.width(360.dp).focusRequester(fieldFocus).onFocusChanged {
+                    if (fieldFocused != it.isFocused) {
+                        fieldFocused = it.isFocused
+                        onSearch(search.fieldFocusChanged(it.isFocused))
+                    }
+                },
+            )
+        }
+        val pills = if (groups.isEmpty()) emptyList() else listOf<String?>(null) + groups
+        pills.forEach { g ->
+            val selected = g == group
+            Chip(
+                text = g ?: "All",
+                onClick = { onGroup(g) },
+                selected = selected,
+                focusKey = "guide-group-${g.orEmpty()}",
+                modifier = (if (selected) Modifier.focusRequester(pillFocus) else Modifier).then(upOpensSearch),
+            )
         }
     }
 }
@@ -294,9 +453,13 @@ private fun GridRowView(
     onRefocused: () -> Unit,
     onFocusCell: (GridCell?) -> Unit,
     onPage: (forward: Boolean) -> Unit,
+    onUp: (() -> Boolean)?,
     onChannel: () -> Unit,
     onCell: (GridCell) -> Unit,
 ) {
+    val up = Modifier.onPreviewKeyEvent { e ->
+        e.type == KeyEventType.KeyDown && e.nativeKeyEvent.keyCode == AKeyEvent.KEYCODE_DPAD_UP && onUp?.invoke() == true
+    }
     val target = refocus?.takeIf { it.first == row.channel.id }?.let { GuideGrid.cell(row, it.second)?.id }
     Row(Modifier.height(RowHeight), horizontalArrangement = Arrangement.spacedBy(Gap)) {
         GridBlock(
@@ -304,7 +467,8 @@ private fun GridRowView(
             live = false,
             modifier = Modifier.width(ChannelColumn).fillMaxHeight()
                 .rememberFocus("grid-ch-${row.channel.id}")
-                .onFocusChanged { if (it.isFocused) onFocusCell(null) },
+                .onFocusChanged { if (it.isFocused) onFocusCell(null) }
+                .then(up),
         ) {
             Row(Modifier.padding(horizontal = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 ChannelLogo(row.channel, nav.graph.api, 32)
@@ -333,6 +497,7 @@ private fun GridRowView(
                         .focusRequester(fr)
                         .rememberFocus("grid-${cell.id}")
                         .onFocusChanged { if (it.isFocused) onFocusCell(cell) }
+                        .then(up)
                         .onPreviewKeyEvent { e ->
                             if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                             when (e.nativeKeyEvent.keyCode) {

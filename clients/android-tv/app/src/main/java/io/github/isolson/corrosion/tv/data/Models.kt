@@ -84,6 +84,8 @@ data class Item(
     @SerialName("StartDate") val startDate: String? = null,
     @SerialName("EndDate") val endDate: String? = null,
     @SerialName("MediaSources") val mediaSources: List<MediaSource> = emptyList(),
+    /** A channel's M3U `group-title`, as Corrosion and Jellyfin send it. */
+    @SerialName("Tags") val tags: List<String>? = null,
 ) {
     val backdropTag: String? get() = imageTags["Backdrop"] ?: backdropImageTags.firstOrNull()
     val progress: Float

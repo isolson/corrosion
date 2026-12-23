@@ -109,13 +109,14 @@ Implementation notes: [docs/native-clients.md](docs/native-clients.md).
 - Sign in with Quick Connect first and an app password as the fallback. Keep the session in the platform keystore. On Apple platforms, sync the session and server history through iCloud so a second device signs in without a new code.
 - Browse Movies, Shows, Up Next, genres, search and detail with seasons and episodes. Play by direct play through the system player, resume, report progress, mark played and favorite.
 - Watch Live TV with a guide, a player HUD, channel zapping and lease release on exit.
+- On the Android TV guide, keep only the muted preview, the focused programme, the M3U group pills and the time axis above the grid. Search filters the grid in place by channel and show while Live TV is selected. Channel refresh stays in the web Admin portal.
 - On Apple TV, the Mac and the web player, change channels from a remote or keyboard the same way: the first up or down reveals a channel picker, later presses step it, and it tunes once they stop or at once on Select.
 - On Mac, browse, search, play and change channels with a trackpad alone. Restore the pointer outside the active window and keep the display awake during playback.
 - On a foldable iPhone in Clamshell, show video on the upper half and the player controls (or the Live TV channel list) on the lower half, with nothing on the fold.
 - Show the direct-play incompatibility as a clear message, never a hang.
 
 ### Acceptance
-- Automated tests with mock servers cover sign-in (Quick Connect polling, app password, 401 recovery), credential lifecycle, home composition, resume, playback reporting payloads, guide now/next, zapping order and lease release. `ClamshellTests` cover the fold posture decision.
+- Automated tests with mock servers cover sign-in (Quick Connect polling, app password, 401 recovery), credential lifecycle, home composition, resume, playback reporting payloads, guide now/next, guide group pills and in-guide search, zapping order and lease release. `ClamshellTests` cover the fold posture decision.
 - `SessionTests` and `CouchTests` prove the surf picker reveals first, steps, and tunes only on commit, on Apple TV and in Mac Couch Mode. `tests/browser.cjs` proves the same on the web player.
 - Mac tests cover gesture classification, focus, search and keyboard fallback, lease ordering and display assertions. `clients/apple/scripts/check-mac-sandbox.sh` checks sandbox settings and linked APIs.
 - `swift build` and `swift test` pass for the shared package and the macOS app. `./gradlew assembleDebug testDebugUnitTest` passes for Android TV.

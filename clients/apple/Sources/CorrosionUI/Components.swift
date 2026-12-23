@@ -480,6 +480,9 @@ struct GuideFilterBar: View {
         VStack(alignment: .leading, spacing: 10) {
             #if !os(tvOS)
             HStack(spacing: 8) {
+                #if os(macOS)
+                RemoteField(text: $query, prompt: "Filter channels or shows…")
+                #else
                 Image(systemName: "magnifyingglass").foregroundStyle(Theme.text3)
                 TextField("Filter channels or shows…", text: $query)
                     .textFieldStyle(.plain)
@@ -488,11 +491,16 @@ struct GuideFilterBar: View {
                     .textInputAutocapitalization(.never)
                     #endif
                     .foregroundStyle(Theme.text)
+                #endif
                 if !query.isEmpty {
                     Button { query = "" } label: {
                         Image(systemName: "xmark.circle.fill").foregroundStyle(Theme.text3)
                     }
+                    #if os(macOS)
+                    .remoteStyle(CardButtonStyle())
+                    #else
                     .buttonStyle(.plain)
+                    #endif
                     .accessibilityLabel("Clear filter")
                 }
             }
@@ -523,7 +531,7 @@ struct GuideFilterBar: View {
 
     private func pill(_ title: String, selected: Bool, action: @escaping () -> Void) -> some View {
         Button(action: action) { Text(title).padding(.horizontal, 6) }
-            .buttonStyle(LetterStyle(selected: selected, monospaced: false))
+            .remoteStyle(LetterStyle(selected: selected, monospaced: false))
     }
 }
 

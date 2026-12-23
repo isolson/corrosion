@@ -27,7 +27,7 @@ final class SearchModel {
         }
         do {
             let hints = try await account.client.searchHints(term)
-            guard mine == sequence else { return }
+            guard mine == sequence, !Task.isCancelled else { return }
             groups = SearchGrouper.groups(for: term, hints: hints)
             searched = true
             error = nil
@@ -49,6 +49,9 @@ final class SearchModel {
 struct SearchView: View {
     var account: SessionModel.Account
     @State private var model: SearchModel
+    #if os(macOS)
+    @Environment(\.couch) private var remote
+    #endif
     @State private var path = NavigationPath()
     @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
@@ -63,6 +66,10 @@ struct SearchView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.sectionGap) {
+                    #if os(macOS)
+                    RemoteField(text: $model.query, prompt: "Movies, shows, genres, channels")
+                        .padding(.horizontal, Theme.safeInset)
+                    #endif
                     if let error = model.error {
                         ErrorRow(text: error) { Task { await model.search() } }
                     } else if model.groups.isEmpty {
@@ -71,7 +78,7 @@ struct SearchView: View {
                             .padding(.horizontal, Theme.safeInset).padding(.top, 40)
                     }
                     ForEach(model.groups) { group in
-                        section(group)
+                        section(group).remotePriority(group.title == "Top Result" ? 2 : 0)
                     }
                 }
                 .padding(.vertical, 24)
@@ -83,7 +90,23 @@ struct SearchView: View {
             }
             .navigationTitle("Search")
         }
+        #if os(macOS)
+        .modifier(RemoteNavigation(path: $path))
+        .onAppear {
+            remote?.attach($model.query)
+            remote?.clearFilter = {
+                guard path.isEmpty, !model.query.isEmpty else { return false }
+                model.query = ""
+                return true
+            }
+        }
+        .onChange(of: model.groups) { _, _ in
+            guard path.isEmpty, remote?.keyboard == false else { return }
+            Task { @MainActor in remote?.focusDefault() }
+        }
+        #else
         .searchable(text: $model.query, prompt: "Movies, shows, genres, channels")
+        #endif
         .task(id: model.query) {
             try? await Task.sleep(for: .milliseconds(180))
             guard !Task.isCancelled else { return }

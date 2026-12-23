@@ -211,7 +211,7 @@ struct DetailView: View {
             } label: {
                 Label(model.item.isInProgress ? "Resume" : "Play", systemImage: "play.fill")
             }
-            .playPillStyle()
+            .playPillStyle().remotePriority(3)
             if model.item.isInProgress, model.item.type != .series {
                 Button {
                     Task { await Navigation.play(model.item, account: account, session: session, playback: playback, fromStart: true) }
@@ -292,7 +292,7 @@ struct DetailView: View {
             .accessibilityAddTraits(selected ? .isSelected : [])
         #else
         return Button(season.name) { model.selectedSeason = season }
-            .buttonStyle(LetterStyle(selected: selected, monospaced: false))
+            .remoteStyle(LetterStyle(selected: selected, monospaced: false))
             .accessibilityAddTraits(selected ? .isSelected : [])
         #endif
     }

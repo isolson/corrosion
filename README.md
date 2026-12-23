@@ -124,7 +124,7 @@ Hand this prompt to a coding agent with a local checkout and it will audit your 
 **Preview (awaiting physical-device end-to-end testing).** For v0.1.0, use the embedded Web UI or an existing Jellyfin-compatible TV app.
 The [first-party apps](clients/) use Quick Connect and the system player. See the [build notes](docs/native-clients.md).
 
-- **[Apple](clients/apple/)** targets tvOS 26, iOS 26 and macOS 26 with SwiftUI. The macOS build and 75 tests pass. The tvOS and iOS targets require Xcode.
+- **[Apple](clients/apple/)** targets tvOS 26, iOS 26 and macOS 26 with SwiftUI. On Mac, [Couch Mode](clients/apple/README.md#mac-couch-mode) adds trackpad navigation, on-device voice search and an on-screen keyboard. The tvOS and iOS targets require Xcode.
 - **[Android](clients/android-tv/)** supports Android TV and foldables with Compose and Media3. All 63 tests pass, along with an end-to-end run on a headless Android TV API 34 emulator.
 
 ## Build from source

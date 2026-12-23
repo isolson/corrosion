@@ -140,10 +140,16 @@ struct GlassBackground: ViewModifier {
 /// Pointer hover where pointers exist. tvOS uses focus instead, see the button styles.
 struct HoverTracking: ViewModifier {
     @Binding var hovered: Bool
+    #if os(macOS)
+    @Environment(\.couch) private var remote
+    #endif
 
     func body(content: Content) -> some View {
         #if os(tvOS)
         content
+        #elseif os(macOS)
+        content.onHover { hovered = $0 && remote?.active != true }
+            .onChange(of: remote?.active) { _, _ in hovered = false }
         #else
         content.onHover { hovered = $0 }
         #endif
@@ -185,18 +191,18 @@ extension View {
         #if os(tvOS)
         buttonStyle(.card)
         #else
-        buttonStyle(CardButtonStyle())
+        remoteStyle(CardButtonStyle())
         #endif
     }
 
     /// Primary white pill with dark label.
     func playPillStyle() -> some View {
-        buttonStyle(PillButtonStyle(prominent: true))
+        remoteStyle(PillButtonStyle(prominent: true))
     }
 
     /// Secondary translucent pill.
     func glassPillStyle() -> some View {
-        buttonStyle(PillButtonStyle(prominent: false))
+        remoteStyle(PillButtonStyle(prominent: false))
     }
 
     /// A secondary action beside Play. On Apple TV a round icon that opens into a labeled pill

@@ -163,7 +163,7 @@ struct LibraryGridView: View {
                             if let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
                         }
                     }
-                        .buttonStyle(LetterStyle(selected: letter == model.letter))
+                        .remoteStyle(LetterStyle(selected: letter == model.letter))
                 }
             }
             .padding(.horizontal, Theme.safeInset)

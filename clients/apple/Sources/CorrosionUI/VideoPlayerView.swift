@@ -402,6 +402,11 @@ struct VideoPlayerView: View {
     @Environment(PlaybackCoordinator.self) private var playback
     @Environment(NetworkMonitor.self) private var network
     @Environment(\.dismiss) private var dismiss
+    #if os(macOS)
+    @Environment(\.couch) private var remote
+    @State private var hud = true
+    @State private var hideID = UUID()
+    #endif
     @State private var countdown: Int?
     @State private var clamshell: Clamshell?
 
@@ -435,13 +440,14 @@ struct VideoPlayerView: View {
             .ignoresSafeArea()
             controls
             #else
-            VStack(spacing: 0) {
-                VideoPlayer(player: model.player) {
-                    SubtitleLayer(model: model)
-                }
+            if remote?.active == true {
+                PlayerLayerView(player: model.player).ignoresSafeArea()
+                SubtitleLayer(model: model)
+                if hud && countdown == nil && model.error == nil { couchHUD }
+            } else {
+                VideoPlayer(player: model.player) { SubtitleLayer(model: model) }.ignoresSafeArea()
+                controls
             }
-            .ignoresSafeArea()
-            controls
             #endif
             if let countdown, let next = model.nextEpisode {
                 upNextCard(countdown: countdown, next: next)
@@ -525,12 +531,79 @@ struct VideoPlayerView: View {
         }
         #if os(macOS)
         .frame(minWidth: 960, minHeight: 540)
+        .modifier(MacPlayback(player: model.player))
+        .onAppear {
+            remote?.unobstructed = { !hud && countdown == nil && model.error == nil }
+            remote?.player = handleRemote
+        }
+        .task(id: hideID) {
+            try? await Task.sleep(for: .seconds(3))
+            if !Task.isCancelled && model.playing { hud = false }
+        }
+        .onChange(of: model.playing) { _, _ in showHUD() }
         #endif
     }
 
+    #if os(macOS)
+    private func showHUD() {
+        hud = true
+        hideID = UUID()
+    }
+
+    private func handleRemote(_ action: RemoteAction) -> Bool {
+        switch action {
+        case .back, .home, .voiceSearch, .keyboard, .search:
+            countdown = nil
+            remote?.leave(action, playback: playback) { await model.stop() }
+        case .louder, .quieter: model.player.adjustVolume(action)
+        case .playPause: model.togglePlay(); showHUD()
+        case .select where !hud && countdown == nil && model.error == nil: model.togglePlay(); showHUD()
+        case .left, .right:
+            guard countdown == nil && model.error == nil else { return false }
+            let interval: Double = remote?.scrubberFocused == true ? 1 : 10
+            model.skip(by: action == .left ? -interval : interval)
+            showHUD()
+        case .up, .down:
+            showHUD()
+            return false
+        default: return false
+        }
+        return true
+    }
+
+    private var couchHUD: some View {
+        VStack(spacing: 14) {
+            Text(model.presentation.item.displayTitle).font(.title.bold())
+            Button { model.togglePlay(); showHUD() } label: {
+                VStack {
+                    ProgressView(value: min(model.position, model.duration), total: max(1, model.duration))
+                    let step = remote?.scrubberFocused == true ? "1s" : "10s"
+                    Text("\(Int(model.position) / 60):" + String(format: "%02d", Int(model.position) % 60) + "   ·   ← \(step)   \(step) →")
+                }.padding(10)
+            }.cardStyle().remotePriority(4)
+            Button { model.togglePlay(); showHUD() } label: {
+                Label(model.playing ? "Pause" : "Play", systemImage: model.playing ? "pause.fill" : "play.fill")
+            }.playPillStyle().remotePriority(5)
+            if !model.presentation.subtitles.isEmpty {
+                Button {
+                    let tracks = model.presentation.subtitles
+                    let next = (tracks.firstIndex { $0.id == model.selectedSubtitle?.id } ?? -1) + 1
+                    model.select(next < tracks.count ? tracks[next] : nil)
+                    showHUD()
+                } label: { Text(model.selectedSubtitle?.label ?? "Subtitles off") }.glassPillStyle()
+            }
+            Button("Close", action: close).glassPillStyle()
+        }
+        .font(.title2).padding(24).frame(maxWidth: 760)
+        .background(.black.opacity(0.85), in: .rect(cornerRadius: 24)).padding(32)
+    }
+    #endif
+
     private func close() {
         playback.screen = nil
+        #if !os(macOS)
         dismiss()
+        #endif
     }
 
     private func advance(to episode: Item) async {
@@ -608,6 +681,9 @@ struct VideoPlayerView: View {
 
 /// Shown instead of a player when the server answers `NoCompatibleStream`.
 struct UnplayableView: View {
+    #if os(macOS)
+    @Environment(\.couch) private var remote
+    #endif
     var item: Item
     @Environment(PlaybackCoordinator.self) private var playback
     @Environment(\.dismiss) private var dismiss
@@ -622,7 +698,9 @@ struct UnplayableView: View {
                     .font(.system(size: Theme.body)).foregroundStyle(Theme.text2).multilineTextAlignment(.center)
                 Button {
                     playback.screen = nil
+                    #if !os(macOS)
                     dismiss()
+                    #endif
                 } label: {
                     Label("Close", systemImage: "xmark")
                 }
@@ -632,7 +710,15 @@ struct UnplayableView: View {
             .frame(maxWidth: 560)
             .glass(RoundedRectangle(cornerRadius: 24))
         }
-        #if os(tvOS)
+        #if os(macOS)
+        .onAppear {
+            remote?.player = { action in
+                guard [.back, .home, .search, .voiceSearch, .keyboard].contains(action) else { return false }
+                remote?.leave(action, playback: playback) {}
+                return true
+            }
+        }
+        #elseif os(tvOS)
         .onExitCommand {
             playback.screen = nil
             dismiss()

@@ -5,6 +5,7 @@ import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.domain.GuideFilter
 import io.github.isolson.corrosion.tv.domain.GuideRow
 import io.github.isolson.corrosion.tv.domain.GuideSearch
+import kotlinx.coroutines.test.runTest
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
 import org.junit.Assert.assertNull
@@ -90,10 +91,10 @@ class GuideFilterTest {
         assertFalse(closed.shown)
         val open = closed.opened()
         assertTrue(open.shown)
-        assertFalse("leaving an empty field hides it", open.left().shown)
+        assertFalse("leaving an empty field hides it", open.fieldFocusChanged(false).shown)
         val typed = open.typed("news")
-        assertTrue(typed.left().shown)
-        assertEquals("news", typed.left().term)
+        assertTrue(typed.fieldFocusChanged(false).shown)
+        assertEquals("news", typed.fieldFocusChanged(false).term)
     }
 
     @Test fun backClearsTheTermThenClosesTheField() {
@@ -118,10 +119,30 @@ class GuideFilterTest {
         assertEquals(GuideSearch.Up.Field, GuideSearch(open = false, term = "news").upFromTop(hasPills = true))
     }
 
-    @Test fun focusReturnsToTheFocusedChannelElseTheFirstRow() {
-        assertEquals("b", GuideSearch.returnRow(listOf("a", "b"), "b"))
-        assertEquals("a", GuideSearch.returnRow(listOf("a", "b"), "z"))
-        assertEquals("a", GuideSearch.returnRow(listOf("a", "b"), null))
-        assertNull(GuideSearch.returnRow(emptyList(), "a"))
+    @Test fun upAfterLeavingTypedSearchRestoresTwoStepBack() {
+        val grid = GuideSearch().opened().typed("news").fieldFocusChanged(false)
+        assertFalse(grid.open)
+        assertEquals(GuideSearch.Up.Field, grid.upFromTop(hasPills = true))
+        val field = grid.fieldFocusChanged(true)
+        assertEquals("news", field.term)
+        val cleared = field.back()!!
+        assertEquals(GuideSearch(open = true), cleared)
+        assertEquals(GuideSearch(), cleared.back())
+    }
+
+    @Test fun focusReturnsToTheFocusedChannelElseTheFirstRow() = runTest {
+        val results = List(100) { "channel-$it" }
+        var viewport = 70..79
+        suspend fun restore(focused: String?): String? {
+            val id = GuideSearch.returnRow(results, focused) { index ->
+                if (index !in viewport) viewport = index until index + 10
+            }
+            assertTrue(results.indexOf(id) in viewport)
+            return id
+        }
+        assertEquals("channel-75", restore("channel-75"))
+        assertEquals("channel-0", restore("excluded"))
+        assertEquals("channel-0", restore(null))
+        assertNull(GuideSearch.returnRow(emptyList(), "a") { error("No results to scroll to") })
     }
 }

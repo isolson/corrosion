@@ -20,6 +20,7 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
@@ -30,6 +31,7 @@ import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -173,10 +175,19 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
     }
     LaunchedEffect(searchKey) { searchKey.collect { searchOpen = true } }
 
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+
     /** Hands focus back to the grid: the focused channel if still shown, else the first row. */
     fun toGrid() {
-        val id = GuideSearch.returnRow(rows.map { it.channel.id }, selectedChannel) ?: return
-        refocus = id to maxOf(Instant.now(), windowStart)
+        scope.launch {
+            val id = GuideSearch.returnRow(rows.map { it.channel.id }, selectedChannel) { index ->
+                if (listState.layoutInfo.visibleItemsInfo.none { it.index == index }) {
+                    listState.scrollToItem(index)
+                }
+            } ?: return@launch
+            refocus = id to maxOf(Instant.now(), windowStart)
+        }
     }
 
     Column(
@@ -223,6 +234,7 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
             Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                 TimeHeader(windowStart, perMinute)
                 LazyColumn(
+                    state = listState,
                     contentPadding = PaddingValues(vertical = 4.dp, horizontal = 0.dp),
                     verticalArrangement = Arrangement.spacedBy(Gap),
                 ) {
@@ -397,8 +409,10 @@ private fun FilterBar(
                 width = 360.dp,
                 onDone = onDone,
                 modifier = Modifier.width(360.dp).focusRequester(fieldFocus).onFocusChanged {
-                    if (fieldFocused && !it.isFocused) onSearch(search.left())
-                    fieldFocused = it.isFocused
+                    if (fieldFocused != it.isFocused) {
+                        fieldFocused = it.isFocused
+                        onSearch(search.fieldFocusChanged(it.isFocused))
+                    }
                 },
             )
         }

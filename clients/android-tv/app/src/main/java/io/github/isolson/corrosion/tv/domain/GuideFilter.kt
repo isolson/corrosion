@@ -55,8 +55,7 @@ data class GuideSearch(val open: Boolean = false, val term: String = "") {
 
     fun typed(text: String) = copy(term = text)
 
-    /** Focus left the field: it stays only while it holds a term. */
-    fun left() = copy(open = false)
+    fun fieldFocusChanged(focused: Boolean) = copy(open = focused)
 
     /** The state after Back, or null when Back is not the search's to handle. */
     fun back(): GuideSearch? = when {
@@ -80,7 +79,12 @@ data class GuideSearch(val open: Boolean = false, val term: String = "") {
     }
 
     companion object {
-        /** The row that takes focus when the search hands back to the grid: the focused channel if still shown, else the first. */
-        fun returnRow(visible: List<String>, focused: String?): String? = focused?.takeIf { it in visible } ?: visible.firstOrNull()
+        /** Bring the selected channel (or first match) into view before its cell requests focus. */
+        suspend fun returnRow(results: List<String>, focused: String?, bringIntoView: suspend (Int) -> Unit): String? {
+            if (results.isEmpty()) return null
+            val index = results.indexOf(focused).coerceAtLeast(0)
+            bringIntoView(index)
+            return results[index]
+        }
     }
 }

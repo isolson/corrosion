@@ -616,7 +616,7 @@ struct UnplayableView: View {
         ZStack {
             Theme.canvas.ignoresSafeArea()
             VStack(spacing: 16) {
-                Image(systemName: "play.slash").font(.system(size: 44)).foregroundStyle(Theme.accent).accessibilityHidden(true)
+                BrandMark(crossedOut: true).frame(width: 64, height: 64)
                 Text("Can't play this title on this device.").font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
                 Text("\(item.displayTitle) uses a format this device can't decode. Try another device, or convert the file on the server.")
                     .font(.system(size: Theme.body)).foregroundStyle(Theme.text2).multilineTextAlignment(.center)

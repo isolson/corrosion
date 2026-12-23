@@ -198,6 +198,12 @@ extension View {
     func glassPillStyle() -> some View {
         buttonStyle(PillButtonStyle(prominent: false))
     }
+
+    /// A secondary action beside Play. On Apple TV a round icon that opens into a labeled pill
+    /// while focused, so a row of actions fits beside Play without squeezing its labels.
+    func actionPillStyle() -> some View {
+        buttonStyle(PillButtonStyle(prominent: false, iconUntilFocused: true))
+    }
 }
 
 /// Scale, lift and shadow on hover, focus and press. § 5 of the spec.
@@ -226,38 +232,78 @@ struct CardButtonStyle: ButtonStyle {
 
 struct PillButtonStyle: ButtonStyle {
     var prominent: Bool
+    var iconUntilFocused = false
 
     func makeBody(configuration: Configuration) -> some View {
-        Styled(configuration: configuration, prominent: prominent)
+        Styled(configuration: configuration, prominent: prominent, iconUntilFocused: iconUntilFocused)
     }
 
     struct Styled: View {
         let configuration: Configuration
         let prominent: Bool
+        let iconUntilFocused: Bool
         @State private var hovered = false
         @Environment(\.isFocused) private var focused
         @Environment(\.isEnabled) private var enabled
 
         var body: some View {
             let raised = hovered || focused
+            #if os(tvOS)
+            // From the couch focus is the only signal: the focused button alone is white, Play included.
+            let filled = focused
+            let compact = iconUntilFocused && !focused
+            #else
+            let filled = prominent
+            let compact = false
+            #endif
             let label = configuration.label
                 .themeFont(Theme.body + 2, weight: .semibold, relativeTo: .headline)
-                .padding(.horizontal, 22)
-                .frame(minHeight: Theme.pillHeight)
+                // A label never breaks mid-word; the row gives it the width it needs.
+                .lineLimit(1)
+                .fixedSize(horizontal: true, vertical: false)
+                .labelStyle(PillLabelStyle(iconOnly: compact))
+                .padding(.horizontal, compact ? 0 : 22)
+                .frame(minWidth: compact ? Theme.pillHeight : nil, minHeight: Theme.pillHeight)
             Group {
-                if prominent {
+                if filled {
                     label.foregroundStyle(Color(red: 10 / 255, green: 10 / 255, blue: 12 / 255))
                         .background(Color.white, in: Capsule())
                 } else {
                     label.foregroundStyle(Theme.text).glass(strong: raised)
                 }
             }
+            #if os(tvOS)
+            .shadow(color: .black.opacity(focused ? 0.5 : 0), radius: focused ? 18 : 0, y: focused ? 10 : 0)
+            #else
             .overlay(Capsule().stroke(Color.white.opacity(focused ? 0.55 : 0), lineWidth: 2).padding(-3))
+            #endif
             .opacity(enabled ? 1 : 0.5)
-            .scaleEffect(configuration.isPressed ? 0.94 : raised ? 1.04 : 1)
+            .scaleEffect(configuration.isPressed ? 0.94 : raised ? Self.lift : 1)
             .animation(configuration.isPressed ? .easeIn(duration: 0.07) : .spring(response: 0.42, dampingFraction: 0.72), value: configuration.isPressed)
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: raised)
             .trackHover($hovered)
+        }
+
+        #if os(tvOS)
+        static let lift: CGFloat = 1.08
+        #else
+        static let lift: CGFloat = 1.04
+        #endif
+    }
+}
+
+/// Icon and title, or the icon alone in a round button. The title stays the accessibility label.
+struct PillLabelStyle: LabelStyle {
+    var iconOnly: Bool
+
+    func makeBody(configuration: Configuration) -> some View {
+        if iconOnly {
+            configuration.icon
+        } else {
+            HStack(spacing: 10) {
+                configuration.icon
+                configuration.title
+            }
         }
     }
 }
@@ -336,7 +382,7 @@ struct ErrorRow: View {
 
     var body: some View {
         HStack(spacing: 16) {
-            Image(systemName: "exclamationmark.circle").foregroundStyle(Theme.accent)
+            Image(systemName: "exclamationmark.circle").foregroundStyle(Theme.text2)
             Text(text).foregroundStyle(Theme.text)
             Spacer(minLength: 0)
             Button(action: retry) { Label("Retry", systemImage: "arrow.clockwise") }.glassPillStyle()
@@ -408,5 +454,25 @@ struct ToastView: View {
                 }
                 .accessibilityAddTraits(.updatesFrequently)
         }
+    }
+}
+
+/// The app icon's rusted play mark. Crossed out, faded and struck through, for a title that can't play.
+struct BrandMark: View {
+    var crossedOut = false
+
+    var body: some View {
+        Image("Mark", bundle: .module)
+            .resizable()
+            .scaledToFit()
+            .saturation(crossedOut ? 0.35 : 1)
+            .opacity(crossedOut ? 0.7 : 1)
+            .overlay {
+                if crossedOut {
+                    Capsule().fill(Theme.text).frame(width: 5).rotationEffect(.degrees(-40)).padding(-4)
+                        .shadow(color: .black.opacity(0.6), radius: 3)
+                }
+            }
+            .accessibilityHidden(true)
     }
 }

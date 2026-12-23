@@ -157,7 +157,7 @@ struct ShelfView<Card: View>: View {
                 Spacer()
                 trailing
             }
-            .padding(.horizontal, Theme.safeInset)
+            .horizontalSafePadding()
             #endif
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: Theme.railGap) {
@@ -165,7 +165,7 @@ struct ShelfView<Card: View>: View {
                         card(item)
                     }
                 }
-                .padding(.horizontal, Theme.safeInset)
+                .horizontalSafePadding()
                 .padding(.vertical, 12)
                 .scrollTargetLayout()
             }
@@ -222,7 +222,7 @@ struct HeroView: View {
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .trailing)
-                .padding(.horizontal, Theme.safeInset)
+                .horizontalSafePadding()
                 .padding(.bottom, 24)
                 .animation(.spring(response: 0.3), value: index)
                 .accessibilityHidden(true)
@@ -249,7 +249,7 @@ struct HeroView: View {
     private var backdrop: some View {
         ZStack {
             GeometryReader { geo in
-                let aspect = geo.size.width / max(geo.size.height, 1)
+                let aspect = max(geo.size.width, 1) / max(geo.size.height, 1)
                 ZStack {
                     ForEach(Array(slides.enumerated()), id: \.element.id) { i, item in
                         if i == index {
@@ -308,7 +308,7 @@ struct HeroView: View {
             .padding(.top, 4)
         }
         .frame(maxWidth: lockupWidth, alignment: .leading)
-        .padding(.horizontal, Theme.safeInset)
+        .horizontalSafePadding()
         .padding(.top, 24)
         .padding(.bottom, Theme.sectionGap)
     }

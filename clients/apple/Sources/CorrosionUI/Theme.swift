@@ -156,7 +156,73 @@ struct HoverTracking: ViewModifier {
     }
 }
 
+/// Horizontal safe-area insets captured before a full-bleed `ScrollView` ignores horizontal safe
+/// areas on iOS (such as iPhone Duo's trailing clock/tab-rail column or landscape Dynamic Island).
+/// Foreground content reads these insets so it stays clear of system chrome while hero backdrops
+/// extend edge to edge. Zero on macOS, tvOS, and screens that don't opt into full-bleed scrolling.
+struct HorizontalSafeAreaInsets: Equatable, Sendable {
+    var leading: CGFloat = 0
+    var trailing: CGFloat = 0
+}
+
+extension EnvironmentValues {
+    @Entry var horizontalSafeAreaInsets = HorizontalSafeAreaInsets()
+}
+
+private struct HorizontalSafePaddingModifier: ViewModifier {
+    var inset: CGFloat
+    @Environment(\.horizontalSafeAreaInsets) private var safeArea
+
+    func body(content: Content) -> some View {
+        content
+            .padding(.leading, inset + safeArea.leading)
+            .padding(.trailing, inset + safeArea.trailing)
+    }
+}
+
+#if os(iOS)
+private struct FullBleedHorizontalScrollModifier: ViewModifier {
+    @State private var insets = HorizontalSafeAreaInsets()
+
+    func body(content: Content) -> some View {
+        ZStack {
+            Color.clear
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+                .onGeometryChange(for: HorizontalSafeAreaInsets.self) { proxy in
+                    HorizontalSafeAreaInsets(
+                        leading: proxy.safeAreaInsets.leading,
+                        trailing: proxy.safeAreaInsets.trailing
+                    )
+                } action: { newValue in
+                    insets = newValue
+                }
+            content
+                .environment(\.horizontalSafeAreaInsets, insets)
+                .ignoresSafeArea(edges: .horizontal)
+        }
+    }
+}
+#endif
+
 extension View {
+    /// Applies `Theme.safeInset` (or a custom horizontal inset) plus any captured horizontal
+    /// safe-area insets from a full-bleed scroll container.
+    func horizontalSafePadding(_ inset: CGFloat = Theme.safeInset) -> some View {
+        modifier(HorizontalSafePaddingModifier(inset: inset))
+    }
+
+    /// Lets a vertical `ScrollView` span the full horizontal width edge to edge on iOS while
+    /// publishing the horizontal safe-area insets so foreground content stays clear of system chrome.
+    @ViewBuilder
+    func fullBleedHorizontalScroll() -> some View {
+        #if os(iOS)
+        modifier(FullBleedHorizontalScrollModifier())
+        #else
+        self
+        #endif
+    }
+
     /// Hides the navigation bar where one exists; macOS has none.
     @ViewBuilder
     func hideNavigationBar() -> some View {
@@ -389,7 +455,7 @@ struct EmptyRow: View {
             }
         }
         .themeFont(Theme.body, relativeTo: .body)
-        .padding(.horizontal, Theme.safeInset)
+        .horizontalSafePadding()
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 }
@@ -409,7 +475,7 @@ struct ErrorRow: View {
         .themeFont(Theme.body, relativeTo: .body)
         .padding(16)
         .glass(RoundedRectangle(cornerRadius: 16))
-        .padding(.horizontal, Theme.safeInset)
+        .horizontalSafePadding()
     }
 }
 
@@ -429,7 +495,7 @@ struct SkeletonShelf: View {
                 }
             }
         }
-        .padding(.horizontal, Theme.safeInset)
+        .horizontalSafePadding()
         .redacted(reason: .placeholder)
         .accessibilityHidden(true)
     }

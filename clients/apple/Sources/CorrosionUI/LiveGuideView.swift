@@ -174,14 +174,31 @@ struct LiveGuideView: View {
         _model = State(initialValue: LiveModel(account: account))
     }
 
+    /// True on the big screen: always on Apple TV, and in Mac Couch Mode.
+    private var couch: Bool {
+        #if os(tvOS)
+        true
+        #elseif os(macOS)
+        remote?.couchLayout == true
+        #else
+        false
+        #endif
+    }
+
+    /// The big screen gets the Apple TV time grid with its preview once channels load.
+    /// Pointer and touch layouts, and the loading, empty and error states, keep the channel cards.
+    static func showsGrid(couch: Bool, loaded: Bool, hasChannels: Bool) -> Bool {
+        couch && loaded && hasChannels
+    }
+
     /// As many columns as fit: three on tvOS and a wide Mac, two on iPad, one on iPhone.
     private var columns: [GridItem] { [GridItem(.adaptive(minimum: Theme.guideCardMin), spacing: 12)] }
 
     var body: some View {
         NavigationStack {
             Group {
-                #if os(tvOS)
-                if model.loaded, !model.rows.isEmpty {
+                #if os(tvOS) || os(macOS)
+                if Self.showsGrid(couch: couch, loaded: model.loaded, hasChannels: !model.rows.isEmpty) {
                     GuideGridView(model: model, account: account)
                 } else {
                     cards
@@ -216,7 +233,7 @@ struct LiveGuideView: View {
         }
     }
 
-    /// The channel cards: loading, empty and error states everywhere, and the guide on iPhone, iPad and Mac.
+    /// The channel cards: loading, empty and error states everywhere, and the guide on iPhone, iPad and a Mac window.
     private var cards: some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {

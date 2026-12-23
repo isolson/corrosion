@@ -70,10 +70,12 @@ final class TrackpadView: NSView {
 
     @objc private func exitFullscreen() {
         pointer = enabled
+        remote?.couchLayout = enabled
         releasePointer()
     }
 
     @objc func refresh() {
+        remote?.couchLayout = eligible
         guard eligible, !pointer, NSApp.isActive, window?.isKeyWindow == true, window?.attachedSheet == nil else {
             releasePointer()
             return

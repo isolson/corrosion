@@ -52,6 +52,7 @@ extension CouchRemote {
             await stop()
             playback.screen = nil
             player = nil
+            edge = nil
             unobstructed = { false }
             exiting = false
             if action == .home { navigate(.movies, reset: true) }

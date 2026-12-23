@@ -31,7 +31,7 @@ final class LivePlayerModel {
     }
     /// The Guide drawer's category. It carries into the full guide and back.
     var drawerGroup: String?
-    /// The full time grid, expanded from the Guide drawer on tvOS.
+    /// The full time grid, expanded from the Guide drawer on Apple TV and in Mac Couch Mode.
     var fullGuide: LiveModel? {
         didSet { if fullGuide == nil { showHUD() } }
     }
@@ -585,7 +585,8 @@ struct LivePlayerView: View {
                     drawerQuery: $drawerQuery,
                     focus: $focus,
                     drawerWidth: drawerWidth,
-                    drawerLogo: drawerLogo
+                    drawerLogo: drawerLogo,
+                    couchGuide: couchGuide
                 )
                     #if os(macOS)
                     .environment(\.remoteLayer, 11)
@@ -600,6 +601,12 @@ struct LivePlayerView: View {
             #if os(tvOS)
             if let guide = model.fullGuide {
                 fullGuide(guide).transition(.opacity)
+            }
+            #elseif os(macOS)
+            if let guide = model.fullGuide {
+                fullGuide(guide)
+                    .environment(\.remoteLayer, 11)
+                    .transition(.opacity)
             }
             #endif
             if let error = model.error {
@@ -634,7 +641,14 @@ struct LivePlayerView: View {
         .modifier(MacPlayback(player: model.player))
         .onAppear {
             remote?.player = handleRemote
-            remote?.unobstructed = { !model.hudVisible && !model.guideOpen && model.surfTarget == nil && model.error == nil }
+            // Moving left past the Guide drawer's edge expands the full guide, as on Apple TV.
+            weak let couchRemote = remote
+            remote?.edge = { [model] action in
+                guard action == .left, model.guideOpen, couchRemote?.couchLayout == true else { return false }
+                model.expandGuide()
+                return true
+            }
+            remote?.unobstructed = { !model.hudVisible && model.overlaysClosed && model.surfTarget == nil && model.error == nil }
         }
         #endif
         .task {
@@ -671,7 +685,10 @@ struct LivePlayerView: View {
                 remote?.cancelInput()
                 remote?.field = remote?.browsingField
             }
-            Task { @MainActor in remote?.focusDefault() }
+            // The full guide places the remote on the playing channel itself.
+            if model.fullGuide == nil {
+                Task { @MainActor in remote?.focusDefault() }
+            }
             #endif
             if open {
                 focus = .drawer
@@ -685,6 +702,12 @@ struct LivePlayerView: View {
         }
         .onChange(of: model.fullGuide == nil) { _, closed in
             if closed, !model.guideOpen { focus = .stage }
+            #if os(macOS)
+            if closed {
+                remote?.field = remote?.browsingField
+                Task { @MainActor in remote?.focusDefault() }
+            }
+            #endif
         }
         .onChange(of: focus) { _, value in
             // Moving left past the drawer's edge expands it into the full guide.
@@ -709,7 +732,7 @@ struct LivePlayerView: View {
     /// Up or Down on a hardware keyboard. The Mac steps the surf picker as Apple TV does; iPad zaps at once.
     private func channelKey(_ step: Int) {
         #if os(macOS)
-        guard !model.guideOpen else { return }
+        guard model.overlaysClosed else { return }
         model.surf(step: step)
         #else
         Task { await model.zap(step: step) }
@@ -723,27 +746,34 @@ struct LivePlayerView: View {
         switch action {
         case .back where model.surfTarget != nil: model.cancelSurf()
         case .select where model.surfTarget != nil: Task { await model.commitSurf() }
+        // Back from the full guide returns to the drawer, as Menu does on Apple TV.
+        case .back where model.fullGuide != nil: model.collapseGuide()
+        case .guide where model.fullGuide != nil: model.fullGuide = nil
+        case .voiceSearch, .keyboard, .search:
+            if let guide = model.fullGuide {
+                remote.attach(Bindable(guide).query)
+            } else {
+                model.guideOpen = true
+                remote.attach($drawerQuery)
+            }
+            remote.input(action)
         case .back where model.guideOpen:
             if !drawerQuery.isEmpty || model.drawerGroup != nil { drawerQuery = ""; model.drawerGroup = nil }
             else { model.guideOpen = false }
         case .home, .back: remote.leave(action, playback: playback) { await model.stop() }
         case .guide: model.guideOpen.toggle()
-        case .voiceSearch, .keyboard, .search:
-            model.guideOpen = true
-            remote.attach($drawerQuery)
-            remote.input(action)
         case .playPause: model.togglePause()
         case .louder, .quieter: model.player.adjustVolume(action)
         case .lastChannel: Task { await model.channelCommand(action) }
         case .up, .down:
-            guard !model.guideOpen, model.error == nil else { return false }
+            guard model.overlaysClosed, model.error == nil else { return false }
             Task { await model.channelCommand(action) }
         case .left, .right:
             // As on Apple TV, a sideways swipe opens the Guide drawer.
-            guard !model.guideOpen, model.error == nil else { return false }
+            guard model.overlaysClosed, model.error == nil else { return false }
             model.cancelSurf()
             model.guideOpen = true
-        case .select where !model.hudVisible && !model.guideOpen && model.error == nil: model.togglePause()
+        case .select where !model.hudVisible && model.overlaysClosed && model.error == nil: model.togglePause()
         default: return false
         }
         return true
@@ -901,6 +931,17 @@ struct LivePlayerView: View {
         .padding(.horizontal, Theme.safeInset / 2)
     }
 
+    /// The drawer expands into the full time grid on Apple TV and in Mac Couch Mode.
+    private var couchGuide: Bool {
+        #if os(tvOS)
+        true
+        #elseif os(macOS)
+        remote?.couchLayout == true
+        #else
+        false
+        #endif
+    }
+
     #if os(iOS)
     /// The lower half of a clamshell fold: what is on, the zap controls, and the channel list with its filters.
     private var liveDeck: some View {
@@ -1043,7 +1084,7 @@ struct LivePlayerView: View {
     }
     #endif
 
-    #if os(tvOS)
+    #if os(tvOS) || os(macOS)
     /// The time grid over a dark scrim. The playing video continues behind it.
     private func fullGuide(_ guide: LiveModel) -> some View {
         ZStack {
@@ -1095,6 +1136,7 @@ private struct LiveGuideDrawerView: View {
     var focus: FocusState<LivePlayerView.Focus?>.Binding
     var drawerWidth: CGFloat
     var drawerLogo: CGFloat
+    var couchGuide: Bool
 
     var body: some View {
         let now = Date()
@@ -1110,17 +1152,17 @@ private struct LiveGuideDrawerView: View {
                 .focused(focus, equals: .expand)
             #endif
             VStack(spacing: 0) {
-                #if os(tvOS)
-                HStack {
-                    Text("Guide").font(.system(size: Theme.shelfTitle, weight: .bold)).foregroundStyle(Theme.text)
-                    Spacer()
-                    Button { model.expandGuide() } label: {
-                        Label("Full guide", systemImage: "arrow.up.left.and.arrow.down.right")
+                if couchGuide {
+                    HStack {
+                        Text("Guide").font(.system(size: Theme.shelfTitle, weight: .bold)).foregroundStyle(Theme.text)
+                        Spacer()
+                        Button { model.expandGuide() } label: {
+                            Label("Full guide", systemImage: "arrow.up.left.and.arrow.down.right")
+                        }
+                        .glassPillStyle()
                     }
-                    .glassPillStyle()
+                    .padding(.horizontal, 24).padding(.top, 20)
                 }
-                .padding(.horizontal, 24).padding(.top, 20)
-                #endif
                 if GuideFilterBar.hasContent(groups: groups) {
                     GuideFilterBar(query: $drawerQuery, group: Bindable(model).drawerGroup, groups: groups, clipped: true)
                         .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
@@ -1258,7 +1300,7 @@ struct StageInput: ViewModifier {
 
     #if os(macOS)
     private func playerShortcut(_ action: () -> Void) -> KeyPress.Result {
-        guard !model.guideOpen else { return .ignored }
+        guard model.overlaysClosed else { return .ignored }
         action()
         return .handled
     }
@@ -1329,7 +1371,15 @@ struct StageInput: ViewModifier {
             .onKeyPress(.rightArrow) { playerShortcut { openGuide() } }
             .onKeyPress(.space) { playerShortcut { model.togglePause() } }
             .onKeyPress(.escape) {
-                if model.surfTarget != nil { model.cancelSurf() } else if model.guideOpen { model.guideOpen = false } else { close() }
+                if model.surfTarget != nil {
+                    model.cancelSurf()
+                } else if model.fullGuide != nil {
+                    model.collapseGuide()
+                } else if model.guideOpen {
+                    model.guideOpen = false
+                } else {
+                    close()
+                }
                 return .handled
             }
             .onKeyPress(characters: .init(charactersIn: "gG")) { _ in

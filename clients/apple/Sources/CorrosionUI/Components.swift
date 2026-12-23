@@ -8,14 +8,15 @@ struct PosterCard: View {
     var item: Item
     var client: CorrosionClient
     var action: (() -> Void)? = nil
-    @FocusState private var focused: Bool
 
     var body: some View {
         #if os(tvOS)
-        link { art.overlay(alignment: .bottomLeading) { if focused { focusCaption } }.hoverEffect(.highlight) }
-            .buttonStyle(.borderless)
-            .focused($focused)
-            .accessibilityLabel(item.name)
+        PosterTVLockup(
+            item: item,
+            url: client.posterURL(item),
+            blurHash: item.blurHash(kind: .primary),
+            action: action
+        )
         #else
         VStack(alignment: .leading, spacing: 8) {
             link { art }
@@ -48,6 +49,44 @@ struct PosterCard: View {
             .frame(width: Theme.posterWidth)
             .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
     }
+}
+
+#if os(tvOS)
+/// Isolated tvOS poster lockup: keeps `url`/`blurHash` precomputed and the focus caption mounted
+/// so swiping across a shelf never recomputes URLs, rebuilds the highlight tree, or re-evaluates `ArtworkImage`.
+private struct PosterTVLockup: View {
+    var item: Item
+    var url: URL?
+    var blurHash: String?
+    var action: (() -> Void)?
+    @FocusState private var focused: Bool
+
+    var body: some View {
+        link {
+            ArtworkImage(url: url, blurHash: blurHash, fallbackTitle: item.name, aspect: 2 / 3)
+                .frame(width: Theme.posterWidth)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+                .overlay(alignment: .bottomLeading) {
+                    focusCaption
+                        .opacity(focused ? 1 : 0)
+                        .allowsHitTesting(false)
+                        .animation(.easeOut(duration: 0.15), value: focused)
+                }
+                .hoverEffect(.highlight)
+        }
+        .buttonStyle(.borderless)
+        .focused($focused)
+        .accessibilityLabel(item.name)
+    }
+
+    @ViewBuilder
+    private func link(@ViewBuilder _ label: () -> some View) -> some View {
+        if let action {
+            Button(action: action, label: label)
+        } else {
+            NavigationLink(value: Route.item(item), label: label)
+        }
+    }
 
     private var focusCaption: some View {
         VStack(alignment: .leading, spacing: 2) {
@@ -61,9 +100,9 @@ struct PosterCard: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(CardScrim())
         .clipShape(UnevenRoundedRectangle(bottomLeadingRadius: Theme.cardRadius, bottomTrailingRadius: Theme.cardRadius))
-        .transition(.opacity)
     }
 }
+#endif
 
 /// 16:9 card. Apple TV: title, progress line and bar inside the art, lifted like a lockup.
 /// Elsewhere the bar sits flush to the bottom edge and the caption under the art.
@@ -133,11 +172,18 @@ struct CardScrim: View {
 }
 
 /// A titled horizontal rail. Edge cards align with the hero lockup.
-struct ShelfView<Card: View>: View {
+struct ShelfView<Card: View, Trailing: View>: View {
     var title: String
     var items: [Item]
-    var trailing: AnyView? = nil
+    @ViewBuilder var trailing: () -> Trailing
     @ViewBuilder var card: (Item) -> Card
+
+    init(title: String, items: [Item], @ViewBuilder trailing: @escaping () -> Trailing, @ViewBuilder card: @escaping (Item) -> Card) {
+        self.title = title
+        self.items = items
+        self.trailing = trailing
+        self.card = card
+    }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -146,7 +192,7 @@ struct ShelfView<Card: View>: View {
             // the shelf above, stops here instead of needing the card under the far right edge.
             HStack(alignment: .center, spacing: 24) {
                 Text(title).font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
-                trailing
+                trailing()
                 Spacer(minLength: 0)
             }
             .padding(.horizontal, Theme.safeInset)
@@ -155,10 +201,27 @@ struct ShelfView<Card: View>: View {
             HStack(alignment: .firstTextBaseline) {
                 Text(title).themeFont(Theme.shelfTitle, weight: .semibold, relativeTo: .title2).foregroundStyle(Theme.text)
                 Spacer()
-                trailing
+                trailing()
             }
             .horizontalSafePadding()
             #endif
+            #if os(tvOS)
+            // On tvOS the focus engine drives shelf scrolling; `.scrollTargetBehavior(.viewAligned)`
+            // fights focus-driven offsets and causes horizontal jitter.
+            ScrollView(.horizontal) {
+                LazyHStack(alignment: .top, spacing: Theme.railGap) {
+                    ForEach(items) { item in
+                        card(item)
+                    }
+                }
+                .padding(.horizontal, Theme.safeInset)
+                .padding(.vertical, 12)
+            }
+            .scrollIndicators(.hidden)
+            .scrollClipDisabled()
+            // The full-width rail takes focus moving up or down, even past a short row's last card.
+            .focusSectionIfAvailable()
+            #else
             ScrollView(.horizontal) {
                 LazyHStack(alignment: .top, spacing: Theme.railGap) {
                     ForEach(items) { item in
@@ -174,9 +237,16 @@ struct ShelfView<Card: View>: View {
             .scrollClipDisabled()
             // The full-width rail takes focus moving up or down, even past a short row's last card.
             .focusSectionIfAvailable()
+            #endif
         }
         .accessibilityElement(children: .contain)
         .accessibilityLabel(title)
+    }
+}
+
+extension ShelfView where Trailing == EmptyView {
+    init(title: String, items: [Item], @ViewBuilder card: @escaping (Item) -> Card) {
+        self.init(title: title, items: items, trailing: { EmptyView() }, card: card)
     }
 }
 
@@ -238,6 +308,9 @@ struct HeroView: View {
             index = 0
             guard slides.count > 1, !reduceMotion else { return }
             while !Task.isCancelled {
+                let nextIndex = (index + 1) % slides.count
+                let nextSlide = slides[nextIndex]
+                ArtworkCache.shared.prefetch([client.backdropURL(nextSlide), client.logoURL(nextSlide)].compactMap { $0 })
                 try? await Task.sleep(for: .seconds(8))
                 if !paused { index = (index + 1) % slides.count }
             }
@@ -436,7 +509,7 @@ struct ChannelLogo: View {
         }
         .frame(width: size, height: size)
         .background(Color.black.opacity(0.45), in: shape)
-        .glass(shape)
+        .overlay(shape.stroke(Theme.rim, lineWidth: 1))
     }
 
     private var numberBadge: some View {

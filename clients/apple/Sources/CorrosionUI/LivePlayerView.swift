@@ -13,10 +13,17 @@ final class LivePlayerModel {
     var rows: [GuideRow] = [] {
         didSet {
             rowsByChannelId = Dictionary(uniqueKeysWithValues: rows.map { ($0.channel.id, $0) })
+            cachedGroups = GuideComposer.groups(in: rows)
             refreshNowPlaying()
         }
     }
     private var rowsByChannelId: [String: GuideRow] = [:]
+    @ObservationIgnored private var cachedGroups: [String] = []
+    /// Cached M3U category groups for the drawer and clamshell deck.
+    var groups: [String] {
+        _ = rows
+        return cachedGroups
+    }
     var banner: Item?
     var hudVisible = true
     var guideOpen = false {
@@ -525,7 +532,6 @@ struct LivePlayerView: View {
 
     enum Focus: Hashable { case stage, drawer, expand }
     @FocusState private var focus: Focus?
-    @FocusState private var drawerFocus: String?
     #if os(macOS)
     @Environment(\.couch) private var remote
     #endif
@@ -573,7 +579,14 @@ struct LivePlayerView: View {
                 bannerView(banner).transition(.move(edge: .top).combined(with: .opacity))
             }
             if clamshell == nil, model.guideOpen {
-                guideDrawer
+                LiveGuideDrawerView(
+                    model: model,
+                    account: account,
+                    drawerQuery: $drawerQuery,
+                    focus: $focus,
+                    drawerWidth: drawerWidth,
+                    drawerLogo: drawerLogo
+                )
                     #if os(macOS)
                     .environment(\.remoteLayer, 11)
                     #endif
@@ -662,7 +675,6 @@ struct LivePlayerView: View {
             #endif
             if open {
                 focus = .drawer
-                Task { @MainActor in drawerFocus = model.channel.id }
             } else {
                 drawerQuery = ""
                 if model.fullGuide == nil {
@@ -889,111 +901,11 @@ struct LivePlayerView: View {
         .padding(.horizontal, Theme.safeInset / 2)
     }
 
-    private var guideDrawer: some View {
-        let now = Date()
-        let groups = GuideComposer.groups(in: model.rows)
-        let activeGroup = GuideComposer.selectedGroup(model.drawerGroup, in: groups)
-        let visible = GuideComposer.filter(model.rows, group: activeGroup, query: drawerQuery)
-        return HStack(spacing: 0) {
-            Spacer()
-            #if os(tvOS)
-            // Focus lands here when moving left off a row; it expands the full guide.
-            Color.white.opacity(0.001).frame(width: 2).frame(maxHeight: .infinity)
-                .focusable()
-                .focused($focus, equals: .expand)
-            #endif
-            VStack(spacing: 0) {
-                #if os(tvOS)
-                HStack {
-                    Text("Guide").font(.system(size: Theme.shelfTitle, weight: .bold)).foregroundStyle(Theme.text)
-                    Spacer()
-                    Button { model.expandGuide() } label: {
-                        Label("Full guide", systemImage: "arrow.up.left.and.arrow.down.right")
-                    }
-                    .glassPillStyle()
-                }
-                .padding(.horizontal, 24).padding(.top, 20)
-                #endif
-                if GuideFilterBar.hasContent(groups: groups) {
-                    GuideFilterBar(query: $drawerQuery, group: Bindable(model).drawerGroup, groups: groups, clipped: true)
-                        .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
-                }
-                ScrollViewReader { proxy in
-                    ScrollView {
-                        LazyVStack(spacing: 6) {
-                            ForEach(visible) { row in
-                                drawerRow(row, now: now)
-                            }
-                            if visible.isEmpty {
-                                Text("No channels match.").font(.system(size: Theme.body)).foregroundStyle(Theme.text2)
-                                    .frame(maxWidth: .infinity, alignment: .leading).padding(10)
-                            }
-                        }
-                        .padding(.horizontal, 16).padding(.vertical, 8)
-                    }
-                    .onAppear { proxy.scrollTo(model.channel.id, anchor: .center) }
-                }
-            }
-            .frame(width: drawerWidth)
-            .frame(maxHeight: .infinity)
-            .clipShape(RoundedRectangle(cornerRadius: 24))
-            .glass(RoundedRectangle(cornerRadius: 24))
-            .padding(16)
-            .focused($focus, equals: .drawer)
-            .focusSectionIfAvailable()
-        }
-        .onChange(of: groups) { model.drawerGroup = activeGroup }
-        #if os(tvOS) || os(macOS)
-        .onExitCommand { model.guideOpen = false }
-        #endif
-    }
-
-    /// One channel in the drawer. The playing channel sits raised with a LIVE chip.
-    private func drawerRow(_ row: GuideRow, now: Date) -> some View {
-        let current = row.channel.id == model.channel.id
-        return Button {
-            model.guideOpen = false
-            Task { await model.tune(to: row.channel) }
-        } label: {
-            HStack(spacing: 14) {
-                ChannelLogo(channel: row.channel, client: account.client, size: drawerLogo)
-                VStack(alignment: .leading, spacing: 4) {
-                    HStack(alignment: .firstTextBaseline, spacing: 8) {
-                        if let number = row.channel.number {
-                            Text(number).font(.system(size: Theme.caption, weight: .semibold, design: .monospaced)).foregroundStyle(.tertiary)
-                        }
-                        Text(GuideGrid.displayName(row.channel.name)).font(.system(size: Theme.body, weight: .semibold)).lineLimit(1)
-                        Spacer(minLength: 0)
-                        if current { LiveBadge() }
-                    }
-                    Text(row.now?.name ?? "No guide data").font(.system(size: Theme.caption)).foregroundStyle(.secondary).lineLimit(1)
-                    ProgressBar(fraction: row.now == nil ? 0 : row.progress(at: now), tint: Theme.accent)
-                }
-            }
-            .padding(12)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            #if !os(tvOS)
-            .foregroundStyle(Theme.text)
-            .background(current ? Theme.glassStrong : .clear, in: RoundedRectangle(cornerRadius: 12))
-            .overlay(RoundedRectangle(cornerRadius: 12).stroke(current ? Theme.rim : .clear, lineWidth: 1))
-            #endif
-        }
-        #if os(tvOS)
-        // Flat rows like the full guide: white when focused, no lift past the panel edge.
-        .buttonStyle(GridCellStyle(live: current))
-        .focused($drawerFocus, equals: row.channel.id)
-        #else
-        .cardStyle()
-        .remotePriority(current ? 3 : 1)
-        #endif
-        .id(row.channel.id)
-    }
-
     #if os(iOS)
     /// The lower half of a clamshell fold: what is on, the zap controls, and the channel list with its filters.
     private var liveDeck: some View {
         let now = Date()
-        let groups = GuideComposer.groups(in: model.rows)
+        let groups = model.groups
         let activeGroup = GuideComposer.selectedGroup(model.drawerGroup, in: groups)
         let visible = GuideComposer.filter(model.rows, group: activeGroup, query: drawerQuery)
         return VStack(alignment: .leading, spacing: 12) {
@@ -1025,7 +937,10 @@ struct LivePlayerView: View {
                 ScrollView {
                     LazyVStack(spacing: 6) {
                         ForEach(visible) { row in
-                            drawerRow(row, now: now)
+                            LiveDrawerRowView(row: row, current: row.channel.id == model.channel.id, now: now, logoSize: drawerLogo, client: account.client) {
+                                model.guideOpen = false
+                                Task { await model.tune(to: row.channel) }
+                            }
                         }
                         if visible.isEmpty {
                             Text("No channels match.").font(.system(size: Theme.body)).foregroundStyle(Theme.text2)
@@ -1169,6 +1084,167 @@ struct LivePlayerView: View {
         .padding(28)
         .glass(RoundedRectangle(cornerRadius: 24))
         .frame(maxWidth: 520)
+    }
+}
+
+/// Isolated Live TV Guide drawer so tvOS focus moves inside the channel list never re-evaluate `LivePlayerView` or `PlayerLayerView`.
+private struct LiveGuideDrawerView: View {
+    var model: LivePlayerModel
+    var account: SessionModel.Account
+    @Binding var drawerQuery: String
+    var focus: FocusState<LivePlayerView.Focus?>.Binding
+    var drawerWidth: CGFloat
+    var drawerLogo: CGFloat
+
+    var body: some View {
+        let now = Date()
+        let groups = model.groups
+        let activeGroup = GuideComposer.selectedGroup(model.drawerGroup, in: groups)
+        let visible = GuideComposer.filter(model.rows, group: activeGroup, query: drawerQuery)
+        HStack(spacing: 0) {
+            Spacer()
+            #if os(tvOS)
+            // Focus lands here when moving left off a row; it expands the full guide.
+            Color.white.opacity(0.001).frame(width: 2).frame(maxHeight: .infinity)
+                .focusable()
+                .focused(focus, equals: .expand)
+            #endif
+            VStack(spacing: 0) {
+                #if os(tvOS)
+                HStack {
+                    Text("Guide").font(.system(size: Theme.shelfTitle, weight: .bold)).foregroundStyle(Theme.text)
+                    Spacer()
+                    Button { model.expandGuide() } label: {
+                        Label("Full guide", systemImage: "arrow.up.left.and.arrow.down.right")
+                    }
+                    .glassPillStyle()
+                }
+                .padding(.horizontal, 24).padding(.top, 20)
+                #endif
+                if GuideFilterBar.hasContent(groups: groups) {
+                    GuideFilterBar(query: $drawerQuery, group: Bindable(model).drawerGroup, groups: groups, clipped: true)
+                        .padding(.horizontal, 16).padding(.top, 16).padding(.bottom, 8)
+                }
+                LiveDrawerListView(
+                    visible: visible,
+                    currentChannelId: model.channel.id,
+                    now: now,
+                    logoSize: drawerLogo,
+                    client: account.client
+                ) { channel in
+                    model.guideOpen = false
+                    Task { await model.tune(to: channel) }
+                }
+            }
+            .frame(width: drawerWidth)
+            .frame(maxHeight: .infinity)
+            .clipShape(RoundedRectangle(cornerRadius: 24))
+            .glass(RoundedRectangle(cornerRadius: 24))
+            .padding(16)
+            .focused(focus, equals: .drawer)
+            .focusSectionIfAvailable()
+        }
+        .onChange(of: groups) { model.drawerGroup = activeGroup }
+        #if os(tvOS) || os(macOS)
+        .onExitCommand { model.guideOpen = false }
+        #endif
+    }
+}
+
+/// Owns drawer list focus so swiping channels in the drawer does not re-filter `model.rows`.
+private struct LiveDrawerListView: View {
+    var visible: [GuideRow]
+    var currentChannelId: String
+    var now: Date
+    var logoSize: CGFloat
+    var client: CorrosionClient
+    var onSelect: (Item) -> Void
+    @FocusState private var drawerFocus: String?
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 6) {
+                    ForEach(visible) { row in
+                        LiveDrawerRowView(
+                            row: row,
+                            current: row.channel.id == currentChannelId,
+                            now: now,
+                            logoSize: logoSize,
+                            client: client,
+                            drawerFocus: $drawerFocus
+                        ) {
+                            onSelect(row.channel)
+                        }
+                    }
+                    if visible.isEmpty {
+                        Text("No channels match.").font(.system(size: Theme.body)).foregroundStyle(Theme.text2)
+                            .frame(maxWidth: .infinity, alignment: .leading).padding(10)
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 8)
+            }
+            .onAppear {
+                proxy.scrollTo(currentChannelId, anchor: .center)
+                Task { @MainActor in drawerFocus = currentChannelId }
+            }
+        }
+    }
+}
+
+/// One channel row shared by the guide drawer and the iOS clamshell deck.
+private struct LiveDrawerRowView: View {
+    var row: GuideRow
+    var current: Bool
+    var now: Date
+    var logoSize: CGFloat
+    var client: CorrosionClient
+    var drawerFocus: FocusState<String?>.Binding? = nil
+    var action: () -> Void
+
+    var body: some View {
+        let button = Button(action: action) {
+            HStack(spacing: 14) {
+                ChannelLogo(channel: row.channel, client: client, size: logoSize)
+                VStack(alignment: .leading, spacing: 4) {
+                    HStack(alignment: .firstTextBaseline, spacing: 8) {
+                        if let number = row.channel.number {
+                            Text(number).font(.system(size: Theme.caption, weight: .semibold, design: .monospaced)).foregroundStyle(.tertiary)
+                        }
+                        Text(row.displayName).font(.system(size: Theme.body, weight: .semibold)).lineLimit(1)
+                        Spacer(minLength: 0)
+                        if current { LiveBadge() }
+                    }
+                    Text(row.now?.name ?? "No guide data").font(.system(size: Theme.caption)).foregroundStyle(.secondary).lineLimit(1)
+                    ProgressBar(fraction: row.now == nil ? 0 : row.progress(at: now), tint: Theme.accent)
+                }
+            }
+            .padding(12)
+            .frame(maxWidth: .infinity, alignment: .leading)
+            #if !os(tvOS)
+            .foregroundStyle(Theme.text)
+            .background(current ? Theme.glassStrong : .clear, in: RoundedRectangle(cornerRadius: 12))
+            .overlay(RoundedRectangle(cornerRadius: 12).stroke(current ? Theme.rim : .clear, lineWidth: 1))
+            #endif
+        }
+        #if os(tvOS)
+        // Flat rows like the full guide: white when focused, no lift past the panel edge.
+        Group {
+            if let drawerFocus {
+                button
+                    .buttonStyle(GridCellStyle(live: current))
+                    .focused(drawerFocus, equals: row.channel.id)
+            } else {
+                button.buttonStyle(GridCellStyle(live: current))
+            }
+        }
+        .id(row.channel.id)
+        #else
+        button
+            .cardStyle()
+            .remotePriority(current ? 3 : 1)
+            .id(row.channel.id)
+        #endif
     }
 }
 

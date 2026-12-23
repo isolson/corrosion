@@ -48,8 +48,16 @@ import Testing
         #expect(rows[2].cells.count == 1 && c3.program == nil && c3.minutes == 120, "a channel without data is one gap")
 
         for row in rows {
+            #expect(row.displayName == row.channel.id, "displayName is precomputed with the country tag stripped")
             #expect(row.cells.first?.start == start && row.cells.last?.end == end, "every row covers the window")
             #expect(Set(row.cells.map(\.id)).count == row.cells.count, "cell ids are unique")
+            for cell in row.cells {
+                if cell.program != nil {
+                    #expect(cell.programStart != nil && cell.programEnd != nil && cell.startLabel != nil)
+                } else {
+                    #expect(cell.programStart == nil && cell.programEnd == nil && cell.startLabel == nil)
+                }
+            }
         }
     }
 

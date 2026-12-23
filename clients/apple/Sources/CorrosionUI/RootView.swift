@@ -163,16 +163,11 @@ public struct RootView: View {
                     .id(account.stored.accountKey)
                 #endif
             }
-            ToastView(toast: $session.toast)
+            ToastOverlay()
         }
         .overlay(alignment: .top) {
-            if let offline = network.status.offlineBanner {
-                OfflineBanner(text: offline)
-                    .transition(.move(edge: .top).combined(with: .opacity))
-            }
+            OfflineBannerOverlay()
         }
-        .animation(.easeInOut(duration: 0.22), value: session.toast)
-        .animation(.easeInOut(duration: 0.22), value: network.status.isConnected)
         // Inside the environment modifiers: the presenter and the player read all shared objects.
         .playerPresentation()
         .environment(session)
@@ -240,6 +235,32 @@ public struct RootView: View {
             if session.toast?.text == "You're offline." { session.toast = nil }
             playback.generation += 1
         }
+    }
+}
+
+/// Scoped toast overlay so toast changes never re-evaluate `RootView` or wrap the entire app in an animation.
+private struct ToastOverlay: View {
+    @Environment(SessionModel.self) private var session
+
+    var body: some View {
+        @Bindable var session = session
+        ToastView(toast: $session.toast)
+            .animation(.easeInOut(duration: 0.22), value: session.toast)
+    }
+}
+
+/// Scoped connectivity overlay so offline banner transitions stay isolated from the main content tree.
+private struct OfflineBannerOverlay: View {
+    @Environment(NetworkMonitor.self) private var network
+
+    var body: some View {
+        Group {
+            if let offline = network.status.offlineBanner {
+                OfflineBanner(text: offline)
+                    .transition(.move(edge: .top).combined(with: .opacity))
+            }
+        }
+        .animation(.easeInOut(duration: 0.22), value: network.status.isConnected)
     }
 }
 
@@ -367,10 +388,8 @@ extension View {
 struct PlayerScreen: View {
     var screen: PlaybackCoordinator.Screen
     @Environment(SessionModel.self) private var session
-    @Environment(NetworkMonitor.self) private var network
 
     var body: some View {
-        @Bindable var session = session
         if let account = session.account {
             ZStack(alignment: .bottom) {
                 switch screen {
@@ -381,16 +400,11 @@ struct PlayerScreen: View {
                 case .unplayable(let item):
                     UnplayableView(item: item)
                 }
-                ToastView(toast: $session.toast)
+                ToastOverlay()
             }
             .overlay(alignment: .top) {
-                if let offline = network.status.offlineBanner {
-                    OfflineBanner(text: offline)
-                        .transition(.move(edge: .top).combined(with: .opacity))
-                }
+                OfflineBannerOverlay()
             }
-            .animation(.easeInOut(duration: 0.22), value: session.toast)
-            .animation(.easeInOut(duration: 0.22), value: network.status.isConnected)
         }
     }
 }

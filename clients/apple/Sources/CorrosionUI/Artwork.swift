@@ -21,19 +21,38 @@ final class CachedCGImage: NSObject, @unchecked Sendable {
 public final class ArtworkCache: @unchecked Sendable {
     public static let shared = ArtworkCache()
 
-    public static func makeImageSession(memoryCapacity: Int = 64 << 20, diskCapacity: Int = 256 << 20) -> URLSession {
+    public static func makeImageSession(memoryCapacity: Int = 8 << 20, diskCapacity: Int = 256 << 20) -> URLSession {
         let config = URLSessionConfiguration.default
-        config.urlCache = URLCache(memoryCapacity: memoryCapacity, diskCapacity: diskCapacity)
+        let cacheDir = FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask).first?
+            .appendingPathComponent("CorrosionArtworkCache", isDirectory: true)
+        config.urlCache = URLCache(memoryCapacity: memoryCapacity, diskCapacity: diskCapacity, directory: cacheDir)
         config.httpMaximumConnectionsPerHost = 8
         config.requestCachePolicy = .returnCacheDataElseLoad
         config.timeoutIntervalForRequest = 20
         return URLSession(configuration: config)
     }
 
+    private final class InFlightEntry: @unchecked Sendable {
+        var task: Task<CGImage?, Never>?
+        var waiters: Set<UUID>
+
+        init(waiter: UUID) {
+            self.waiters = [waiter]
+        }
+    }
+
     private let cache = NSCache<NSURL, CachedCGImage>()
     private let lock = NSLock()
-    private var inFlight: [URL: Task<CGImage?, Never>] = [:]
+    private var inFlight: [URL: InFlightEntry] = [:]
     private let fetcher: @Sendable (URL) async -> Data?
+    /// Bounded decode queue prevents disk-cache decode bursts from saturating Swift's cooperative pool during fast scrolls.
+    private static let decodeQueue: OperationQueue = {
+        let q = OperationQueue()
+        q.name = "io.github.isolson.corrosion.artwork-decode"
+        q.maxConcurrentOperationCount = 4
+        q.qualityOfService = .userInitiated
+        return q
+    }()
 
     private var _hits: Int = 0
     private var _misses: Int = 0
@@ -46,7 +65,7 @@ public final class ArtworkCache: @unchecked Sendable {
     public init(
         countLimit: Int = 400,
         totalCostLimit: Int = {
-            #if os(macOS)
+            #if os(macOS) || os(tvOS)
             return 128 << 20
             #else
             return 64 << 20
@@ -84,43 +103,79 @@ public final class ArtworkCache: @unchecked Sendable {
     }
 
     /// Fetches and decodes off `@MainActor`, coalescing duplicate concurrent requests for the same URL.
+    /// Cancels the underlying fetch/decode if all foreground callers disappear (for example during rapid tvOS scrolling).
     public func image(for url: URL) async -> CGImage? {
         if let entry = cache.object(forKey: url as NSURL) {
             lock.withLock { _hits += 1 }
             return entry.image
         }
 
-        let task: Task<CGImage?, Never> = lock.withLock {
-            if let existing = inFlight[url] {
+        let waiterId = UUID()
+        let (entry, task): (InFlightEntry, Task<CGImage?, Never>) = lock.withLock {
+            if let existing = inFlight[url], let existingTask = existing.task {
+                existing.waiters.insert(waiterId)
                 _coalesced += 1
-                return existing
+                return (existing, existingTask)
             }
             _misses += 1
             let fetcher = self.fetcher
             let cache = self.cache
             let lock = self.lock
+            let newEntry = InFlightEntry(waiter: waiterId)
             let created = Task.detached(priority: .userInitiated) { [weak self] () -> CGImage? in
                 defer {
-                    lock.withLock { _ = self?.inFlight.removeValue(forKey: url) }
+                    lock.withLock {
+                        if self?.inFlight[url] === newEntry {
+                            self?.inFlight.removeValue(forKey: url)
+                        }
+                    }
                 }
-                guard let data = await fetcher(url),
-                      let decoded = Self.decodeOffMain(data) else {
+                guard !Task.isCancelled, let data = await fetcher(url), !Task.isCancelled else {
                     return nil
                 }
+                let cap = Self.maxPixelSize(for: url)
+                let decoded = await Self.decodeBounded(data, maxPixelSize: cap)
+                guard let decoded, !Task.isCancelled else { return nil }
                 let boxed = CachedCGImage(decoded)
                 cache.setObject(boxed, forKey: url as NSURL, cost: boxed.cost)
                 return decoded
             }
-            inFlight[url] = created
-            return created
+            newEntry.task = created
+            inFlight[url] = newEntry
+            return (newEntry, created)
         }
-        return await task.value
+
+        return await withTaskCancellationHandler {
+            let result = await task.value
+            lock.withLock { _ = entry.waiters.remove(waiterId) }
+            return result
+        } onCancel: {
+            let shouldCancel = lock.withLock { () -> Bool in
+                guard entry.waiters.remove(waiterId) != nil,
+                      entry.waiters.isEmpty,
+                      inFlight[url] === entry else {
+                    return false
+                }
+                inFlight.removeValue(forKey: url)
+                return true
+            }
+            if shouldCancel { task.cancel() }
+        }
+    }
+
+    /// Warms upcoming artwork (for example the next hero slide) at low priority without blocking foreground loads.
+    public func prefetch(_ urls: [URL]) {
+        for url in urls where cache.object(forKey: url as NSURL) == nil {
+            Task.detached(priority: .utility) { [weak self] in
+                _ = await self?.image(for: url)
+            }
+        }
     }
 
     public func clear() {
         cache.removeAllObjects()
         lock.withLock {
-            inFlight.values.forEach { $0.cancel() }
+            inFlight.values.forEach { $0.task?.cancel() }
             inFlight.removeAll()
             _hits = 0
             _misses = 0
@@ -128,13 +183,56 @@ public final class ArtworkCache: @unchecked Sendable {
         }
     }
 
-    /// Forces full bitmap decompression off `@MainActor` via ImageIO.
-    static func decodeOffMain(_ data: Data) -> CGImage? {
+    /// Runs ImageIO decompression on the bounded decode queue so rapid scrolling never floods the cooperative pool.
+    private static func decodeBounded(_ data: Data, maxPixelSize: Int) async -> CGImage? {
+        await withCheckedContinuation { continuation in
+            decodeQueue.addOperation {
+                continuation.resume(returning: Self.decodeOffMain(data, maxPixelSize: maxPixelSize))
+            }
+        }
+    }
+
+    /// Reads any requested `maxWidth` / `maxHeight` bound from the URL (capped at 1920 px)
+    /// so oversized 4K+ assets from third-party servers never evict the entire RAM cache.
+    static func maxPixelSize(for url: URL) -> Int {
+        guard let items = URLComponents(url: url, resolvingAgainstBaseURL: false)?.queryItems else {
+            return 1920
+        }
+        var bound = 0
+        for item in items {
+            let name = item.name.lowercased()
+            if (name == "maxwidth" || name == "maxheight" || name == "width" || name == "height"),
+               let value = item.value.flatMap(Int.init), value > bound {
+                bound = value
+            }
+        }
+        return bound > 0 ? min(bound, 1920) : 1920
+    }
+
+    /// Forces full bitmap decompression off `@MainActor` via ImageIO, downsampling oversized images
+    /// to `maxPixelSize` without retaining the unscaled source buffer (Apple ImageIO best practice).
+    static func decodeOffMain(_ data: Data, maxPixelSize: Int? = nil) -> CGImage? {
+        let sourceOptions: [CFString: Any] = [kCGImageSourceShouldCache: false]
+        guard let source = CGImageSourceCreateWithData(data as CFData, sourceOptions as CFDictionary) else { return nil }
+        if let maxPixelSize, maxPixelSize > 0,
+           let props = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = props[kCGImagePropertyPixelWidth] as? Int,
+           let height = props[kCGImagePropertyPixelHeight] as? Int,
+           max(width, height) > maxPixelSize {
+            let thumbOptions: [CFString: Any] = [
+                kCGImageSourceCreateThumbnailFromImageAlways: true,
+                kCGImageSourceCreateThumbnailWithTransform: true,
+                kCGImageSourceShouldCacheImmediately: true,
+                kCGImageSourceThumbnailMaxPixelSize: maxPixelSize,
+            ]
+            if let thumb = CGImageSourceCreateThumbnailAtIndex(source, 0, thumbOptions as CFDictionary) {
+                return thumb
+            }
+        }
         let options: [CFString: Any] = [
             kCGImageSourceShouldCache: true,
             kCGImageSourceShouldCacheImmediately: true,
         ]
-        guard let source = CGImageSourceCreateWithData(data as CFData, nil) else { return nil }
         return CGImageSourceCreateImageAtIndex(source, 0, options as CFDictionary)
     }
 }
@@ -236,26 +334,36 @@ struct ArtworkImage: View {
         .clipped()
         .task(id: blurHash) {
             guard let blurHash else {
-                placeholder = nil
-                placeholderHash = nil
+                if placeholder != nil || placeholderHash != nil {
+                    placeholder = nil
+                    placeholderHash = nil
+                }
                 return
             }
+            // Skip BlurHash decoding and state writes when the full artwork is already in RAM.
+            if (loadedURL == url && loaded != nil) || url.flatMap({ ArtworkCache.shared.cachedImage(for: $0) }) != nil {
+                return
+            }
+            if placeholderHash == blurHash, placeholder != nil { return }
             if let hit = BlurHashImageCache.shared.cachedImage(for: blurHash, wide: wide) {
                 placeholder = hit
                 placeholderHash = blurHash
                 return
             }
             let decoded = await BlurHashImageCache.shared.image(for: blurHash, wide: wide)
-            guard !Task.isCancelled else { return }
+            guard !Task.isCancelled, loadedURL != url || loaded == nil else { return }
             placeholder = decoded
             placeholderHash = blurHash
         }
         .task(id: url) {
             guard let url else {
-                loaded = nil
-                loadedURL = nil
+                if loaded != nil || loadedURL != nil {
+                    loaded = nil
+                    loadedURL = nil
+                }
                 return
             }
+            if loadedURL == url, loaded != nil { return }
             if let hit = ArtworkCache.shared.cachedImage(for: url) {
                 loaded = hit
                 loadedURL = url
@@ -292,6 +400,7 @@ struct RemoteLogoImage<Placeholder: View>: View {
             }
         }
         .task(id: url) {
+            if loadedURL == url, loaded != nil { return }
             if let hit = ArtworkCache.shared.cachedImage(for: url) {
                 loaded = hit
                 loadedURL = url

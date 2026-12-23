@@ -6,6 +6,8 @@ public struct GuideRow: Hashable, Identifiable, Sendable {
     public var channel: Item
     public var now: Item?
     public var next: Item?
+    /// Precomputed channel display name (country prefix stripped once, not on every render).
+    public var displayName: String
 
     /// Pre-parsed timestamps so rendering and periodic progress ticks never re-parse RFC 3339 strings.
     let nowStart: Date?
@@ -16,6 +18,7 @@ public struct GuideRow: Hashable, Identifiable, Sendable {
         self.channel = channel
         self.now = now
         self.next = next
+        self.displayName = GuideGrid.displayName(channel.name)
         self.nowStart = Format.date(now?.startDate)
         self.nowEnd = Format.date(now?.endDate)
         self.nextStart = Format.date(next?.startDate)
@@ -25,6 +28,7 @@ public struct GuideRow: Hashable, Identifiable, Sendable {
         self.channel = channel
         self.now = now
         self.next = next
+        self.displayName = GuideGrid.displayName(channel.name)
         self.nowStart = nowStart
         self.nowEnd = nowEnd
         self.nextStart = nextStart

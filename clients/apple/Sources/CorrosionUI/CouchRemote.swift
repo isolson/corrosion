@@ -47,6 +47,8 @@ final class CouchRemote {
     var externalTVStatus: ExternalTVStatus?
     @ObservationIgnored var pop: (() -> Bool)?
     @ObservationIgnored var clearFilter: (() -> Bool)?
+    /// Back while typing clears a non-empty term before it closes the keyboard (the Live TV guide search).
+    @ObservationIgnored var clearFieldOnBack = false
     @ObservationIgnored var player: ((RemoteAction) -> Bool)?
     /// Runs when a press finds no target in its direction, such as moving left past the Guide drawer.
     @ObservationIgnored var edge: ((RemoteAction) -> Bool)?
@@ -140,6 +142,7 @@ final class CouchRemote {
         if page != destination || reset {
             pop = nil
             clearFilter = nil
+            clearFieldOnBack = false
             field = nil
             browsingField = nil
             selection = nil
@@ -251,7 +254,14 @@ final class CouchRemote {
             postDistributed(ExternalDisplayNotification.volumeGesture, direction)
             return
         }
-        if action == .back && (keyboard || listening) { cancelInput(); return }
+        if action == .back && (keyboard || listening) {
+            if clearFieldOnBack, let field, !field.wrappedValue.isEmpty {
+                field.wrappedValue = ""
+                return
+            }
+            cancelInput()
+            return
+        }
         if keyboard, [.left, .right, .up, .down, .select].contains(action) { type(action); return }
         if action == .home || action == .back { playback?.cancelPresentation() }
         if action == .home {

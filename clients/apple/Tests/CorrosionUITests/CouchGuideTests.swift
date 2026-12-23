@@ -15,11 +15,13 @@ import Testing
         let channels: [Item]
     }
 
-    /// Channels (three by default) with programmes of 60, 30 and 120 minutes from an hour before now to five hours after.
-    func fixture(channelCount: Int = 3) throws -> Fixture {
+    /// Channels (three by default) with programmes of 60, 30 and 120 minutes from an hour before now to five hours after,
+    /// in the playlist groups Sports, News, Sports, …
+    func fixture(channelCount: Int = 3, admin: Bool = false) throws -> Fixture {
         let t = ScriptedTransport()
         let (session, _, _) = makeSession(t)
-        let auth = try JSONDecoder().decode(AuthResult.self, from: Data("{\"AccessToken\":\"x\",\"User\":\(me)}".utf8))
+        let user = admin ? me.replacingOccurrences(of: "\"IsAdministrator\":false", with: "\"IsAdministrator\":true") : me
+        let auth = try JSONDecoder().decode(AuthResult.self, from: Data("{\"AccessToken\":\"x\",\"User\":\(user)}".utf8))
         // Loopback only: preview players never reach an external host.
         session.complete(auth, server: URL(string: "http://127.0.0.1:9")!)
         let account = try #require(session.account)
@@ -29,7 +31,8 @@ import Testing
         let origin = GuideGrid.slotStart(Date()).addingTimeInterval(-3600)
         for (n, minutes) in lengths.enumerated() {
             let id = "c\(n + 1)"
-            channels.append(#"{"Id":"\#(id)","Name":"Channel \#(n + 1)","Type":"TvChannel","Number":"\#(n + 1)"}"#)
+            let group = n % 2 == 0 ? "Sports" : "News"
+            channels.append(#"{"Id":"\#(id)","Name":"Channel \#(n + 1)","Type":"TvChannel","Number":"\#(n + 1)","Tags":["\#(group)"]}"#)
             var start = origin
             var index = 0
             while start < origin.addingTimeInterval(6 * 3600) {
@@ -90,8 +93,23 @@ import Testing
     /// Channel blocks plus programme blocks once the grid has its programmes: 3 + 2 + 4 + 2.
     static let loadedTargets = 11
 
-    func gridTargets(_ remote: CouchRemote) -> [FocusTarget] {
+    /// The guide's targets on screen: row blocks, category pills and the search field all steer.
+    func guideTargets(_ remote: CouchRemote) -> [FocusTarget] {
         remote.targets.allObjects.filter { $0.steer != nil && $0.window != nil && !$0.bounds.isEmpty }
+    }
+
+    /// The row blocks, told from the header pills by their height.
+    func gridTargets(_ remote: CouchRemote) -> [FocusTarget] {
+        guideTargets(remote).filter { abs($0.rect.height - GuideGridView.rowHeight) < 1 }
+    }
+
+    /// The category pills and the search field under the programme info.
+    func headerTargets(_ remote: CouchRemote) -> [FocusTarget] {
+        guideTargets(remote).filter { abs($0.rect.height - GuideGridView.rowHeight) >= 1 }
+    }
+
+    func isRow(_ target: FocusTarget?) -> Bool {
+        target.map { $0.steer != nil && abs($0.rect.height - GuideGridView.rowHeight) < 1 } ?? false
     }
 
     /// The grid shows its programmes: every block is in place and the placeholder gaps are gone.
@@ -185,10 +203,78 @@ import Testing
         #expect(channel.minX < GuideGridView.channelColumn && abs(channel.width - GuideGridView.channelColumn) < 1,
                 "the window never pages before now, so left of now is the channel")
 
-        // Up from the top row leaves the grid for the controls above it.
+        // Up from the top row reaches the selected category, under the programme info. Down returns to the rows.
         try await press(remote, .up, window: window)
         try await press(remote, .up, window: window)
-        #expect(selected(remote)?.steer == nil, "up from the top row leaves the grid")
+        let pill = try #require(selected(remote))
+        #expect(!isRow(pill) && pill.steer != nil, "up from the top row lands on a category pill")
+        #expect(pill.rect.minX > Theme.safeInset + GuideGridView.previewSize.width, "the pills sit beside the preview")
+        try await press(remote, .down, window: window)
+        #expect(isRow(selected(remote)), "down from the pills enters the rows")
+    }
+
+    @Test func headerHoldsOnlyThePreviewInfoAndCategories() async throws {
+        // An administrator, who used to get a Refresh channels button and a filter field in their own row.
+        let f = try fixture(admin: true)
+        let model = await loadedModel(f)
+        let remote = CouchRemote()
+        remote.active = true
+        remote.couchLayout = true
+        let window = host(GuideGridView(model: model, account: f.account), remote: remote, session: f.session, playback: PlaybackCoordinator())
+        defer { window.contentView = nil }
+        try await waitUntil(window) { loaded(remote) }
+        let header = headerTargets(remote)
+        #expect(header.count == 3, "All, Sports and News; no filter field until search opens")
+        let live = remote.targets.allObjects.filter { $0.window != nil && !$0.bounds.isEmpty }
+        #expect(live.count == Self.loadedTargets + 3, "no Refresh channels button or other control above the grid")
+        let topRow = try #require(gridTargets(remote).map(\.rect.maxY).max())
+        for pill in header {
+            #expect(pill.rect.minX > Theme.safeInset + GuideGridView.previewSize.width, "beside the preview")
+            #expect(pill.rect.minY > topRow, "above the time axis, in the header")
+        }
+    }
+
+    @Test func searchOpensInThePillsRowAndFiltersInPlace() async throws {
+        let f = try fixture()
+        let remote = CouchRemote()
+        remote.active = true
+        remote.couchLayout = true
+        remote.page = .live
+        let window = host(LiveGuideView(account: f.account), remote: remote, session: f.session, playback: PlaybackCoordinator())
+        defer { window.contentView = nil }
+        try await waitUntil(window) { loaded(remote) }
+        remote.focusDefault()
+        try await press(remote, .down, window: window)
+        let before = try #require(selected(remote)).rect
+
+        // `/`, the remote's search and voice search all send `.search` here; Live TV stays selected.
+        try await press(remote, .search, window: window)
+        #expect(remote.page == .live, "search filters the guide instead of opening the Search page")
+        #expect(remote.keyboard)
+        try await waitUntil(window) { headerTargets(remote).count == 4 }
+        #expect(headerTargets(remote).count == 4, "the search field opens in the pills row")
+        remote.field?.wrappedValue = "Channel 2"
+        try await waitUntil(window) { gridTargets(remote).count == 5 }
+        #expect(gridTargets(remote).count == 5, "only Channel 2's row is left: its channel and four half hours")
+
+        // Back clears the term and keeps the keyboard; the next Back closes the field and returns to the rows.
+        try await press(remote, .back, window: window)
+        #expect(remote.field?.wrappedValue == "" && remote.keyboard, "first Back clears the term")
+        try await waitUntil(window) { loaded(remote) }
+        #expect(gridTargets(remote).count == Self.loadedTargets)
+        try await press(remote, .back, window: window)
+        #expect(!remote.keyboard, "second Back closes the field")
+        try await waitUntil(window) { headerTargets(remote).count == 3 }
+        #expect(headerTargets(remote).count == 3, "the empty field hides")
+        #expect(remote.page == .live)
+        let after = try #require(selected(remote))
+        #expect(isRow(after) && after.rect == before, "focus is back on the block it left")
+
+        // Up from the top row with the field closed reaches the selected category, not the field.
+        try await press(remote, .up, window: window)
+        try await press(remote, .up, window: window)
+        #expect(selected(remote).map { !isRow($0) && $0.steer != nil } == true)
+        #expect(headerTargets(remote).count == 3)
     }
 
     @Test func previewHoldsOneLeaseThroughWindowAndPlayerChanges() async throws {
@@ -218,10 +304,19 @@ import Testing
         try await waitUntil(window) { tunes(t).count == 3 }
         #expect(tunes(t).last == "POST /Items/c2/PlaybackInfo", "restoring the window previews the focused channel again")
 
-        // The app goes to the background, then returns.
+        // Another app takes focus: the preview keeps playing.
         NotificationCenter.default.post(name: NSApplication.didResignActiveNotification, object: nil)
-        try await waitUntil(window) { closes(t).count == 3 }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(closes(t).count == 2, "switching apps keeps the preview")
         NotificationCenter.default.post(name: NSApplication.didBecomeActiveNotification, object: nil)
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(tunes(t).count == 3, "coming back does not retune")
+
+        // The app hides, then unhides.
+        NotificationCenter.default.post(name: NSApplication.didHideNotification, object: nil)
+        try await waitUntil(window) { closes(t).count == 3 }
+        #expect(closes(t).last == "POST /LiveStreams/Close?LiveStreamId=lease-c2", "hiding the app stops the preview")
+        NotificationCenter.default.post(name: NSApplication.didUnhideNotification, object: nil)
         try await waitUntil(window) { tunes(t).count == 4 }
 
         // A player opens over the guide, then closes.

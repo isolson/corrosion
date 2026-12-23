@@ -747,10 +747,13 @@ struct LivePlayerView: View {
         case .back where model.surfTarget != nil: model.cancelSurf()
         case .select where model.surfTarget != nil: Task { await model.commitSurf() }
         // Back from the full guide returns to the drawer, as Menu does on Apple TV.
-        case .back where model.fullGuide != nil: model.collapseGuide()
+        case .back where model.fullGuide != nil:
+            // The full guide's search clears and closes first.
+            if model.fullGuide?.clearSearch() != true { model.collapseGuide() }
         case .guide where model.fullGuide != nil: model.fullGuide = nil
         case .voiceSearch, .keyboard, .search:
             if let guide = model.fullGuide {
+                guide.searching = true
                 remote.attach(Bindable(guide).query)
             } else {
                 model.guideOpen = true

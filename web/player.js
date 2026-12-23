@@ -151,6 +151,9 @@ function conceal() {
   delete player.dataset.open;
   delete player.dataset.chrome;
   clearTimeout(hideTimer);
+  // A hidden player left in full screen shows a blank screen: leave full screen with it.
+  if (player.contains(document.fullscreenElement)) document.exitFullscreen().catch(() => {});
+  else if (video.webkitDisplayingFullscreen) video.webkitExitFullscreen?.();
   if (opener?.isConnected) opener.focus({ preventScroll: true });
 }
 function fail(text) {

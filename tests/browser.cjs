@@ -1783,7 +1783,12 @@ async function liveGuide({ browser, origin, state }) {
     await page.click('[data-act="mute"]');
     assert.equal(await page.evaluate(() => document.querySelector("video").muted), false, "unmute did not toggle on first press");
     assert.equal(await page.locator('[data-act="mute"]').getAttribute("aria-label"), "Mute");
+    // Back from full screen leaves full screen too, or the hidden player blanks the screen.
+    await page.click('[data-act="full"]');
+    await page.waitForFunction(() => document.fullscreenElement?.id === "player");
     await stop(page);
+    await page.waitForFunction(() => !document.fullscreenElement);
+    assert.ok(await page.locator("#live").isVisible(), "the guide shows after Back from full screen");
     assert.deepEqual(errors, []);
     await context.close();
   }

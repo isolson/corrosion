@@ -78,17 +78,42 @@ struct Channel {
     search: crate::search::Entry,
 }
 struct Program {
-    guide: String,
-    title: String,
+    guide: Arc<str>,
+    title: Arc<str>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
 }
-// A guide entry with its response built once per refresh.
+// A guide entry stored compactly and serialized directly on request.
 struct Listing {
-    channel: String,
+    id: [u8; 16],
+    channel: Arc<str>,
+    title: Arc<str>,
     start: DateTime<Utc>,
     end: DateTime<Utc>,
-    data: V,
+}
+fn parse_listing_id(s: &str) -> Option<[u8; 16]> {
+    (s.len() == 32 && s.bytes().all(|b| b.is_ascii_hexdigit()))
+        .then(|| uuid::Uuid::parse_str(s).ok().map(uuid::Uuid::into_bytes))?
+}
+impl serde::Serialize for Listing {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeMap;
+        let mut map = serializer.serialize_map(Some(6))?;
+        let mut id_buf = uuid::Uuid::encode_buffer();
+        let id = uuid::Uuid::from_bytes(self.id)
+            .simple()
+            .encode_lower(&mut id_buf);
+        map.serialize_entry("Id", id)?;
+        map.serialize_entry("Type", "Program")?;
+        map.serialize_entry("ChannelId", &*self.channel)?;
+        map.serialize_entry("Name", &*self.title)?;
+        map.serialize_entry("StartDate", &self.start.to_rfc3339())?;
+        map.serialize_entry("EndDate", &self.end.to_rfc3339())?;
+        map.end()
+    }
 }
 #[derive(Default)]
 struct Catalog {
@@ -451,7 +476,7 @@ fn guide(src: impl BufRead, wanted: &HashSet<String>) -> Result<(Vec<Program>, M
     use quick_xml::events::{BytesStart, Event};
     struct Draft {
         rank: u8,
-        guide: String,
+        guide: Arc<str>,
         start: Option<DateTime<Utc>>,
         end: Option<DateTime<Utc>>,
         title: Option<String>,
@@ -465,23 +490,27 @@ fn guide(src: impl BufRead, wanted: &HashSet<String>) -> Result<(Vec<Program>, M
                 .into_owned(),
         )
     };
+    let wanted_arc: Map<&str, Arc<str>> = wanted
+        .iter()
+        .map(|w| (w.as_str(), Arc::<str>::from(w.as_str())))
+        .collect();
     // Lowercase ID to wanted ID; `None` when two wanted IDs differ only in case.
-    let mut folded: Map<String, Option<&String>> = Map::new();
-    for w in wanted {
+    let mut folded: Map<String, Option<Arc<str>>> = Map::new();
+    for w in wanted_arc.values() {
         folded
             .entry(w.to_lowercase())
             .and_modify(|v| *v = None)
-            .or_insert(Some(w));
+            .or_insert_with(|| Some(w.clone()));
     }
-    let find = |id: &str| -> Option<(u8, String)> {
-        match wanted.get(id) {
+    let find = |id: &str| -> Option<(u8, Arc<str>)> {
+        match wanted_arc.get(id) {
             Some(w) => Some((0, w.clone())),
-            None => Some((1, (*folded.get(&id.to_lowercase())?)?.clone())),
+            None => Some((1, folded.get(&id.to_lowercase())?.as_ref()?.clone())),
         }
     };
     // Channel ID to the wanted ID it is named after; `None` when ambiguous.
-    let mut alias: Map<String, Option<String>> = Map::new();
-    let mut claimed: Map<String, String> = Map::new();
+    let mut alias: Map<String, Option<Arc<str>>> = Map::new();
+    let mut claimed: Map<Arc<str>, String> = Map::new();
     // Collect at most one byte past the label limit, so `label` rejects it.
     let append = |s: &mut String, v: &str| {
         for c in v.chars() {
@@ -603,7 +632,7 @@ fn guide(src: impl BufRead, wanted: &HashSet<String>) -> Result<(Vec<Program>, M
                             d.rank,
                             Program {
                                 guide: d.guide,
-                                title,
+                                title: Arc::from(title),
                                 start,
                                 end,
                             },
@@ -620,7 +649,7 @@ fn guide(src: impl BufRead, wanted: &HashSet<String>) -> Result<(Vec<Program>, M
     if !root || depth != 0 {
         return Err(UP);
     }
-    let mut best: Map<String, u8> = Map::new();
+    let mut best: Map<Arc<str>, u8> = Map::new();
     for (rank, p) in &out {
         let b = best.entry(p.guide.clone()).or_insert(*rank);
         *b = (*b).min(*rank);
@@ -632,7 +661,7 @@ fn guide(src: impl BufRead, wanted: &HashSet<String>) -> Result<(Vec<Program>, M
         .collect();
     out.shrink_to_fit();
     // An alias may have turned ambiguous after its channel closed.
-    let mut found: Map<String, (u8, Url)> = Map::new();
+    let mut found: Map<Arc<str>, (u8, Url)> = Map::new();
     for (c, u) in icons {
         let Some((rank, w)) = find(&c).or_else(|| Some((2, alias.get(&c)?.clone()?))) else {
             continue;
@@ -641,13 +670,19 @@ fn guide(src: impl BufRead, wanted: &HashSet<String>) -> Result<(Vec<Program>, M
             found.insert(w, (rank, u));
         }
     }
-    Ok((out, found.into_iter().map(|(w, (_, u))| (w, u)).collect()))
+    Ok((
+        out,
+        found
+            .into_iter()
+            .map(|(w, (_, u))| (w.to_string(), u))
+            .collect(),
+    ))
 }
 // Index non-overlapping programmes once per guide ID, in source priority order.
 fn listings(cat: &Catalog, mapping: &Map<String, String>) -> Vec<Listing> {
     let mut schedule: Map<&str, std::collections::BTreeMap<DateTime<Utc>, &Program>> = Map::new();
     for p in cat.guides.iter().flatten() {
-        let times = schedule.entry(&p.guide).or_default();
+        let times = schedule.entry(p.guide.as_ref()).or_default();
         if times
             .range(..p.end)
             .next_back()
@@ -662,24 +697,26 @@ fn listings(cat: &Catalog, mapping: &Map<String, String>) -> Vec<Listing> {
         let Some(selected) = schedule.get(guide.as_str()) else {
             continue;
         };
+        let channel: Arc<str> = Arc::from(id.as_str());
         for p in selected.values() {
             let start = p.start.to_rfc3339();
+            let mut hasher = Sha256::new();
+            hasher.update(id.as_bytes());
+            hasher.update(start.as_bytes());
+            let digest = hasher.finalize();
+            let mut lid = [0u8; 16];
+            lid.copy_from_slice(&digest[..16]);
             v.push(Listing {
-                channel: id.clone(),
+                id: lid,
+                channel: channel.clone(),
+                title: p.title.clone(),
                 start: p.start,
                 end: p.end,
-                data: json!({
-                    "Id": &hash(&format!("{id}{start}"))[..32],
-                    "Type": "Program",
-                    "ChannelId": id,
-                    "Name": p.title,
-                    "StartDate": start,
-                    "EndDate": p.end.to_rfc3339()
-                }),
             })
         }
     }
     v.sort_by_key(|l| l.start);
+    v.shrink_to_fit();
     v
 }
 // The playlist logo wins; else the first guide, in source order, with an icon.
@@ -972,7 +1009,10 @@ impl Live {
             // A valid guide with no programme for our channels is healthy,
             // unless it would wipe programmes we still show.
             let parsed = parsed.and_then(|(g, icons)| {
-                let wipes = g.is_empty() && cat.guides[i].iter().any(|p| wanted.contains(&p.guide));
+                let wipes = g.is_empty()
+                    && cat.guides[i]
+                        .iter()
+                        .any(|p| wanted.contains(p.guide.as_ref()));
                 if wipes { Err(UP) } else { Ok((g, icons)) }
             });
             cat.status[i] = parsed.is_ok();
@@ -984,10 +1024,13 @@ impl Live {
             }
         }
         let built = Arc::new(listings(&self.cat.read().unwrap(), &self.cfg.mapping));
-        let mut cat = self.cat.write().unwrap();
-        cat.listings = built;
-        logos(&mut cat, &self.cfg.mapping);
-        drop(cat);
+        let old = {
+            let mut cat = self.cat.write().unwrap();
+            let old = std::mem::replace(&mut cat.listings, built);
+            logos(&mut cat, &self.cfg.mapping);
+            old
+        };
+        drop(old);
         if valid { Ok(()) } else { Err(UP) }
     }
     #[cfg(test)]
@@ -1397,34 +1440,67 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             let (min_end, max_end) = (date("minenddate"), date("maxenddate"));
             let channels = r.get("channelids");
             let airing = r.get("isairing") == "true";
-            // Filter the prebuilt index and copy only the requested page.
-            let matches = listings
-                .iter()
-                .filter(|p| {
-                    (!airing || (p.start <= now && p.end > now))
-                        && (channels.is_empty() || channels.split(',').any(|id| p.channel == id))
+            let start = r.num("startindex").unwrap_or(0);
+            let limit = r.num("limit");
+            let unfiltered = !airing
+                && channels.is_empty()
+                && min_start.is_none()
+                && max_start.is_none()
+                && min_end.is_none()
+                && max_end.is_none();
+            #[derive(Serialize)]
+            struct ProgramsOut<'a> {
+                #[serde(rename = "Items")]
+                items: Vec<&'a Listing>,
+                #[serde(rename = "TotalRecordCount")]
+                total: usize,
+                #[serde(rename = "StartIndex")]
+                start: usize,
+            }
+            // Count matches in one pass while retaining only the requested page slice.
+            let (items, total) = if unfiltered {
+                let total = listings.len();
+                let take = limit.unwrap_or(total);
+                let end = start.saturating_add(take).min(total);
+                let slice = if start < end {
+                    listings[start..end].iter().collect()
+                } else {
+                    vec![]
+                };
+                (slice, total)
+            } else {
+                let take = limit.unwrap_or(usize::MAX);
+                let mut total = 0usize;
+                let mut items = Vec::with_capacity(take.min(256));
+                for p in listings.iter() {
+                    if (!airing || (p.start <= now && p.end > now))
+                        && (channels.is_empty()
+                            || channels.split(',').any(|id| p.channel.as_ref() == id))
                         && min_start.is_none_or(|d| p.start >= d)
                         && max_start.is_none_or(|d| p.start <= d)
                         && min_end.is_none_or(|d| p.end >= d)
                         && max_end.is_none_or(|d| p.end <= d)
-                })
-                .collect::<Vec<_>>();
-            let start = r.num("startindex").unwrap_or(0);
-            ok(json!({
-                "Items": matches
-                    .iter()
-                    .skip(start)
-                    .take(r.num("limit").unwrap_or(matches.len()))
-                    .map(|p| &p.data)
-                    .collect::<Vec<_>>(),
-                "TotalRecordCount": matches.len(),
-                "StartIndex": start
-            }))
+                    {
+                        if total >= start && items.len() < take {
+                            items.push(p);
+                        }
+                        total += 1;
+                    }
+                }
+                (items, total)
+            };
+            Ok(Json(ProgramsOut {
+                items,
+                total,
+                start,
+            })
+            .into_response())
         }
         ("GET", ["LiveTv", "Programs", k]) => {
+            let target = parse_listing_id(k).ok_or(MISS)?;
             let listings = l.cat.read().unwrap().listings.clone();
-            let found = listings.iter().find(|p| p.data["Id"] == *k);
-            ok(found.ok_or(MISS)?.data.clone())
+            let found = listings.iter().find(|p| p.id == target).ok_or(MISS)?;
+            Ok(Json(found).into_response())
         }
         ("GET", ["DisplayPreferences", "livetv"]) => ok(json!({"Id":"livetv","CustomPrefs":{}})),
         ("GET", ["LiveTv", "Status"]) => {
@@ -1744,7 +1820,7 @@ mod tests {
                 .await
                 .unwrap();
             // The exact ID wins, so the folded `MAPPED` programme is dropped.
-            let titles = got.iter().map(|p| p.title.as_str()).collect::<Vec<_>>();
+            let titles = got.iter().map(|p| p.title.as_ref()).collect::<Vec<_>>();
             assert_eq!(titles, ["First", "Last"], "{path}");
         }
     }
@@ -1794,5 +1870,53 @@ mod tests {
             tokio::time::timeout(Duration::from_millis(700), live.provider.open(target)).await;
         assert!(matches!(result, Ok(Err(DEAD))));
         stalled.abort();
+    }
+    #[test]
+    fn compact_listings_preserve_program_ids_and_dto_shape() {
+        assert!(std::mem::size_of::<Listing>() <= 96);
+        let mut cat = Catalog::default();
+        let ch_id = hash("ch1")[..32].to_owned();
+        cat.channels.insert(
+            ch_id.clone(),
+            Channel {
+                url: Url::parse("http://127.0.0.1:9/ch1").unwrap(),
+                guide: "ch1".into(),
+                number: 1,
+                tvg_logo: None,
+                logo: None,
+                data: json!({}),
+                search: Default::default(),
+            },
+        );
+        let start = DateTime::parse_from_rfc3339("2026-12-23T12:00:00Z")
+            .unwrap()
+            .to_utc();
+        let end = DateTime::parse_from_rfc3339("2026-12-23T13:00:00Z")
+            .unwrap()
+            .to_utc();
+        cat.guides.push(vec![Program {
+            guide: Arc::from("ch1"),
+            title: "Morning News".into(),
+            start,
+            end,
+        }]);
+        let built = listings(&cat, &Map::new());
+        assert_eq!(built.len(), 1);
+        let want_id = &hash(&format!("{ch_id}{}", start.to_rfc3339()))[..32];
+        assert_eq!(parse_listing_id(want_id), Some(built[0].id));
+        assert!(parse_listing_id("not-a-hex-id").is_none());
+        assert!(parse_listing_id("+a000000000000000000000000000000").is_none());
+        let dto = serde_json::to_value(&built[0]).unwrap();
+        assert_eq!(
+            dto,
+            json!({
+                "Id": want_id,
+                "Type": "Program",
+                "ChannelId": ch_id,
+                "Name": "Morning News",
+                "StartDate": start.to_rfc3339(),
+                "EndDate": end.to_rfc3339(),
+            })
+        );
     }
 }

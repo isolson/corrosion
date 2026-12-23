@@ -20,6 +20,12 @@ import Testing
         #expect(TVPlayerController.Coordinator.menu(tracks: [], selected: nil) { _ in }.isEmpty, "no menu without tracks")
     }
 
+    @Test func systemSubtitlesButtonYieldsToOurMenu() {
+        let english = SubtitleTrack(id: 2, label: "English", url: URL(string: "https://tv.example.com/s2.vtt")!)
+        #expect(TVPlayerController.Coordinator.systemLanguages(tracks: [english]) == [""])
+        #expect(TVPlayerController.Coordinator.systemLanguages(tracks: []) == nil, "the system button stays when we have no menu")
+    }
+
     @Test func metadataFillsTheTitleLineAndInfoTab() async throws {
         let item = try JSONDecoder().decode(Item.self, from: Data("""
         {"Id":"m","Name":"Harbor Lights","Type":"Movie","ProductionYear":2023,"OfficialRating":"PG-13","Overview":"A keeper's last summer.","Genres":["Drama"]}

@@ -43,10 +43,17 @@ struct TVPlayerController: UIViewControllerRepresentable {
         /// Off plus each external track, the selected one checked. Rebuilt after each choice.
         func refreshMenu() {
             guard let controller else { return }
+            controller.allowedSubtitleOptionLanguages = Self.systemLanguages(tracks: model.presentation.subtitles)
             controller.transportBarCustomMenuItems = Self.menu(tracks: model.presentation.subtitles, selected: model.selectedSubtitle) { [weak self] track in
                 self?.model.select(track)
                 self?.refreshMenu()
             }
+        }
+
+        /// Our menu replaces the system one, which lists the same embedded tracks. `[""]` matches no
+        /// language; an empty array reportedly leaves the system button up. Without our tracks, `nil` keeps it.
+        static func systemLanguages(tracks: [SubtitleTrack]) -> [String]? {
+            tracks.isEmpty ? nil : [""]
         }
 
         static func menu(tracks: [SubtitleTrack], selected: SubtitleTrack?, choose: @escaping @MainActor (SubtitleTrack?) -> Void) -> [UIMenuElement] {

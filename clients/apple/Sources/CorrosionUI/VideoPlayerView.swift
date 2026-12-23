@@ -92,6 +92,9 @@ final class PlayerModel {
                     self.applyResumeIfNeeded()
                     if item.duration.seconds.isFinite, item.duration.seconds > 0 { self.duration = item.duration.seconds }
                     self.refreshNowPlaying()
+                    #if os(tvOS)
+                    await self.deselectEmbeddedSubtitles(item)
+                    #endif
                     await self.loadAudio(item)
                 case .failed: self.error = CorrosionError.incompatible.message
                 default: break
@@ -245,6 +248,14 @@ final class PlayerModel {
                   let item else { return }
             item.externalMetadata.append(PlayerMetadata.artwork(data))
         })
+    }
+
+    /// `SubtitleLayer` draws the cues, so an auto-selected embedded track would draw them twice.
+    private func deselectEmbeddedSubtitles(_ item: AVPlayerItem) async {
+        guard !presentation.subtitles.isEmpty,
+              let group = try? await item.asset.loadMediaSelectionGroup(for: .legible),
+              player.currentItem === item else { return }
+        item.select(nil, in: group)
     }
     #endif
 

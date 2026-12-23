@@ -1,6 +1,6 @@
 import { $, api, message, on, session } from "./api.js";
 import { channelLogo, channelText, elapsed, errorState, h, icon, timeLeft } from "./ui.js";
-import { play, setLineup } from "./player.js";
+import { attachLive, closeLease, openLease, play, setLineup } from "./player.js";
 import { SLOT, cellAt, displayName, gridRows, isAiring, slotStart } from "./compose.js";
 
 // The Guide grid shows four or six half-hour slots and pages up to 6 h ahead of now. The guide behind it
@@ -8,10 +8,11 @@ import { SLOT, cellAt, displayName, gridRows, isAiring, slotStart } from "./comp
 const HOUR = 3600e3,
   AHEAD = 6 * HOUR,
   PAGE_SIZE = 2000,
-  GUIDE_EVERY = 5 * 60e3,
-  VIEW_KEY = "corrosion.live.view";
+  GUIDE_EVERY = 5 * 60e3;
 const wide = matchMedia("(min-width: 891px)");
 const roomy = matchMedia("(min-width: 1280px)");
+// The muted live preview needs room beside the programme details; app.css uses the same query.
+const big = matchMedia("(min-width: 1280px) and (min-height: 760px)");
 let programs = [],
   sched = new Map(),
   channels = [],
@@ -21,18 +22,10 @@ let programs = [],
   offset = 0,
   info = null,
   term = "",
-  group = "",
-  view = readView();
+  group = "";
 const els = {};
-function readView() {
-  try {
-    return localStorage.getItem(VIEW_KEY) === "grid" ? "grid" : "timeline";
-  } catch {
-    return "timeline";
-  }
-}
-// Phones and narrow windows always get the compact list; the switcher only exists from 891 px.
-const mode = () => (wide.matches ? view : "list");
+// From 891 px the Guide grid, like the Apple TV and Android TV guides; phones and narrow windows get the compact list.
+const mode = () => (wide.matches ? "timeline" : "list");
 const clock = (t) => new Date(t).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
 const range = (p) => {
   const a = clock(p.StartDate),
@@ -105,9 +98,10 @@ function nameLine(c, name = c.Name) {
 }
 // Absolute placement and fill widths go through the style object, never a style attribute.
 const place = (el, left, width) => Object.assign(el.style, { left: left.toFixed(3) + "%", width: width.toFixed(3) + "%" });
-// One channel is one button: a click or Enter tunes it, whatever the view.
+// One channel is one button: a click or Enter tunes it, whatever the view. A preview of the same channel
+// hands its open stream to the player; any other preview stops first.
 function open(c) {
-  return () => play({ ...c, __program: nowOn(c.Id)?.Name });
+  return async () => play({ ...c, __program: nowOn(c.Id)?.Name }, await takePreview(c));
 }
 // A faint play glyph that shows on hover or focus only: it takes no room and the row stays one target.
 const tune = () => h("span", { class: "tune", "aria-hidden": "true" }, icon("play"));
@@ -202,6 +196,8 @@ function showInfo(el) {
   const hit = cellOf.get(el);
   const id = hit ? hit.it.c.Id : el.dataset.id,
     t = hit ? hit.cell.start : nowIn();
+  const c = hit ? hit.it.c : channels.find((x) => x.Id === id);
+  if (c) focusPreview(c);
   if (info?.id === id && info.t === t) return;
   info = { id, t };
   paintInfo();
@@ -211,6 +207,7 @@ function paintInfo() {
   if (!box) return;
   const it = (info && items.find((x) => x.c.Id === info.id && !x.row.hidden)) || items.find((x) => !x.row.hidden);
   const cell = it?.cells && cellAt({ cells: it.cells }, it.c.Id === info?.id ? info.t : nowIn());
+  paintPreview(it?.c);
   if (!cell) return box.replaceChildren();
   const p = cell.program,
     airing = isAiring(cell, Date.now());
@@ -227,6 +224,171 @@ function paintInfo() {
     h("p", { class: "gi-desc", text: p?.Overview || "" }),
   );
 }
+
+// ---- live preview ----
+// Like the Apple TV and Android TV guides: once focus or the pointer rests on a channel for PREVIEW_DWELL, the
+// preview tunes it muted. It holds at most one lease: every tune closes the previous lease first, and a
+// superseded tune closes the lease it receives. Leaving the tab, hiding the page or opening the player stops it.
+const PREVIEW_DWELL = 2000;
+const pv = {
+  video: Object.assign(document.createElement("video"), { muted: true, defaultMuted: true, playsInline: true }),
+  // The channel the preview shows or is about to show; the last one asked for, to resume after a stop.
+  target: null,
+  last: null,
+  // The open stream: channel, lease, HLS path and the hls.js instance playing it.
+  id: null,
+  lease: null,
+  path: null,
+  hls: null,
+  state: "idle",
+  shown: null,
+  gen: 0,
+  timer: 0,
+  chain: Promise.resolve(),
+};
+pv.video.disablePictureInPicture = true;
+const previewOn = () =>
+  big.matches && mode() === "timeline" && !!els.body?.isConnected && !$("live").hidden && !document.hidden && !document.body.dataset.player;
+function clearDwell() {
+  clearTimeout(pv.timer);
+  pv.timer = 0;
+}
+function leavePreview(e) {
+  if (!pv.timer) return;
+  const row = e.target.closest("[data-ui=guide-row]");
+  if (row?.dataset.id !== pv.target || row.contains(e.relatedTarget)) return;
+  // The other input can still hold this channel while one leaves.
+  if (row.matches(e.type === "pointerout" ? ":focus-within" : ":hover")) return;
+  clearDwell();
+  pv.target = null;
+  pv.last = null;
+}
+function focusPreview(c) {
+  if (!previewOn()) return;
+  pv.last = c;
+  if (c.Id === pv.target) return;
+  pv.target = c.Id;
+  clearDwell();
+  // Back on the channel that is already playing: keep its stream.
+  if (c.Id !== pv.id) pv.timer = setTimeout(() => tunePreview(c), PREVIEW_DWELL);
+  if (pv.state === "failed") pv.state = "idle";
+  paintPreview();
+}
+function setPreview(state) {
+  pv.state = state;
+  paintPreview();
+}
+function tunePreview(c) {
+  pv.timer = 0;
+  const mine = ++pv.gen,
+    prior = pv.chain;
+  setPreview("tuning");
+  pv.chain = (async () => {
+    await prior;
+    if (mine !== pv.gen) return;
+    // Focus moved on while an earlier tune finished: skip this one and keep what plays.
+    if (pv.target !== c.Id) return setPreview(pv.id ? "playing" : "idle");
+    await releasePreview();
+    if (mine !== pv.gen) return;
+    let s;
+    try {
+      s = await openLease(c);
+    } catch {
+      if (mine === pv.gen) setPreview("failed");
+      return;
+    }
+    if (mine !== pv.gen) return closeLease(s.lease);
+    Object.assign(pv, { id: c.Id, lease: s.lease, path: s.path });
+    // The video joins the page only while it carries a stream.
+    els.body?.querySelector("[data-ui=guide-preview]")?.prepend(pv.video);
+    const v = pv.video,
+      failed = () => {
+        if (mine !== pv.gen) return;
+        pv.chain = Promise.all([pv.chain, releasePreview()]);
+        setPreview("failed");
+      };
+    v.onplaying = () => mine === pv.gen && setPreview("playing");
+    const x = attachLive(v, s.path, failed);
+    if (x === false) return failed();
+    pv.hls = x;
+    v.play().catch(() => {});
+  })();
+  return pv.chain;
+}
+// Detaches the stream and closes the lease the preview still owns.
+function releasePreview() {
+  const v = pv.video,
+    lease = pv.lease;
+  pv.hls?.destroy();
+  pv.hls = null;
+  v.onplaying = v.onerror = null;
+  v.pause();
+  v.removeAttribute("src");
+  v.load();
+  v.remove();
+  pv.lease = pv.path = pv.id = null;
+  return lease ? closeLease(lease) : Promise.resolve();
+}
+function stopPreview() {
+  clearDwell();
+  pv.gen++;
+  pv.target = null;
+  pv.state = "idle";
+  // A superseded openLease closes its own lease when it returns. Wait for both closes.
+  pv.chain = Promise.all([pv.chain, releasePreview()]);
+  paintPreview();
+  return pv.chain;
+}
+// Opening channel `c` full screen: the preview's open stream of `c` (a tune in flight finishes first), else
+// null once the preview's own lease is back.
+async function takePreview(c) {
+  clearDwell();
+  if (pv.target === c.Id) await pv.chain;
+  if (pv.id === c.Id && pv.lease) {
+    const out = { lease: pv.lease, path: pv.path };
+    pv.lease = null;
+    stopPreview();
+    return out;
+  }
+  await stopPreview();
+  return null;
+}
+// Back on the guide (page shown again, player closed): preview the channel last asked for again.
+function resumePreview() {
+  if (pv.last && previewOn() && channels.some((c) => c.Id === pv.last.Id)) focusPreview(pv.last);
+}
+function previewBox() {
+  return h("div", { class: "guide-preview", "aria-hidden": "true", data: { ui: "guide-preview" } }, pv.id ? pv.video : null, h("div", { class: "pv-face" }));
+}
+// The stream when it plays; else a spinner while tuning, "Channel unavailable", or the channel's logo.
+function paintPreview(c = pv.shown) {
+  pv.shown = c;
+  const box = els.body?.querySelector("[data-ui=guide-preview]");
+  if (!box) return;
+  const id = pv.id || pv.target || c?.Id || "",
+    key = pv.state + "|" + id + "|" + (c?.Id || "");
+  box.dataset.state = pv.state;
+  box.dataset.id = id;
+  if (box.dataset.key === key) return;
+  box.dataset.key = key;
+  box.querySelector(".pv-face").replaceChildren(
+    pv.state === "failed"
+      ? h("span", { class: "pv-msg", data: { ui: "preview-unavailable" }, text: "Channel unavailable" })
+      : pv.state === "tuning"
+        ? h("span", { class: "pv-spin", data: { ui: "preview-spinner" } })
+        : pv.state === "idle" && c
+          ? channelLogo(c, "pv-logo", { ui: "preview-logo" })
+          : "",
+  );
+}
+new MutationObserver(() => $("live").hidden && stopPreview()).observe($("live"), { attributes: true, attributeFilter: ["hidden"] });
+new MutationObserver(() => (document.body.dataset.player ? stopPreview() : resumePreview())).observe(document.body, {
+  attributes: true,
+  attributeFilter: ["data-player"],
+});
+document.addEventListener("visibilitychange", () => (document.hidden ? stopPreview() : resumePreview()));
+big.addEventListener("change", () => (big.matches ? resumePreview() : stopPreview()));
+window.addEventListener("pagehide", () => pv.lease && navigator.sendBeacon("/LiveStreams/Close?LiveStreamId=" + pv.lease));
 
 // ---- grid keys ----
 // The block in a row that covers `t`, else the row's last block.
@@ -267,7 +429,11 @@ function gridKeys(e) {
       i = rows.indexOf(row),
       up = k === "ArrowUp" || k === "PageUp",
       j = i + (up ? -1 : 1) * (k.startsWith("Page") ? 8 : 1);
-    if (up && i === 0) to = els.input;
+    // Up from the top row: the open search field, else the selected group pill, else it opens the field.
+    if (up && i === 0) {
+      to = fieldShown() ? els.input : els.groups.querySelector("[aria-pressed=true]");
+      if (!to) return (e.preventDefault(), e.stopPropagation(), openFilter());
+    }
     else {
       const next = rows[Math.min(rows.length - 1, Math.max(0, j))];
       if (next !== row) to = block ? blockAt(next, anchor(el)) : next.querySelector("[data-ui=channel]");
@@ -301,8 +467,25 @@ const channelButton = (row) => (row.dataset.ui === "channel" ? row : row.querySe
 function setTerm(v) {
   term = v;
   els.input.value = v;
+  if (document.activeElement !== els.input) searching(!!v);
   applyFilter();
 }
+function searching(on) {
+  $("live").toggleAttribute("data-searching", on);
+}
+// The first visible row, at the programme on now on the Guide grid; null when the filter hides every row.
+function firstStop() {
+  const first = visible()[0];
+  return first ? (first.dataset.ui === "guide-row" ? blockAt(first, nowIn()) : first) : null;
+}
+const fieldShown = () => !!els.input?.offsetParent;
+// The nav's Search button and `/` open this field while Live TV is up (app.js sends "live-search").
+function openFilter() {
+  searching(true);
+  els.input.focus({ preventScroll: true });
+  els.input.select();
+}
+document.addEventListener("live-search", () => els.input && openFilter());
 
 // A rebuild must not drop the keyboard: remember what had focus inside the Live screen and refocus its twin.
 function focusKey() {
@@ -324,13 +507,12 @@ function keepFocus(rebuild) {
   if (key?.block) {
     // The same channel at the same time; a channel that left the grid hands focus to the filter.
     const row = rowOf(key.block.id);
-    (row && !row.hidden ? blockAt(row, key.block.t) : els.input)?.focus({ preventScroll: true });
+    (row && !row.hidden ? blockAt(row, key.block.t) : firstStop() || els.input)?.focus({ preventScroll: true });
     return;
   }
   let el = key && $("live").querySelector(key.sel);
-  // An axis button that just disabled or vanished (Later at the end, Now at 0) hands focus to a live neighbour.
-  if (key?.axis && (!el || el.disabled || el.hidden))
-    el = $("live").querySelector(".axis button:not([disabled]):not([hidden])");
+  // The Now chip vanishes back at now: focus moves to the programme on now in the first row.
+  if (key?.axis && (!el || el.disabled || el.hidden)) el = firstStop();
   if (!el) return;
   el.focus({ preventScroll: true });
   if (key.from != null && el.setSelectionRange) el.setSelectionRange(key.from, key.to);
@@ -339,20 +521,26 @@ function keepFocus(rebuild) {
 // ---- time axis ----
 // "+1h 30m" ahead of now.
 const ahead = (min) => "+" + [min >= 60 ? Math.floor(min / 60) + "h" : "", min % 60 ? (min % 60) + "m" : ""].filter(Boolean).join(" ");
+function shift(dir) {
+  const next = Math.min(maxOffset(), Math.max(0, offset + dir));
+  if (next === offset) return;
+  offset = next;
+  paintTime();
+}
+// A sideways trackpad swipe or Shift+wheel moves the window half an hour per notch.
+let swept = 0;
+function wheel(e) {
+  const dx = e.deltaX || (e.shiftKey ? e.deltaY : 0);
+  if (Math.abs(dx) <= Math.abs(e.shiftKey ? 0 : e.deltaY)) return;
+  e.preventDefault();
+  swept += dx;
+  if (Math.abs(swept) < 80) return;
+  shift(Math.sign(swept));
+  swept = 0;
+}
 function axis() {
   const t0 = winStart();
-  const step = (dir) => {
-    offset = Math.min(maxOffset(), Math.max(0, offset + dir));
-    paintTime();
-  };
-  const btn = (label, glyph, dir, disabled) => {
-    const b = h("button", { type: "button", class: "ax-btn glass fx", "aria-label": label, title: label, disabled }, icon(glyph));
-    b.addEventListener("click", () => step(dir));
-    return b;
-  };
-  // The buttons move an hour; the arrow keys page half an hour at the grid's edges.
-  const back = btn("Earlier", "minus", -2, offset === 0);
-  const fwd = btn("Later", "plus", 2, offset >= maxOffset());
+  // The arrow keys page half an hour at the grid's edges; a sideways swipe or wheel pages too (wheel()).
   const nowBtn = h("button", { type: "button", class: "ax-now glass fx", hidden: offset === 0, title: "Now", "aria-label": "Now", data: { ui: "live-now" } }, icon("live"), h("span", { class: "ax-label", text: "Now" }));
   nowBtn.addEventListener("click", () => ((offset = 0), paintTime()));
   return h(
@@ -362,7 +550,7 @@ function axis() {
       "div",
       { class: "corner" },
       h("span", { class: "now-tag" + (offset ? " off" : "") }, h("i", {}), offset ? ahead(offset * 30) : "NOW"),
-      h("span", { class: "shift" }, back, fwd, nowBtn),
+      h("span", { class: "shift" }, nowBtn),
     ),
     h("div", { class: "ticks" }, ...Array.from({ length: slots() }, (_, i) => h("span", { text: clock(t0 + i * SLOT) }))),
   );
@@ -399,9 +587,16 @@ function renderRows() {
   });
   // The Guide grid moves focus itself (gridKeys); the card views use the shared D-pad list.
   const list = h("div", { class: "guide-list", data: m === "timeline" ? {} : { group: "v" } }, items.map((it) => it.row));
-  const head = h("div", { class: "guide-head" }, h("div", { class: "guide-info", data: { ui: "guide-info" } }), axis());
+  const side = h("div", { class: "guide-side" }, h("div", { class: "guide-info", data: { ui: "guide-info" } }));
+  const top = h("div", { class: "guide-top" }, previewBox(), side);
+  // The Guide grid carries the search and the group pills under the programme; the list keeps them above it.
+  if (m === "timeline") side.append(els.bar);
+  else els.head.after(els.bar);
+  const head = h("div", { class: "guide-head" }, top, axis());
+  // A playing preview's video moves into the new head in the same task, so a rebuild keeps it playing.
   els.body.replaceChildren(h("div", { class: "tl", data: { view: m } }, m === "timeline" ? head : null, list));
-  els.body.dataset.view = m;
+  els.body.dataset.view = $("live").dataset.view = m;
+  if (m !== "timeline") stopPreview();
   if (m === "timeline") paintTime();
   applyFilter();
 }
@@ -429,48 +624,6 @@ async function refresh() {
       list.querySelector(".live-head").after(errorState("Couldn't refresh the guide.", () => refresh()));
   }
 }
-// Admins reload the playlist and guides from the guide itself, e.g. after adding a channel.
-function reloadButton() {
-  const b = h("button", { class: "btn glass small fx", type: "button", data: { ui: "refresh-channels" } }, icon("refresh"), "Refresh channels");
-  on(b, async () => {
-    b.setAttribute("aria-busy", "true");
-    b.disabled = true;
-    try {
-      // A failed guide still updates the channels, so reload either way.
-      const failed = await api("/LiveTv/Refresh", "POST").then(() => false, () => true);
-      const data = await liveData();
-      // Decide at completion: focus the new button only if it still belongs there, never over a field the user moved to.
-      const stay = document.activeElement === b || document.activeElement === document.body;
-      renderLive(data, true);
-      if (stay) $("live").querySelector("[data-ui=refresh-channels]").focus({ preventScroll: true });
-      if (failed) throw Error("Couldn't refresh every channel source.");
-      message("Channels refreshed.");
-    } finally {
-      b.removeAttribute("aria-busy");
-      b.disabled = false;
-    }
-  });
-  return b;
-}
-function switcher() {
-  const pick = (v) => {
-    view = v;
-    try {
-      localStorage.setItem(VIEW_KEY, v);
-    } catch {
-      // Private mode: the choice lasts for this page only.
-    }
-    for (const b of box.children) b.setAttribute("aria-pressed", String(b.dataset.view === v));
-    renderBody();
-  };
-  const one = (v, text, glyph) => {
-    const b = h("button", { type: "button", class: "seg-btn fx", "aria-pressed": String(view === v), data: { ui: "live-view", view: v } }, icon(glyph), text);
-    b.addEventListener("click", () => pick(v));
-    return b;
-  };
-  const box = h("div", { class: "seg glass", role: "group", "aria-label": "Channel view" }, one("timeline", "Guide", "guide"), one("grid", "Grid", "grid"));
-  return box;
-}
 function pills() {
   const tags = [...new Set(channels.map(tag).filter(Boolean))];
   // The pills hide below two groups; a selection that no longer exists must not hide every channel.
@@ -481,16 +634,32 @@ function pills() {
     b.addEventListener("click", () => {
       group = g;
       applyFilter();
+      if (document.activeElement !== els.input) searching(!!term);
     });
+    b.addEventListener("keydown", pillKeys);
     return b;
   });
+}
+// Left and Right walk the pills; Down enters the channels, Up reaches the search field when it shows.
+function pillKeys(e) {
+  if (e.altKey || e.ctrlKey || e.metaKey || e.shiftKey) return;
+  const all = [...els.groups.children],
+    i = all.indexOf(e.currentTarget);
+  const to =
+    e.key === "ArrowRight" ? all[i + 1] : e.key === "ArrowLeft" ? all[i - 1] : e.key === "ArrowDown" ? firstStop() : e.key === "ArrowUp" && fieldShown() ? els.input : null;
+  if (!e.key.startsWith("Arrow")) return;
+  e.preventDefault();
+  e.stopPropagation();
+  if (!to) return;
+  to.focus({ preventScroll: true });
+  to.scrollIntoView({ block: "nearest", inline: "nearest" });
 }
 function filterBar() {
   const input = h("input", {
     type: "search",
     class: "live-filter-input",
-    placeholder: "Filter channels or shows…",
-    "aria-label": "Filter channels or shows",
+    placeholder: "Search channels and shows",
+    "aria-label": "Search Live TV",
     autocomplete: "off",
     autocapitalize: "off",
     spellcheck: "false",
@@ -500,15 +669,24 @@ function filterBar() {
   const clear = h("button", { type: "button", class: "live-filter-clear fx", "aria-label": "Clear filter", data: { ui: "live-filter-clear" }, hidden: true }, icon("x"));
   Object.assign(els, { input, clear });
   input.addEventListener("input", () => setTerm(input.value));
+  // On the Guide grid the field only shows while it has focus or a search term.
+  input.addEventListener("focus", () => searching(true));
+  // Focus first: the field stays open for the next search.
   clear.addEventListener("click", () => {
-    setTerm("");
     input.focus({ preventScroll: true });
+    setTerm("");
   });
   input.addEventListener("keydown", (e) => {
-    if (e.key === "Escape" && term) {
+    if (e.key === "Escape") {
+      // Escape clears the search first; a second press closes the field and returns to the guide.
       e.preventDefault();
       e.stopPropagation();
-      setTerm("");
+      if (term) return setTerm("");
+      const to = firstStop();
+      if (to) {
+        to.focus({ preventScroll: true });
+        to.scrollIntoView({ block: "nearest" });
+      } else input.blur();
     } else if (e.key === "ArrowDown" || e.key === "Enter") {
       const first = visible()[0];
       if (!first) return;
@@ -516,7 +694,7 @@ function filterBar() {
       e.stopPropagation();
       // Enter tunes the first match; Down enters the list, on the Guide grid at the block on now.
       if (e.key === "Enter") channelButton(first).click();
-      else (first.dataset.ui === "guide-row" ? blockAt(first, nowIn()) : first).focus();
+      else firstStop().focus();
     }
   });
   return h("div", { class: "live-filter" }, icon("search"), input, clear);
@@ -547,8 +725,7 @@ document.addEventListener(
     if (e.key === "/" && !typing) {
       e.preventDefault();
       e.stopPropagation();
-      els.input.focus({ preventScroll: true });
-      els.input.select();
+      openFilter();
     } else if (e.key === "Escape" && term && !typing) {
       e.stopPropagation();
       setTerm("");
@@ -560,44 +737,51 @@ wide.addEventListener("change", () => els.body?.isConnected && renderBody());
 // Four or six slots: the window changes length, so the grid repaints.
 roomy.addEventListener("change", () => els.body?.isConnected && mode() === "timeline" && paintTime());
 
-// `keep`: the admin reloaded the channels in place, so the filter they typed stays.
-export function renderLive(d, keep = false) {
-  keepFocus(() => paintLive(d, keep));
+export function renderLive(d) {
+  keepFocus(() => paintLive(d));
 }
-function paintLive(d, keep) {
+function paintLive(d) {
   channels = d.channels;
   index(d.programs, d.guide || []);
   share();
-  if (!keep) {
-    term = "";
-    group = "";
-  }
+  term = "";
+  group = "";
+  searching(false);
   offset = 0;
   info = null;
   els.groups = h("div", { class: "pills", role: "group", "aria-label": "Channel groups" }, pills());
   els.count = h("span", { class: "count", data: { ui: "live-count" } });
   els.none = h("p", { class: "empty", data: { ui: "live-no-match" }, text: "No matching channels.", hidden: true });
   els.body = h("div", { class: "live-body", data: { ui: "live-body" } });
-  const bar = h("div", { class: "live-bar" }, filterBar(), els.groups);
+  // Refreshing channels lives in the Admin portal; the guide keeps only what a viewer needs.
+  els.bar = h("div", { class: "live-bar" }, filterBar(), els.groups);
+  // An empty field closes once focus leaves the bar. A press on a pill keeps it open until the click lands,
+  // so the pills do not move under the pointer.
+  els.bar.addEventListener("focusout", (e) => {
+    if (!els.bar.contains(e.relatedTarget) && !els.bar.querySelector(":active")) searching(!!term);
+  });
   els.input.value = term;
-  const head = h(
+  const head = (els.head = h(
     "header",
     { class: "live-head" },
     h("div", { class: "live-title" }, h("h1", { class: "page-title", text: "Live TV" }), els.count),
-    h("div", { class: "live-tools" }, switcher(), session.admin ? reloadButton() : null),
-  );
+  ));
   const empty = h("p", {
     class: "empty",
     data: { ui: "empty" },
     text: session.admin ? "No channels. Check the tuner on the server." : "No channels available.",
   });
   els.groups.hidden = !els.groups.children.length;
+  delete $("live").dataset.view;
   $("live").replaceChildren(
     head,
-    ...(channels.length ? [bar, els.body, els.none] : [empty]),
+    ...(channels.length ? [els.bar, els.body, els.none] : [empty]),
   );
+  if (!channels.length) stopPreview();
   if (channels.length) {
     els.body.addEventListener("keydown", listKeys);
+    els.body.addEventListener("wheel", (e) => mode() === "timeline" && e.target.closest?.(".tl") && wheel(e), { passive: false });
+    for (const type of ["focusout", "pointerout"]) els.body.addEventListener(type, leavePreview);
     // Focus and hover both show their programme above the grid.
     for (const type of ["focusin", "pointerover"])
       els.body.addEventListener(type, (e) => {

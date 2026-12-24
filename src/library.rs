@@ -1007,7 +1007,7 @@ fn aspect(root: &Path, art: &Path, p: &Path) -> Option<f64> {
         .ok()?
         .into_dimensions()
         .ok()?;
-    (h > 0).then(|| w as f64 / h as f64)
+    (h > 0).then_some(w as f64 / h as f64)
 }
 // The root that holds an image: the library root or the artwork directory.
 fn image_root<'a>(root: &'a Path, art: &'a Path, file: &Path) -> &'a Path {

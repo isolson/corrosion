@@ -10,6 +10,8 @@ Bottom line: `clients/apple/` holds one SwiftUI codebase with three app targets 
 | `clients/apple/project.yml` | XcodeGen spec: `Corrosion TV` (tvOS 26), `Corrosion` (iOS 26) + `CorrosionWidget` (WidgetKit Up Next extension), `Corrosion Mac` (macOS 26) | `xcodegen generate`, then Xcode | Xcode builds tvOS, iOS, widget and macOS targets |
 | `clients/android-tv/` | Gradle Kotlin DSL, Compose for TV (`androidx.tv:tv-material`), Media3 ExoPlayer, Jetpack `WindowManager` for fold postures | `./gradlew assembleDebug` | `./gradlew testDebugUnitTest` with MockWebServer |
 
+The iOS and macOS targets share `clients/apple/AppIcon.icon`. Icon Composer lists the paint above the steel, with a charcoal background fill. Both foreground groups shift right 41 points on a 1024-point canvas. The tvOS Home Screen and App Store stacks use the same offset relative to icon height. Keep their backgrounds fixed.
+
 Client names sent in the `MediaBrowser` header: `Corrosion tvOS`, `Corrosion iOS`, `Corrosion macOS`, `Corrosion Android TV`.
 
 Minimum OS is 26 on every Apple platform (operator decision, 2026-12-20), so Liquid Glass (`glassEffect`) is used directly with no availability fallbacks.

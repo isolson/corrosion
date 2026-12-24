@@ -1,0 +1,56 @@
+{
+  "fill": {
+    "solid": "srgb:0.03922,0.04314,0.05098,1.00000"
+  },
+  "groups": [
+    {
+      "layers": [
+        {
+          "image-name": "Paint.png",
+          "name": "Weathered paint",
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              41,
+              0
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.12
+      },
+      "translucency": {
+        "enabled": true,
+        "value": 0.12
+      }
+    },
+    {
+      "layers": [
+        {
+          "image-name": "Steel.png",
+          "name": "Rusted steel",
+          "position": {
+            "scale": 1,
+            "translation-in-points": [
+              41,
+              0
+            ]
+          }
+        }
+      ],
+      "shadow": {
+        "kind": "neutral",
+        "opacity": 0.45
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0.5
+      }
+    }
+  ],
+  "supported-platforms": {
+    "squares": "shared"
+  }
+}

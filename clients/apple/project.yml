@@ -63,7 +63,7 @@ targets:
     type: application
     scheme: {}
     platform: iOS
-    sources: [Apps/iOS, Apps/Shared]
+    sources: [Apps/iOS, Apps/Shared, AppIcon.icon]
     dependencies:
       - package: Corrosion
         product: CorrosionUI
@@ -150,7 +150,7 @@ targets:
     type: application
     scheme: {}
     platform: macOS
-    sources: [Apps/macOS, Apps/Shared]
+    sources: [Apps/macOS, Apps/Shared, AppIcon.icon]
     dependencies:
       - package: Corrosion
         product: CorrosionUI

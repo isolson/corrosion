@@ -1,6 +1,6 @@
 use super::*;
 use chrono::{DateTime, Utc};
-use rand::{Rng, rngs::OsRng};
+use rand::{RngExt, rand_core::UnwrapErr, rngs::SysRng};
 use subtle::ConstantTimeEq;
 
 #[derive(Clone, Copy, Serialize, Deserialize, PartialEq, Default)]
@@ -100,7 +100,7 @@ fn password() -> String {
         if i > 0 && i % 3 == 0 {
             out.push('-');
         }
-        out.push(ALPHABET[OsRng.gen_range(0..ALPHABET.len())] as char);
+        out.push(ALPHABET[UnwrapErr(SysRng).random_range(0..ALPHABET.len())] as char);
     }
     out
 }

@@ -38,7 +38,15 @@ fn id() -> String {
     Uuid::new_v4().simple().to_string()
 }
 fn hash(s: &str) -> String {
-    format!("{:x}", Sha256::digest(s))
+    hash_bytes(s.as_bytes())
+}
+fn hash_bytes(input: &[u8]) -> String {
+    use std::fmt::Write;
+    let mut hex = String::with_capacity(64);
+    for byte in Sha256::digest(input) {
+        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    hex
 }
 fn ok(v: V) -> Result {
     Ok(Json(v).into_response())
@@ -1178,10 +1186,7 @@ static TAGS: std::sync::LazyLock<Map<&'static str, String>> = std::sync::LazyLoc
         .filter_map(|f| {
             Some((
                 f.path().to_str()?,
-                format!(
-                    "\"{}\"",
-                    &format!("{:x}", Sha256::digest(f.contents()))[..16]
-                ),
+                format!("\"{}\"", &hash_bytes(f.contents())[..16]),
             ))
         })
         .collect()

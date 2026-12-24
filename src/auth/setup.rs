@@ -1,6 +1,6 @@
 // First-boot admin setup code. It exists only while the admin has no passkey.
 use super::*;
-use rand::{Rng, rngs::OsRng};
+use rand::{RngExt, rand_core::UnwrapErr, rngs::SysRng};
 use subtle::ConstantTimeEq;
 
 const ALPHABET: &[u8; 32] = b"ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
@@ -43,7 +43,7 @@ impl Db {
             return Err(DENY);
         }
         let raw: String = (0..10)
-            .map(|_| ALPHABET[OsRng.gen_range(0..ALPHABET.len())] as char)
+            .map(|_| ALPHABET[UnwrapErr(SysRng).random_range(0..ALPHABET.len())] as char)
             .collect();
         self.setup_code = Some(SetupCode {
             hash: hash(&raw),

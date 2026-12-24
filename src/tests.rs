@@ -1560,3 +1560,11 @@ async fn large_lists_are_capped_and_show_routes_read_only_their_series() {
         [json!(mid), json!(other)]
     );
 }
+
+#[test]
+fn sha256_ids_preserve_lowercase_hex_and_leading_zeroes() {
+    assert_eq!(
+        hash("abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+}

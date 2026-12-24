@@ -179,7 +179,7 @@ pub fn run(a: &App, path: &str, metadata_dir: Option<&Path>) -> Result<Report> {
                     r.get::<_, String>(0)?,
                     r.get::<_, Option<String>>(1)?,
                     r.get::<_, bool>(2)?,
-                    r.get::<_, u64>(3)?,
+                    r.get::<_, i64>(3)?,
                     r.get::<_, bool>(4)?,
                     r.get::<_, Option<String>>(5)?,
                     r.get::<_, Option<String>>(6)?,
@@ -188,6 +188,7 @@ pub fn run(a: &App, path: &str, metadata_dir: Option<&Path>) -> Result<Report> {
             .map_err(|_| BAD)?;
         for row in rows {
             let (src, path, played, ticks, favorite, last, kind) = row.map_err(|_| BAD)?;
+            let ticks = u64::try_from(ticks).map_err(|_| BAD)?;
             let kind = kind
                 .as_deref()
                 .and_then(|s| s.rsplit('.').next())
@@ -306,9 +307,6 @@ fn blurhash_valid(h: &str) -> bool {
     (6..=128).contains(&h.len())
         && h.bytes()
             .all(|b| b.is_ascii_alphanumeric() || b"#$%*+,-.:;=?@[]^_{|}~".contains(&b))
-}
-fn hash_bytes(b: &[u8]) -> String {
-    format!("{:x}", Sha256::digest(b))
 }
 // Private artwork directory. A symlink or file in its place is never used.
 fn art_dir(state: &Path) -> Option<PathBuf> {

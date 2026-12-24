@@ -10,7 +10,7 @@ function message(text, error = false) {
   if (text && !error) toastTimer = setTimeout(() => message(""), 4000);
 }
 $("message").addEventListener("click", () => message(""));
-async function api(path, method = "GET", data, headers = {}) {
+async function api(path, method = "GET", data, headers = {}, signal) {
   const res = await fetch(path, {
     method,
     headers: {
@@ -20,6 +20,7 @@ async function api(path, method = "GET", data, headers = {}) {
       ...headers,
     },
     body: JSON.stringify(data),
+    signal,
   });
   if (!res.ok) {
     const err = Error(

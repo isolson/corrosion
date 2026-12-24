@@ -18,13 +18,24 @@ struct MacShell: View {
                         }
                     }
                 }.padding(.vertical, 12)
-                Group {
-                    switch remote.page {
-                    case .movies: HomeView(tab: .movies, account: account)
-                    case .shows: HomeView(tab: .shows, account: account)
-                    case .live: LiveGuideView(account: account)
-                    case .search: SearchView(account: account)
-                    case .settings: SettingsView(account: account)
+                ZStack {
+                    if remote.visited.contains(.movies) {
+                        HomeView(tab: .movies, account: account)
+                            .macTabActive(remote.page == .movies)
+                    }
+                    if remote.visited.contains(.shows) {
+                        HomeView(tab: .shows, account: account)
+                            .macTabActive(remote.page == .shows)
+                    }
+                    if account.user.policy.enableLiveTvAccess && remote.visited.contains(.live) {
+                        LiveGuideView(account: account)
+                            .macTabActive(remote.page == .live)
+                    }
+                    if remote.page == .search {
+                        SearchView(account: account)
+                    }
+                    if remote.page == .settings {
+                        SettingsView(account: account)
                     }
                 }.id(remote.homeID)
             }
@@ -45,6 +56,9 @@ struct MacShell: View {
         .onAppear {
             remote.playback = playback
             remote.startObservingExternalDisplay()
+        }
+        .onChange(of: remote.page) { _, _ in
+            Task { @MainActor in remote.focusDefault() }
         }
         .onChange(of: remote.active) { _, active in
             if active { remote.notifyCouchActive() }
@@ -76,18 +90,36 @@ struct MacShell: View {
     }
 }
 
+private extension View {
+    func macTabActive(_ active: Bool) -> some View {
+        opacity(active ? 1 : 0)
+            .allowsHitTesting(active)
+            .disabled(!active)
+            .accessibilityHidden(!active)
+            .environment(\.isTabActive, active)
+            .zIndex(active ? 1 : 0)
+    }
+}
+
 struct RemoteNavigation: ViewModifier {
     @Environment(\.couch) var remote
     @Binding var path: NavigationPath
-    func body(content: Content) -> some View {
-        content.onAppear {
-            remote?.pop = {
-                guard !path.isEmpty else { return false }
-                path.removeLast()
-                return true
-            }
+    var page: CouchRemote.Page? = nil
+
+    private func bindPop() {
+        guard page == nil || remote?.page == page else { return }
+        remote?.pop = {
+            guard !path.isEmpty else { return false }
+            path.removeLast()
+            return true
         }
+    }
+
+    func body(content: Content) -> some View {
+        content.onAppear { bindPop() }
+        .onChange(of: remote?.page) { _, _ in bindPop() }
         .onChange(of: path.count) { _, _ in
+            guard page == nil || remote?.page == page else { return }
             remote?.cancelInput()
             Task { @MainActor in remote?.focusDefault() }
         }

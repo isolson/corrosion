@@ -353,8 +353,8 @@ $("usersSearch").addEventListener("input", () => {
   usersTimer = setTimeout(() => loadUsers(true).catch((err) => message(err.message, true)), 150);
 });
 on($("usersMore"), () => loadUsers(false));
-export async function accountData() {
-  return api("/account");
+export async function accountData(_, signal) {
+  return api("/account", "GET", undefined, {}, signal);
 }
 export async function renderAccount(d) {
   const { User } = d;

@@ -200,6 +200,7 @@ struct LiveGuideView: View {
     @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
     @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.isTabActive) private var isTabActive
 
     init(account: SessionModel.Account) {
         self.account = account
@@ -243,23 +244,14 @@ struct LiveGuideView: View {
             .hideNavigationBar()
         }
         #if os(macOS)
-        .onAppear {
-            remote?.attach($model.query)
-            weak let couchRemote = remote
-            remote?.clearFilter = {
-                // The couch guide steps back through the search, then the category; the cards clear both at once.
-                if couchRemote?.couchLayout == true { return model.backStep() }
-                guard !model.query.isEmpty || model.group != nil else { return false }
-                model.clearFilter()
-                return true
-            }
-        }
+        .onAppear { bindLiveRemote() }
+        .onChange(of: remote?.page) { _, _ in bindLiveRemote() }
         #endif
         .onReceive(NotificationCenter.default.publisher(for: LiveModel.channelsRefreshed)) { _ in
             Task { await model.reloadChannels() }
         }
-        .task(id: scenePhase) {
-            guard scenePhase != .background else { return }
+        .task(id: isTabActive && scenePhase != .background) {
+            guard isTabActive, scenePhase != .background else { return }
             while !Task.isCancelled {
                 await model.refresh()
                 if let error = model.failure as? CorrosionError, error == .unauthorized {
@@ -270,6 +262,20 @@ struct LiveGuideView: View {
             }
         }
     }
+
+    #if os(macOS)
+    private func bindLiveRemote() {
+        guard remote?.page == .live else { return }
+        remote?.attach($model.query)
+        weak let couchRemote = remote
+        remote?.clearFilter = {
+            if couchRemote?.couchLayout == true { return model.backStep() }
+            guard !model.query.isEmpty || model.group != nil else { return false }
+            model.clearFilter()
+            return true
+        }
+    }
+    #endif
 
     /// The channel cards: loading, empty and error states everywhere, and the guide on iPhone, iPad and a Mac window.
     private var cards: some View {

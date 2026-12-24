@@ -234,6 +234,16 @@ export function blurPixels(hash, w, h) {
   return px;
 }
 export const blurFor = (item, kind, tag) => item?.ImageBlurHashes?.[kind]?.[tag];
+const blurCache = new Map();
+function cachedBlurPixels(hash, w, h) {
+  if (typeof hash !== "string") return null;
+  const key = w + "x" + h + ":" + hash;
+  if (blurCache.has(key)) return blurCache.get(key);
+  const px = blurPixels(hash, w, h);
+  if (blurCache.size >= 512) blurCache.delete(blurCache.keys().next().value);
+  blurCache.set(key, px);
+  return px;
+}
 // Draws the hash into a tiny <canvas> that the stylesheet scales up (`wide` picks 20×12 over 16×16).
 // A canvas needs no URL, so the `default-src 'self'` CSP that blocks `data:` images does not apply.
 // Returns false, and adds nothing, when the hash is missing or malformed.
@@ -241,7 +251,7 @@ export function paintBlur(el, hash, wide = false) {
   el.querySelector(":scope > canvas.blur")?.remove();
   const [w, h] = wide ? [20, 12] : [16, 16];
   try {
-    const px = blurPixels(hash, w, h);
+    const px = cachedBlurPixels(hash, w, h);
     if (!px) return false;
     const canvas = Object.assign(document.createElement("canvas"), { width: w, height: h, className: "blur" });
     canvas.setAttribute("aria-hidden", "true");
@@ -252,6 +262,28 @@ export function paintBlur(el, hash, wide = false) {
     return false;
   }
 }
+const pendingBlur = new WeakMap();
+const blurObserver =
+  typeof IntersectionObserver === "function"
+    ? new IntersectionObserver(
+        (entries) => {
+          for (const entry of entries) {
+            if (!entry.isIntersecting) continue;
+            const el = entry.target;
+            blurObserver.unobserve(el);
+            const job = pendingBlur.get(el);
+            if (!job) continue;
+            pendingBlur.delete(el);
+            if (!el.isConnected || (job.img.complete && job.img.naturalWidth)) continue;
+            if (paintBlur(el, job.hash, job.wide)) {
+              el.classList.add("blurred");
+              if (job.img.complete && job.img.naturalWidth) job.img.classList.add("loaded");
+            }
+          }
+        },
+        { rootMargin: "200px" },
+      )
+    : null;
 
 // First available kind for the item. Episodes fall back to their series artwork.
 export function pick(item, kinds) {
@@ -274,6 +306,8 @@ export function art(item, kinds, width, className = "art", eager = false) {
   const wrap = h("span", { class: className, data: { ui: "card-art" } });
   const src = pick(item, kinds);
   const tile = () => {
+    pendingBlur.delete(wrap);
+    blurObserver?.unobserve(wrap);
     wrap.classList.remove("blurred");
     wrap.replaceChildren(h("b", { text: (item.Name || "?").slice(0, 1) }));
   };
@@ -286,11 +320,23 @@ export function art(item, kinds, width, className = "art", eager = false) {
       src: imageUrl(src.id, src.kind, width, src.tag),
     });
     img.addEventListener("error", tile, { once: true });
-    if (paintBlur(wrap, blurFor(item, src.kind, src.tag), src.kind !== "Primary")) {
-      wrap.classList.add("blurred");
-      const ready = () => img.classList.add("loaded");
+    const hash = blurFor(item, src.kind, src.tag);
+    if (hash) {
+      const ready = () => {
+        pendingBlur.delete(wrap);
+        blurObserver?.unobserve(wrap);
+        img.classList.add("loaded");
+      };
       img.addEventListener("load", ready, { once: true });
-      if (img.complete && img.naturalWidth) ready();
+      if (eager || !blurObserver) {
+        if (paintBlur(wrap, hash, src.kind !== "Primary")) {
+          wrap.classList.add("blurred");
+          if (img.complete && img.naturalWidth) ready();
+        }
+      } else if (!(img.complete && img.naturalWidth)) {
+        pendingBlur.set(wrap, { hash, wide: src.kind !== "Primary", img });
+        blurObserver.observe(wrap);
+      }
     }
     wrap.append(img);
   }
@@ -316,23 +362,65 @@ function release() {
   el.setAttribute("data-spring", "");
   el._spring = setTimeout(() => el.removeAttribute("data-spring"), 480);
 }
+let tiltCard = null,
+  tiltRect = null,
+  tiltFrame = 0,
+  tiltX = 0,
+  tiltY = 0;
+function clearTiltRect() {
+  tiltRect = null;
+}
+function clearCardTilt(card) {
+  if (!card) return;
+  delete card.dataset.tilting;
+  for (const p of ["--rx", "--ry", "--px", "--py"])
+    card.style.removeProperty(p);
+}
+function resetTilt() {
+  if (tiltFrame) (cancelAnimationFrame(tiltFrame), (tiltFrame = 0));
+  clearCardTilt(tiltCard);
+  tiltCard = null;
+  tiltRect = null;
+}
+function applyTilt() {
+  tiltFrame = 0;
+  if (!tiltCard || !tiltCard.isConnected) {
+    tiltCard = null;
+    tiltRect = null;
+    return;
+  }
+  const r = (tiltRect ||= tiltCard.getBoundingClientRect());
+  if (!r.width || !r.height) return;
+  const x = (tiltX - r.left) / r.width - 0.5,
+    y = (tiltY - r.top) / r.height - 0.5;
+  tiltCard.dataset.tilting = "";
+  tiltCard.style.setProperty("--ry", (x * 12).toFixed(2) + "deg");
+  tiltCard.style.setProperty("--rx", (-y * 12).toFixed(2) + "deg");
+  tiltCard.style.setProperty("--px", (-x * 2).toFixed(2) + "%");
+  tiltCard.style.setProperty("--py", (-y * 2).toFixed(2) + "%");
+}
 function tilt(e) {
   if (e.pointerType !== "mouse" || !motionOK()) return;
   const card = e.target.closest?.(".card");
   if (!card) return;
-  const r = card.getBoundingClientRect();
-  const x = (e.clientX - r.left) / r.width - 0.5,
-    y = (e.clientY - r.top) / r.height - 0.5;
-  card.style.setProperty("--ry", (x * 12).toFixed(2) + "deg");
-  card.style.setProperty("--rx", (-y * 12).toFixed(2) + "deg");
-  card.style.setProperty("--px", (-x * 2).toFixed(2) + "%");
-  card.style.setProperty("--py", (-y * 2).toFixed(2) + "%");
+  if (card !== tiltCard) {
+    clearCardTilt(tiltCard);
+    tiltCard = card;
+    tiltRect = null;
+  }
+  tiltX = e.clientX;
+  tiltY = e.clientY;
+  if (!tiltFrame) tiltFrame = requestAnimationFrame(applyTilt);
 }
 function untilt(e) {
   const card = e.target.closest?.(".card");
   if (!card || card.contains(e.relatedTarget)) return;
-  for (const p of ["--rx", "--ry", "--px", "--py"])
-    card.style.removeProperty(p);
+  if (card === tiltCard) {
+    if (tiltFrame) (cancelAnimationFrame(tiltFrame), (tiltFrame = 0));
+    tiltCard = null;
+    tiltRect = null;
+  }
+  clearCardTilt(card);
 }
 
 // ---- D-pad / arrow focus between rails and lists ----
@@ -428,6 +516,10 @@ export function initFx() {
   );
   document.addEventListener("pointermove", tilt, { passive: true });
   document.addEventListener("pointerout", untilt, { passive: true });
+  document.addEventListener("pointercancel", resetTilt, { passive: true });
+  window.addEventListener("blur", resetTilt);
+  document.addEventListener("scroll", clearTiltRect, { passive: true, capture: true });
+  window.addEventListener("resize", clearTiltRect, { passive: true });
   document.addEventListener("keydown", arrows);
   // Hide the cursor on a TV-sized screen after 3 s without pointer movement.
   let idle;
@@ -446,13 +538,21 @@ export function initFx() {
 }
 
 // View transition wrapper. `name` selects the CSS profile (html[data-vt=name]).
+let activeVT = null,
+  vtId = 0;
+export function skipTransition() {
+  activeVT?.skipTransition?.();
+  activeVT = null;
+}
 export async function transition(update, name = "tab") {
   if (!document.startViewTransition || !motionOK()) {
     await update();
     return;
   }
+  const id = ++vtId;
   document.documentElement.dataset.vt = name;
   const t = document.startViewTransition(update);
+  activeVT = t;
   // A newer navigation skips this transition; its `ready` promise then rejects unhandled.
   t.ready.catch(() => {});
   try {
@@ -460,7 +560,10 @@ export async function transition(update, name = "tab") {
   } catch {
     /* a skipped transition still ran update */
   }
-  delete document.documentElement.dataset.vt;
+  if (id === vtId) {
+    activeVT = null;
+    delete document.documentElement.dataset.vt;
+  }
 }
 
 // Inline error row (never a modal): glyph, one sentence and a Retry pill where the content would be.

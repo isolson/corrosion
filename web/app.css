@@ -792,10 +792,23 @@ h1.logo img {
   width: 100%;
   height: 100%;
   object-fit: cover;
-  transform: translate(var(--px, 0%), var(--py, 0%)) scale(1.05);
+  transform: scale(1.05);
   transition:
     transform 140ms ease-out,
     filter 220ms var(--ease);
+}
+.card:hover .art img,
+.card:focus-visible .art img,
+.card[data-tilting] .art img {
+  transform: translate3d(var(--px, 0%), var(--py, 0%), 0) scale(1.05);
+}
+.card:hover .art,
+.card:focus-visible .art,
+.card:hover::after,
+.card:focus-visible::after,
+.card:hover .art img,
+.card:focus-visible .art img {
+  will-change: transform;
 }
 .card:hover .art img,
 .card:focus-visible .art img {
@@ -837,6 +850,17 @@ h1.logo img {
 .card.fx:hover::after,
 .card.fx:focus-visible::after {
   transition-duration: 220ms;
+}
+.card.fx[data-tilting] .art,
+.card.fx[data-tilting]::after {
+  transition-duration: 60ms;
+  transition-timing-function: linear;
+}
+.card.fx[data-tilting] .art img {
+  transition:
+    opacity 240ms var(--ease),
+    transform 60ms linear,
+    filter 220ms var(--ease);
 }
 .card.fx[data-down] .art,
 .card.fx[data-down]::after {

@@ -150,7 +150,7 @@ async function routeGuide(page, m) {
 }
 
 async function regressions({ browser, origin, state, vodOnly }) {
-  const open = async (width, setup) => {
+  const open = async (width, setup, waitUntil = "load") => {
     const context = await browser.newContext({
       viewport: { width, height: 900 },
       storageState: state,
@@ -169,7 +169,7 @@ async function regressions({ browser, origin, state, vodOnly }) {
       route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort(),
     );
     await setup?.(page, seen);
-    await page.goto(origin);
+    await page.goto(origin, { waitUntil });
     await page.locator("#grid").waitFor();
     return { page, seen, close: () => context.close() };
   };
@@ -270,9 +270,13 @@ async function regressions({ browser, origin, state, vodOnly }) {
 
   // Mocked library: mixed hero, hostile BlurHashes, viewport widths, A–Z and Load more.
   for (const [width, hero, poster] of [[1920, 1920, 480], [390, 780, 280]]) {
+    let releaseImage;
+    const imageGate = new Promise((resolve) => (releaseImage = resolve));
     const mock = await open(width, async (page, seen) => {
-      await page.route("**/Items/*/Images/**", (route) => {
-        seen.images.push(route.request().url());
+      await page.route("**/Items/*/Images/**", async (route) => {
+        const url = route.request().url();
+        seen.images.push(url);
+        if (new URL(url).pathname.includes("/mock004/Images/Primary")) await imageGate;
         return route.fulfill({ body: PNG, contentType: "image/png" });
       });
       await page.route(
@@ -295,9 +299,20 @@ async function regressions({ browser, origin, state, vodOnly }) {
           });
         },
       );
-    });
+    }, "domcontentloaded");
     const { page, seen } = mock;
     await page.locator("#grid [data-ui=card]").first().waitFor();
+    // A slow, valid image paints its placeholder on intersection. Fast loads can skip it entirely.
+    const slow = page.locator('#grid [data-id="mock004"] .art');
+    try {
+      await slow.scrollIntoViewIfNeeded();
+      await slow.locator("canvas.blur").waitFor({ state: "attached" });
+      const painted = await page.locator("#grid .art canvas.blur").count();
+      assert.ok(painted > 0 && painted < 60, "blurhash painted " + painted);
+    } finally {
+      releaseImage();
+    }
+    await page.evaluate(() => scrollTo(0, 0));
     const dots = await page.locator(".dot").evaluateAll((d) => d.map((x) => x.ariaLabel));
     assert.ok(dots.some((d) => /Movie/.test(d)) && dots.some((d) => /Show/.test(d)), "hero is not mixed: " + dots);
     await page.waitForTimeout(300);
@@ -305,9 +320,6 @@ async function regressions({ browser, origin, state, vodOnly }) {
     assert.ok(widths("Backdrop").includes(String(hero)), "hero width " + widths("Backdrop"));
     assert.ok(widths("Primary").every((w) => w === String(poster)) && widths("Primary").length, "poster width " + widths("Primary"));
     assert.ok(seen.images.every((u) => /format=jpg/.test(u) && /tag=/.test(u)));
-    // The valid hash paints before the JPEG; malformed ones leave the tile alone.
-    const painted = await page.locator("#grid .art").evaluateAll((a) => a.filter((x) => x.querySelector(":scope > canvas.blur")).length);
-    assert.ok(painted > 0 && painted < 60, "blurhash painted " + painted);
     if (width === 1920) {
       // Genre shelves: A to Z, three titles at least, every title in each of its genres, and no shelf opens
       // on a card already shown in the first six of Recently Added, Up Next or an earlier shelf.
@@ -2406,6 +2418,7 @@ async function test() {
     // Advancing playback clears a spinner left from a stall that never fired "playing".
     await page.evaluate(() => (document.getElementById("player").dataset.loading = ""));
     await page.waitForFunction(() => !("loading" in document.getElementById("player").dataset));
+    assert.ok(await page.locator("#player .now-logo").isHidden(), "VOD player hides .now-logo");
     // A media error after playback starts reopens the stream at the same spot instead of failing.
     const before = await page.evaluate(() => {
       const v = document.querySelector("video");

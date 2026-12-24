@@ -205,6 +205,11 @@ private struct FullBleedHorizontalScrollModifier: ViewModifier {
 }
 #endif
 
+extension EnvironmentValues {
+    /// True when the enclosing tab is currently visible. Inactive tabs pause polling and carousels.
+    @Entry var isTabActive = true
+}
+
 extension View {
     /// Applies `Theme.safeInset` (or a custom horizontal inset) plus any captured horizontal
     /// safe-area insets from a full-bleed scroll container.

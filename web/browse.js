@@ -202,7 +202,7 @@ const fullLists = new Map();
 // Page `start` of a tab's listing. The server filters and sorts when it can (`NameStartsWith`,
 // `NameLessThan`, `SortBy`); a server that ignores the name filter returns the whole library, which
 // is detected from the count and answered from one cached, client-filtered copy instead.
-async function listing(type, v, start) {
+async function listing(type, v, start, signal) {
   const q = [
     "IncludeItemTypes=" + type,
     v.sort === "az" || v.letter ? "SortBy=SortName" : "SortBy=DateCreated&SortOrder=Descending",
@@ -211,7 +211,7 @@ async function listing(type, v, start) {
   ];
   if (v.letter === "#") q.push("NameLessThan=A");
   else if (v.letter) q.push("NameStartsWith=" + encodeURIComponent(v.letter));
-  const r = await api(libraryUrl() + "&" + q.join("&"));
+  const r = await api(libraryUrl() + "&" + q.join("&"), "GET", undefined, {}, signal);
   const items = paged(r).filter((i) => !i.IsFolder || i.Type === "Series");
   const total = r.TotalRecordCount ?? items.length;
   const ignored = v.letter && total >= v.total;
@@ -234,10 +234,10 @@ async function listing(type, v, start) {
 // with the day, so every client gets the same 300 titles all day; servers without `Seed` ignore it. A failed
 // fetch keeps the last sample.
 const samples = new Map();
-async function sample(type, day) {
+async function sample(type, day, signal) {
   const kept = samples.get(type);
   if (kept?.day === day) return kept.items;
-  const r = await api(libraryUrl() + "&IncludeItemTypes=" + type + "&SortBy=Random&Seed=" + day + "&Limit=300").catch(() => null);
+  const r = await api(libraryUrl() + "&IncludeItemTypes=" + type + "&SortBy=Random&Seed=" + day + "&Limit=300", "GET", undefined, {}, signal).catch(() => null);
   if (!r) return kept?.items || [];
   const items = titles(paged(r));
   samples.set(type, { day, items });
@@ -246,7 +246,7 @@ async function sample(type, day) {
 // What sat above the genre shelves when they were first built today, per tab. Kept for the day, as the Apple
 // clients do, so watching a title (which puts it in Up Next) does not move it within its genre row on return.
 const shownFirst = new Map();
-export async function homeData(tab) {
+export async function homeData(tab, signal) {
   const type = tab === "Series" ? "Series" : "Movie";
   fullLists.clear();
   // The sort survives a tab visit; a jump letter does not (tapping the tab starts from the top).
@@ -254,12 +254,12 @@ export async function homeData(tab) {
   views.set(type, v);
   const day = dayKey();
   const [page, pool, latest, resume, next, random] = await Promise.all([
-    listing(type, v, 0),
-    api(libraryUrl() + "&SortBy=SortName&IncludeItemTypes=Movie,Series"),
-    api("/Items/Latest?Limit=20&IncludeItemTypes=Movie"),
-    api("/UserItems/Resume"),
-    type === "Series" ? api("/Shows/NextUp") : null,
-    sample(type, day),
+    listing(type, v, 0, signal),
+    api(libraryUrl() + "&SortBy=Random&Seed=" + day + "&IncludeItemTypes=Movie,Series&Limit=100", "GET", undefined, {}, signal),
+    api("/Items/Latest?Limit=20&IncludeItemTypes=Movie", "GET", undefined, {}, signal),
+    api("/UserItems/Resume", "GET", undefined, {}, signal),
+    type === "Series" ? api("/Shows/NextUp", "GET", undefined, {}, signal) : null,
+    sample(type, day, signal),
   ]);
   v.total = page.total;
   const wanted = type === "Series" ? "Episode" : "Movie";
@@ -275,10 +275,17 @@ export async function homeData(tab) {
     ...paged(resume),
     ...(type === "Series" ? started : []),
   ].filter((i) => i.Type === wanted && !seen.has(i.Id) && seen.add(i.Id));
-  const backdrops = paged(pool).filter(
-    (i) => (!i.IsFolder || i.Type === "Series") && i.ImageTags?.Backdrop && !percent(i),
+  const latestItems = paged(latest);
+  const backdropSeen = new Set();
+  const backdrops = [...paged(pool), ...latestItems].filter(
+    (i) =>
+      (!i.IsFolder || i.Type === "Series") &&
+      i.ImageTags?.Backdrop &&
+      !percent(i) &&
+      !backdropSeen.has(i.Id) &&
+      backdropSeen.add(i.Id),
   );
-  const featured = pickFeatured(backdrops, paged(latest), day);
+  const featured = pickFeatured(backdrops, latestItems, day);
   // Genre shelves draw on the daily sample plus the first page, and open on titles not shown above them.
   const ids = new Set();
   const source = [...random, ...page.items].filter((i) => !ids.has(i.Id) && ids.add(i.Id));

@@ -128,11 +128,11 @@ function reveal(item, isLive, context) {
   q(".now-title").textContent = item.Name;
   q(".now-sub").textContent = context;
   q(".live-pill").hidden = !isLive;
-  q(".now-logo").classList.toggle("channel", isLive);
-  q(".now-logo").replaceChildren(
-    isLive
-      ? channelLogo(item, "hud-logo", { ui: "hud-logo" })
-      : h("img", { src: "/mark.svg", alt: "", width: 24, height: 24 }),
+  const logo = q(".now-logo");
+  logo.hidden = !isLive;
+  logo.classList.toggle("channel", isLive);
+  logo.replaceChildren(
+    ...(isLive ? [channelLogo(item, "hud-logo", { ui: "hud-logo" })] : []),
   );
   player.toggleAttribute("data-live", isLive);
   q("[data-act=ch-last]").hidden = !lastId;
@@ -825,8 +825,10 @@ function paintDeck(item, isLive, context) {
   q("[data-ui=deck-sub]").textContent = context;
   q("[data-ui=deck-live]").hidden = !isLive;
   q("[data-deck=ch-last]").hidden = !lastId;
-  q("[data-ui=deck-now-logo]").replaceChildren(
-    isLive ? channelLogo(item, "dr-logo", { ui: "deck-now-logo-img" }) : h("img", { src: "/mark.svg", alt: "", width: 24, height: 24 }),
+  const deckLogo = q("[data-ui=deck-now-logo]");
+  deckLogo.hidden = !isLive;
+  deckLogo.replaceChildren(
+    ...(isLive ? [channelLogo(item, "dr-logo", { ui: "deck-now-logo-img" })] : []),
   );
   if (deckOn()) renderDeck();
 }

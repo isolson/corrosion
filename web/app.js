@@ -1,5 +1,5 @@
 import { $, api, message, session } from "./api.js";
-import { errorState, initFx, transition } from "./ui.js";
+import { errorState, initFx, skipTransition, transition } from "./ui.js";
 import { homeData, renderHome } from "./browse.js";
 import { detailData, renderDetail } from "./detail.js";
 import { accountData, renderAccount, renderAdmin, setupOpen, showSetup, signIn } from "./account.js";
@@ -51,7 +51,7 @@ if (tabs.some((b) => b.dataset.tab === "Live")) {
   let liveMod, livePromise;
   const loadLive = () => (livePromise ||= import("./live.js").then((m) => (liveMod = m)));
   LOADERS.Live = [
-    async () => (await loadLive()).liveData(),
+    async (_, signal) => (await loadLive()).liveData(signal),
     (d) => liveMod.renderLive(d),
     "live",
   ];
@@ -64,7 +64,7 @@ function hideLive() {
 }
 let tab = "Movie",
   gen = 0,
-  loads = 0,
+  navAbort = null,
   returnTo = null,
   searchBack = null,
   placed = false;
@@ -77,11 +77,13 @@ const current = () => Object.keys(views).find((k) => !views[k].hidden);
 function indicator(instant) {
   const on = tabs.find((b) => b.getAttribute("aria-current") === "page" && b.closest("nav"));
   const ind = document.querySelector(".nav-ind");
+  const w = on ? on.offsetWidth : 0;
+  const x = w ? on.offsetLeft : 0;
   ind.classList.toggle("instant", !!instant);
-  ind.style.opacity = on ? "" : "0";
-  if (!on || !on.offsetWidth) return;
-  ind.style.width = on.offsetWidth + "px";
-  ind.style.transform = "translateX(" + on.offsetLeft + "px)";
+  ind.style.opacity = w ? "" : "0";
+  if (!w) return;
+  ind.style.width = w + "px";
+  ind.style.transform = "translateX(" + x + "px)";
 }
 // `remember: false` highlights a tab (or none) for a screen that is not a tab, e.g. Search.
 function setTab(t, remember = true) {
@@ -106,36 +108,46 @@ function libraryError(t) {
   row.classList.add("page-error");
   $("shelves").replaceChildren(row);
 }
+function cancelNav() {
+  navAbort?.abort();
+  navAbort = null;
+  $("stage").removeAttribute("aria-busy");
+  skipTransition();
+}
 async function navigate(t) {
   const g = ++gen;
+  const hadTab = placed;
+  cancelNav();
+  navAbort = new AbortController();
+  const { signal } = navAbort;
+  // Highlight optimistically so the pill moves right away; commit `tab` only on render.
+  setTab(t, false);
   const [load, render, view] = LOADERS[t];
-  // Answer the tap at once: a large library takes seconds to load.
-  const was = tab,
-    n = ++loads;
-  setTab(t);
   $("stage").setAttribute("aria-busy", "true");
   let data = null;
   try {
-    data = await load(t);
+    data = await load(t, signal);
   } catch (e) {
+    if (g !== gen || e?.name === "AbortError") return;
     // The library is the one screen that gets an inline error row; the others raise a toast.
     if (view !== "browse" || e.status === 401) {
-      if (g === gen) setTab(was);
+      if (hadTab) setTab(tab, false);
       throw e;
     }
   } finally {
-    if (n === loads) $("stage").removeAttribute("aria-busy");
+    if (navAbort?.signal === signal) $("stage").removeAttribute("aria-busy");
   }
   if (g !== gen) return;
   const fromOverlay = !views.detail.hidden || !views.connect.hidden || !views.search.hidden || !views.admin.hidden;
   leaveConnect();
   leaveSearch();
   closeInvite();
-  setTab(t);
   returnTo = null;
   if (location.hash) history.replaceState(null, "", location.pathname);
   await transition(
     () => {
+      if (g !== gen) return;
+      tab = t;
       if (data) render(data);
       else libraryError(t);
       show(view);
@@ -144,11 +156,13 @@ async function navigate(t) {
     fromOverlay ? "back" : "tab",
   );
   // Re-measure after the transition: the pill must not keep a position captured mid-transition.
-  indicator(true);
+  if (g === gen) indicator(true);
 }
 
 async function openItem(id, el, push = true) {
   const g = ++gen;
+  cancelNav();
+  if (placed) setTab(tab, false);
   const data = await detailData(id);
   if (g !== gen) return;
   const shared = el?.querySelector("[data-ui=card-art]") || null;
@@ -157,6 +171,7 @@ async function openItem(id, el, push = true) {
   if (shared) shared.style.viewTransitionName = "hero-art";
   let backdrop;
   await transition(() => {
+    if (g !== gen) return;
     if (shared) shared.style.viewTransitionName = "";
     renderDetail(data, !!shared);
     backdrop = $("detail").querySelector("[data-ui=detail-backdrop]");
@@ -195,6 +210,8 @@ async function openConnect(push = true, link = null) {
     return;
   }
   const g = ++gen;
+  cancelNav();
+  if (placed) setTab(tab, false);
   const data = await connectData();
   if (g !== gen) return;
   if (!returnTo) returnTo = { view: current(), y: scrollY };
@@ -202,6 +219,7 @@ async function openConnect(push = true, link = null) {
   if (push) history.pushState({ connect: true }, "", "#/connect");
   else if (location.hash !== "#/connect") history.replaceState(history.state, "", "#/connect");
   await transition(() => {
+    if (g !== gen) return;
     renderConnect(data);
     if (link) connectLink(link);
     setTab("Account");
@@ -229,12 +247,15 @@ async function openAdmin(push = true) {
   }
   if (!views.admin.hidden) return;
   const g = ++gen;
+  cancelNav();
+  if (placed) setTab(tab, false);
   const data = await accountData();
   if (g !== gen) return;
   if (!returnTo) returnTo = { view: current(), y: scrollY, tab };
   if (push) history.pushState({ admin: true }, "", "#/admin");
   else if (location.hash !== "#/admin") history.replaceState(history.state, "", "#/admin");
   await transition(() => {
+    if (g !== gen) return;
     renderAdmin(data);
     show("admin");
     window.scrollTo(0, 0);
@@ -263,10 +284,12 @@ async function openSearch(push = true) {
     return;
   }
   const g = ++gen;
+  cancelNav();
   searchBack = { view: current(), y: scrollY, tab };
   if (push) history.pushState({ search: true }, "", "#/search");
   else if (location.hash !== "#/search") history.replaceState(history.state, "", "#/search");
   await transition(() => {
+    if (g !== gen) return;
     renderSearch();
     setTab("Search", false);
     show("search");

@@ -347,5 +347,103 @@ private func gesture(_ fingers: Int, x: Double = 0, y: Double = 0, duration: Dou
             #expect(zip(calls, ["original", "/b/", "new-b", "/a/", "new-a"]).allSatisfy { $0.contains($1) })
         }
     }
+
+    @Test func macShellKeepsVisitedTabsAliveAndDefersHiddenReloads() async throws {
+        let transport = ScriptedTransport()
+        transport.respond("GET", "/Items", body: #"{"Items":[{"Id":"m1","Name":"Heat","Type":"Movie"}],"TotalRecordCount":1}"#)
+        transport.respond("GET", "/Items/Latest", body: #"[]"#)
+        transport.respond("GET", "/UserItems/Resume", body: #"{"Items":[],"TotalRecordCount":0}"#)
+        transport.respond("GET", "/Shows/NextUp", body: #"{"Items":[],"TotalRecordCount":0}"#)
+        transport.respond("GET", "/LiveTv/Channels", body: #"{"Items":[],"TotalRecordCount":0}"#)
+        transport.respond("GET", "/LiveTv/Programs", body: #"{"Items":[],"TotalRecordCount":0}"#)
+        let session = try signedIn(transport)
+        let account = try #require(session.account)
+        let playback = PlaybackCoordinator()
+        let view = MacShell(account: account)
+            .environment(session)
+            .environment(playback)
+            .environment(NavigationRouter())
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: CGRect(x: 0, y: 0, width: 1280, height: 800), styleMask: [.titled], backing: .buffered, defer: false)
+        window.contentView = host
+        defer { window.contentView = nil }
+        host.layoutSubtreeIfNeeded()
+
+        func waitUntil(_ condition: () -> Bool) async throws {
+            for _ in 0..<60 where !condition() {
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            #expect(condition())
+        }
+
+        func hasActiveContent() -> Bool {
+            host.layoutSubtreeIfNeeded()
+            return host.subviewsRecursive().compactMap { $0 as? FocusTarget }.contains { $0.priority >= 0 && $0.enabled }
+        }
+        try await waitUntil { hasActiveContent() }
+        let movieCallsInitial = transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Movie") }.count
+        let tabTargets = host.subviewsRecursive()
+            .compactMap { $0 as? FocusTarget }
+            .filter { $0.priority == -1 }
+            .sorted { $0.rect.minX < $1.rect.minX }
+        let moviesTab = try #require(tabTargets.first)
+        let showsTab = try #require(tabTargets.dropFirst().first)
+        let remote = try #require(moviesTab.remote)
+        #expect(remote.page == .movies)
+
+        // Leave Shows while its initial load is still in flight.
+        transport.delay("GET", "/Items", by: .seconds(5))
+        showsTab.trigger()
+        host.layoutSubtreeIfNeeded()
+        #expect(remote.page == .shows)
+        func showPrimaryCalls() -> Int {
+            transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Series") && $0.contains("SortBy=DateCreated") }.count
+        }
+        try await waitUntil { showPrimaryCalls() == 1 }
+
+        moviesTab.trigger()
+        host.layoutSubtreeIfNeeded()
+        #expect(remote.page == .movies)
+        try await Task.sleep(for: .milliseconds(60))
+        let movieCallsAfterReturn = transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Movie") }.count
+        #expect(movieCallsAfterReturn == movieCallsInitial)
+
+        // Returning to Shows retries the cancelled load without a generation bump.
+        transport.delay("GET", "/Items", by: .zero)
+        showsTab.trigger()
+        host.layoutSubtreeIfNeeded()
+        try await waitUntil { showPrimaryCalls() == 2 }
+        try await waitUntil { hasActiveContent() }
+        moviesTab.trigger()
+        host.layoutSubtreeIfNeeded()
+        try await Task.sleep(for: .milliseconds(60))
+        let showCallsBefore = transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Series") }.count
+
+        // Bumping playback.generation reloads only the active Movies tab; Shows stays quiet until revisited.
+        playback.generation += 1
+        try await waitUntil {
+            transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Movie") }.count > movieCallsAfterReturn
+        }
+        #expect(transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Series") }.count == showCallsBefore)
+
+        // Returning to Shows refreshes it once for the bumped generation.
+        showsTab.trigger()
+        host.layoutSubtreeIfNeeded()
+        #expect(remote.page == .shows)
+        try await waitUntil {
+            transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Series") }.count > showCallsBefore
+        }
+
+        // Home reset atomically resets visited tabs to [.movies] and switches back to Movies.
+        remote.navigate(.movies, reset: true)
+        #expect(remote.page == .movies)
+        #expect(remote.visited == [.movies])
+    }
+}
+
+private extension NSView {
+    func subviewsRecursive() -> [NSView] {
+        subviews + subviews.flatMap { $0.subviewsRecursive() }
+    }
 }
 #endif

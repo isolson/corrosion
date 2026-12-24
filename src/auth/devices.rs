@@ -75,6 +75,24 @@ impl Client {
     }
 }
 
+fn is_false(b: &bool) -> bool {
+    !*b
+}
+
+#[derive(Default, Clone, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(default)]
+pub struct Compat {
+    #[serde(skip_serializing_if = "is_false")]
+    pub h264_only: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub max_bitrate: Option<u64>,
+}
+impl Compat {
+    pub fn is_default(&self) -> bool {
+        !self.h264_only && self.max_bitrate.is_none()
+    }
+}
+
 #[derive(Serialize, Deserialize, Clone)]
 pub(super) struct Device {
     pub(super) uid: String,
@@ -91,6 +109,8 @@ pub(super) struct Device {
     created_at: Option<DateTime<Utc>>,
     #[serde(default)]
     last_used_at: Option<DateTime<Utc>>,
+    #[serde(default, skip_serializing_if = "Compat::is_default")]
+    pub(super) compat: Compat,
 }
 
 fn password() -> String {
@@ -118,6 +138,7 @@ impl Device {
             client,
             created_at: Some(now),
             last_used_at: Some(now),
+            compat: Compat::default(),
         }
     }
     fn web(&self) -> bool {
@@ -151,7 +172,8 @@ impl Device {
             "device_label":self.label, "created_at":self.created_at,
             "last_used_at":self.last_used_at, "last_active_at":self.last_used_at,
             "connected":connected, "ever_connected":self.last_used_at.is_some(),
-            "app_password_id":self.app_password_id, "now_playing":title
+            "app_password_id":self.app_password_id, "now_playing":title,
+            "compat":self.compat
         })
     }
     fn enrich(&self, session: &mut V, user: &User) {
@@ -286,7 +308,15 @@ impl Db {
         let uid = d.uid.clone();
         let client = d.client.clone();
         let password_id = d.id.clone();
-        self.native_login(a, r, &uid, Some(password_id), client)
+        let compat = d.compat.clone();
+        self.issue_native_session(
+            a,
+            r,
+            &uid,
+            Kind::AppPassword,
+            Some((password_id, compat)),
+            client,
+        )
     }
 
     pub(super) fn native_passkey_login(&mut self, a: &App, r: &Call, uid: &str) -> Result {
@@ -294,40 +324,87 @@ impl Db {
         self.issue_native_session(a, r, uid, Kind::PasskeyNative, None, client)
     }
 
-    pub(super) fn native_login(
-        &mut self,
-        a: &App,
-        r: &Call,
-        uid: &str,
-        app_password_id: Option<String>,
-        client: Client,
-    ) -> Result {
-        let kind = if app_password_id.is_some() {
-            Kind::AppPassword
-        } else {
-            Kind::QuickConnect
-        };
-        self.issue_native_session(a, r, uid, kind, app_password_id, client)
-    }
-
-    fn issue_native_session(
+    pub(super) fn issue_native_session(
         &mut self,
         a: &App,
         r: &Call,
         uid: &str,
         kind: Kind,
-        app_password_id: Option<String>,
+        password: Option<(String, Compat)>,
         client: Client,
     ) -> Result {
         let token = self.issue(uid, kind, client)?;
         let device = self.devices.get_mut(&hash(&token)).ok_or(NO)?;
-        device.app_password_id = app_password_id;
+        if let Some((id, compat)) = password {
+            device.app_password_id = Some(id);
+            device.compat = compat;
+        }
         let user = self.users.get(uid).ok_or(NO)?;
         let mut session = r.session(uid, &token);
         device.enrich(&mut session, user);
         ok(
             json!({"AccessToken": token,"User": user.public(a,uid),"ServerId": info()["Id"],"SessionInfo": session}),
         )
+    }
+
+    pub fn device_compat(&self, token: &str) -> Compat {
+        let owner = hash(token);
+        self.devices
+            .get(&owner)
+            .filter(|d| !d.app)
+            .map(|d| d.compat.clone())
+            .unwrap_or_default()
+    }
+
+    pub(super) fn set_compat(
+        &mut self,
+        actor: &str,
+        is_admin: bool,
+        key: &str,
+        body: &V,
+    ) -> Result {
+        // Validate fields before mutating any record.
+        let h264_only = match body.get("h264_only") {
+            Some(v) => Some(v.as_bool().ok_or(BAD)?),
+            None => None,
+        };
+        let max_bitrate = match body.get("max_bitrate") {
+            Some(V::Null) => Some(None),
+            Some(v) => {
+                let n = v.as_u64().filter(|n| *n > 0).ok_or(BAD)?;
+                Some(Some(n))
+            }
+            None => None,
+        };
+        let matches: Vec<String> = self
+            .devices
+            .iter()
+            .filter(|(_, d)| d.id == key || d.app_password_id.as_deref() == Some(key))
+            .map(|(k, _)| k.clone())
+            .collect();
+        if matches.is_empty() {
+            return Err(MISS);
+        }
+        if matches
+            .iter()
+            .any(|k| self.devices[k].uid != actor && !is_admin)
+        {
+            return Err(DENY);
+        }
+        let mut updated = Compat::default();
+        for k in matches {
+            let d = self.devices.get_mut(&k).unwrap();
+            if let Some(h) = h264_only {
+                d.compat.h264_only = h;
+            }
+            if let Some(m) = max_bitrate {
+                d.compat.max_bitrate = m;
+            }
+            if d.id == key {
+                updated = d.compat.clone();
+            }
+        }
+        ok(json!({"id": key, "compat": updated}))
     }
 
     pub(super) fn devices_for(&self, a: &App, uid: &str, all: bool, legacy: bool) -> Vec<V> {

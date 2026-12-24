@@ -212,6 +212,17 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     // Reports run on the app scope so `/Stopped` still sends after this screen is gone.
     fun report(block: suspend PlaybackReporter.() -> Unit) = graph.appScope.launch { reporter.block() }
 
+    var playbackFailed by remember(player) { mutableStateOf(false) }
+
+    fun failPlayback(code: Int) {
+        if (playbackFailed) return
+        playbackFailed = true
+        val finalTicks = ticks()
+        player.stop()
+        report { stop(finalTicks) }
+        onError(code)
+    }
+
     fun trySwitchFallback(): Boolean {
         val failed = activeVariantId?.let { failedVariantIds + it } ?: failedVariantIds
         failedVariantIds = failed
@@ -228,9 +239,11 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     }
 
     fun syncTracks(tracks: Tracks) {
+        if (playbackFailed) return
         val active: StreamVariant? = plan.variants.firstOrNull { it.id == activeVariantId } ?: plan.variants.firstOrNull()
         if (hasUnsupportedRequiredTrack(tracks, active?.hasVideo ?: true, active?.hasAudio ?: false)) {
-            if (trySwitchFallback()) return
+            if (!trySwitchFallback()) failPlayback(PlaybackException.ERROR_CODE_DECODING_FORMAT_UNSUPPORTED)
+            return
         }
         val textGroups = tracks.groups.filter { it.type == C.TRACK_TYPE_TEXT }
         hasSubtitles = (active?.subtitles ?: plan.subtitles).isNotEmpty() || textGroups.isNotEmpty()
@@ -241,6 +254,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     DisposableEffect(player) {
         val listener = object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
+                if (playbackFailed) return
                 val d = player.duration
                 if (d != C.TIME_UNSET && d > 0) durationMs = d
                 positionMs = player.currentPosition.coerceAtLeast(0L)
@@ -277,10 +291,8 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
             }
 
             override fun onPlayerError(error: PlaybackException) {
-                if (isIncompatibleError(error.errorCode) && trySwitchFallback()) return
-                val t = ticks()
-                report { stop(t) }
-                onError(error.errorCode)
+                if (playbackFailed || (isIncompatibleError(error.errorCode) && trySwitchFallback())) return
+                failPlayback(error.errorCode)
             }
         }
         player.addListener(listener)
@@ -297,7 +309,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
             delay(1_000)
             val t = ticks()
             val paused = !player.playWhenReady
-            reporter.tick(t, paused)
+            if (!playbackFailed) reporter.tick(t, paused)
         }
     }
     LaunchedEffect(player, posture) {

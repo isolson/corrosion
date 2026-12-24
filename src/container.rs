@@ -247,15 +247,15 @@ pub(crate) fn track(f: &File, from: u64, to: u64) -> Option<V> {
         return Some(s);
     }
     if kind == "Video" {
+        let size = at(body, 24, 2).zip(at(body, 26, 2));
         let codec = match fourcc {
             b"avc1" | b"avc3" | b"dva1" | b"dvav" => "h264",
             b"hvc1" | b"hev1" | b"dvh1" | b"dvhe" => "hevc",
             b"vp09" => "vp9",
             b"av01" => "av1",
-            other => return Some(stream(kind, &fourcc_name(other), None, None)),
+            other => return Some(stream(kind, &fourcc_name(other), size, None)),
         };
-        let size = (at(body, 24, 2)?, at(body, 26, 2)?);
-        let mut s = stream(kind, codec, Some(size), None);
+        let mut s = stream(kind, codec, Some(size?), None);
         // Child boxes follow the 78-byte VisualSampleEntry fields.
         let config = [b"dvcC", b"dvvC", b"dvwC"]
             .into_iter()

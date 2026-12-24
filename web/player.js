@@ -27,7 +27,18 @@ let hls,
   zapTimer,
   swipe = null,
   started = false,
-  reopened = 0;
+  reopened = 0,
+  sources = [],
+  sourceIndex = 0,
+  qualityMode = "auto",
+  failedSources = new Set(),
+  stallTimer = null,
+  stallTimes = [],
+  decodeTimer = null,
+  upgradeTimer = null,
+  lastSwitchAt = 0,
+  upgrades = 0,
+  seeking = false;
 
 // The player owns one history entry (#/play/{id}) while it is open, so the hardware Back button and
 // the browser Back button close the player and leave the screen underneath alone.
@@ -82,6 +93,7 @@ function report(event, ticks = Math.floor(video.currentTime * 1e7)) {
   if (current)
     return api("/Sessions/Playing" + event, "POST", {
       ItemId: current,
+      MediaSourceId: sources[sourceIndex]?.Id,
       PositionTicks: ticks,
     });
 }
@@ -116,7 +128,8 @@ function wake() {
     const holding =
       "error" in player.dataset ||
       "guide" in player.dataset ||
-      !q(".menu").hidden ||
+      !q(".cc .menu").hidden ||
+      !q(".qual-menu").hidden ||
       (video.paused && !video.ended);
     if (!holding) delete player.dataset.chrome;
   }, 3000);
@@ -158,6 +171,10 @@ function conceal() {
   if (opener?.isConnected) opener.focus({ preventScroll: true });
 }
 function fail(text) {
+  if (current) {
+    token++;
+    teardown({ keep: true, keepOverlay: true })?.catch(() => {});
+  }
   delete player.dataset.loading;
   const box = q(".player-error");
   const close = h("button", { class: "btn glass fx", onclick: () => stop() }, icon("x"), "Close");
@@ -189,7 +206,7 @@ export async function stop(opts = {}) {
 }
 // Synchronous teardown: the old stream is gone before this returns. Only the lease release is a
 // network call, handed back so the caller decides whether to wait for it.
-function teardown({ pop = false, keep = false, zap = false } = {}) {
+function teardown({ pop = false, keep = false, zap = false, keepOverlay = false } = {}) {
   if (!zap) {
     closeGuide(false);
     cancelSurf();
@@ -198,6 +215,23 @@ function teardown({ pop = false, keep = false, zap = false } = {}) {
   }
   if (!keep) tuned = lastId = null;
   clearInterval(timer);
+  clearTimeout(stallTimer);
+  clearTimeout(decodeTimer);
+  clearInterval(upgradeTimer);
+  stallTimer = decodeTimer = upgradeTimer = null;
+  stallTimes = [];
+  sources = [];
+  sourceIndex = 0;
+  qualityMode = "auto";
+  failedSources = new Set();
+  lastSwitchAt = 0;
+  upgrades = 0;
+  started = false;
+  seeking = false;
+  q(".qual").hidden = true;
+  q("[data-deck=qual]").hidden = true;
+  q(".qual-menu").hidden = true;
+  q(".cc .menu").hidden = true;
   // Stop fetching before the lease closes, or a segment still in flight answers 404.
   const position = Math.floor(video.currentTime * 1e7);
   hls?.destroy();
@@ -214,7 +248,7 @@ function teardown({ pop = false, keep = false, zap = false } = {}) {
       : null;
   current = lease = null;
   reporting = false;
-  if (!zap) conceal();
+  if (!zap && !keepOverlay) conceal();
   if (entry && !keep) {
     entry = false;
     if (!pop && history.state?.play) history.back();
@@ -231,6 +265,186 @@ function context(item) {
       "S" + (item.ParentIndexNumber || 1) + " E" + (item.IndexNumber || 1),
     ].join(" · ");
   return [item.ProductionYear, item.OfficialRating].filter(Boolean).join(" · ");
+}
+
+// ---- multi-source quality, fallback and adaptive switching ----
+function shortName(s, idx) {
+  if (!s) return "Auto";
+  if (idx === 0) {
+    const v = s.MediaStreams?.find((m) => m.Type === "Video");
+    const h = v?.Height || 0;
+    const res = h >= 1600 ? "4K" : h >= 900 ? "1080p" : h >= 600 ? "720p" : h > 0 ? "480p" : "";
+    return res ? "Original (" + res + ")" : "Original";
+  }
+  return s.Name || "Fallback";
+}
+function sourceLabel(s, idx) {
+  const base = shortName(s, idx);
+  const mbps = s?.Bitrate ? (s.Bitrate / 1e6).toFixed(1) + " Mbps" : "";
+  return mbps ? base + " · " + mbps : base;
+}
+function attachTracks(s, activeSubIdx = -1) {
+  video.replaceChildren();
+  const tracks = (s?.MediaStreams || []).filter((m) => m.Type === "Subtitle" && m.DeliveryUrl);
+  tracks.forEach((m, i) => {
+    const t = h("track", {
+      label: m.DisplayTitle || m.Language || "Subtitles",
+      kind: "subtitles",
+      src: m.DeliveryUrl,
+    });
+    if (i === activeSubIdx) t.default = true;
+    video.append(t);
+  });
+}
+function qualityMenu() {
+  const show = !live && sources.length > 1;
+  q(".qual").hidden = !show;
+  q("[data-deck=qual]").hidden = !show;
+  const box = q(".qual-menu");
+  if (!show) {
+    box.hidden = true;
+    box.replaceChildren();
+    return;
+  }
+  const active = sources[sourceIndex];
+  const autoText = "Auto (" + shortName(active, sourceIndex) + ")";
+  const pick = (mode, idx) => {
+    box.hidden = true;
+    if (mode === "auto") {
+      qualityMode = "auto";
+      qualityMenu();
+      return;
+    }
+    qualityMode = "manual";
+    if (idx !== sourceIndex) switchSource(idx, { manual: true });
+    else qualityMenu();
+  };
+  box.replaceChildren(
+    h(
+      "button",
+      {
+        type: "button",
+        role: "menuitemradio",
+        "aria-checked": qualityMode === "auto",
+        data: { ui: "quality-option", quality: "auto" },
+        onclick: () => pick("auto", sourceIndex),
+      },
+      icon(qualityMode === "auto" ? "check" : "layers"),
+      autoText,
+    ),
+    ...sources.map((s, i) =>
+      h(
+        "button",
+        {
+          type: "button",
+          role: "menuitemradio",
+          "aria-checked": qualityMode === "manual" && i === sourceIndex,
+          data: { ui: "quality-option", quality: s.Id },
+          onclick: () => pick("manual", i),
+        },
+        icon(qualityMode === "manual" && i === sourceIndex ? "check" : "layers"),
+        sourceLabel(s, i),
+      ),
+    ),
+  );
+}
+function cycleQuality() {
+  if (live || sources.length < 2) return;
+  qualityMode = "manual";
+  const next = (sourceIndex + 1) % sources.length;
+  switchSource(next, { manual: true, notice: "Quality: " + shortName(sources[next], next) });
+}
+function clearAdaptiveTimers() {
+  clearTimeout(stallTimer);
+  clearTimeout(decodeTimer);
+  stallTimer = decodeTimer = null;
+}
+function switchSource(idx, { manual = false, notice = null } = {}) {
+  const next = sources[idx];
+  if (!next || live) return;
+  clearAdaptiveTimers();
+  const resumeAt = Number.isFinite(video.currentTime) ? video.currentTime : 0;
+  const wasPaused = video.paused && started;
+  const subIdx = [...video.textTracks].findIndex((t) => t.mode === "showing");
+  sourceIndex = idx;
+  lastSwitchAt = Date.now();
+  stallTimes = [];
+  started = wasPaused;
+  player.dataset.loading = "";
+  attachTracks(next, subIdx);
+  video.src = next.DirectStreamUrl;
+  if (resumeAt > 0) video.currentTime = resumeAt;
+  menu();
+  qualityMenu();
+  if (notice) message(notice);
+  if (!wasPaused) {
+    const mine = token;
+    video.play().catch((e) => {
+      if (mine === token && sources[sourceIndex] === next && e.name === "NotSupportedError" && !tryFallback("decode"))
+        fail(unsupported);
+    });
+  }
+  if (manual) report("/Progress").catch(() => {});
+}
+function tryFallback(reason) {
+  if (live || sources.length < 2) return false;
+  const cur = sources[sourceIndex];
+  if (reason !== "stall" && cur?.Id) failedSources.add(cur.Id);
+  const nextIdx = sources.findIndex((s, i) => i > sourceIndex && !failedSources.has(s.Id));
+  if (nextIdx < 0) return false;
+  const label = shortName(sources[nextIdx], nextIdx);
+  const notice =
+    reason === "stall"
+      ? "Switched to " + label + " due to slow connection."
+      : "Switched to " + label + " for compatibility.";
+  switchSource(nextIdx, { notice });
+  return true;
+}
+function armDecodeCheck() {
+  clearTimeout(decodeTimer);
+  if (live || !current) return;
+  const checkToken = token;
+  const checkIdx = sourceIndex;
+  const startAt = video.currentTime;
+  decodeTimer = setTimeout(() => {
+    if (checkToken !== token || checkIdx !== sourceIndex || live || video.paused || video.ended) return;
+    const s = sources[sourceIndex];
+    if (!s) return;
+    const advanced = video.currentTime - startAt;
+    if (advanced < 0.4) return;
+    const hasVideo = s.MediaStreams?.some((m) => m.Type === "Video");
+    const frames = video.getVideoPlaybackQuality?.()?.totalVideoFrames;
+    if (hasVideo && (video.videoWidth === 0 || (typeof frames === "number" && frames === 0 && advanced >= 1.2))) {
+      if (!tryFallback("video")) fail("This browser couldn't decode the video track.");
+      return;
+    }
+    const hasAudio = s.MediaStreams?.some((m) => m.Type === "Audio");
+    if (
+      hasAudio &&
+      !video.muted &&
+      video.volume > 0 &&
+      typeof video.webkitAudioDecodedByteCount === "number" &&
+      video.webkitAudioDecodedByteCount === 0 &&
+      advanced >= 1.5
+    ) {
+      if (!tryFallback("audio")) fail("This browser couldn't decode the audio track.");
+    }
+  }, 1800);
+}
+function maybeUpgrade() {
+  if (live || qualityMode !== "auto" || sourceIndex <= 0 || upgrades >= 2 || video.paused || !started) return;
+  const now = Date.now();
+  if (now - lastSwitchAt < 60000) return;
+  if (stallTimes.some((t) => now - t < 60000)) return;
+  const higher = sources[sourceIndex - 1];
+  if (!higher || failedSources.has(higher.Id)) return;
+  const b = video.buffered;
+  const ahead = b.length ? b.end(b.length - 1) - video.currentTime : 0;
+  if (ahead < 25) return;
+  const downlink = navigator.connection?.downlink;
+  if (typeof downlink === "number" && downlink > 0 && higher.Bitrate && downlink * 1e6 < higher.Bitrate * 1.5) return;
+  upgrades++;
+  switchSource(sourceIndex - 1, { notice: "Upgraded to " + shortName(higher, sourceIndex - 1) + "." });
 }
 
 // ---- live streams ----
@@ -278,7 +492,6 @@ export async function play(item, handoff = null) {
   const zapping = isLive && live && "open" in player.dataset;
   // Claim the generation and the tuned channel before any await, so rapid zaps each build on the last.
   const mine = ++token;
-  started = false;
   reopened = 0;
   if (!zapping) lastId = null;
   tuned = isLive ? item : null;
@@ -299,7 +512,8 @@ export async function play(item, handoff = null) {
         : await api("/Items/" + item.Id + "/PlaybackInfo", "POST", {
             DeviceProfile: deviceProfile(),
           });
-    const source = info.MediaSources?.[0];
+    const list = info.MediaSources || [];
+    const source = list[0];
     if (mine !== token) {
       // Zapped away before this answer came: hand the unused tuner lease back.
       if (source?.LiveStreamId)
@@ -308,7 +522,11 @@ export async function play(item, handoff = null) {
     }
     if (info.ErrorCode === "NoCompatibleStream" || !source)
       return fail(unsupported);
-    video.onerror = () => fail(unsupported);
+    video.onerror = () => {
+      if (mine !== token) return;
+      if (!isLive) return mediaFailed(mine, sources[sourceIndex].DirectStreamUrl);
+      fail(unsupported);
+    };
     video.replaceChildren();
     if (isLive) {
       lease = source.LiveStreamId;
@@ -321,31 +539,37 @@ export async function play(item, handoff = null) {
       hls = x;
     } else {
       current = item.Id;
-      // Every subtitle the server can deliver as WebVTT: sidecar files and embedded text tracks
-      // (`IsExternal: false`) alike. Image subtitles carry no DeliveryUrl and stay out.
-      for (const s of (source.MediaStreams || []).filter((s) => s.Type === "Subtitle" && s.DeliveryUrl)) {
-        video.append(
-          h("track", {
-            label: s.DisplayTitle || s.Language || "Subtitles",
-            kind: "subtitles",
-            src: s.DeliveryUrl,
-          }),
-        );
+      sources = list;
+      sourceIndex = 0;
+      qualityMode = "auto";
+      lastSwitchAt = Date.now();
+      // Start on a lower tier immediately when the browser reports a slow link well below source[0].
+      const downlink = navigator.connection?.downlink;
+      if (sources.length > 1 && typeof downlink === "number" && downlink > 0) {
+        const cap = downlink * 1e6 * 0.85;
+        const fit = sources.findIndex((s) => !s.Bitrate || s.Bitrate <= cap);
+        if (fit > 0) sourceIndex = fit;
       }
-      video.onerror = () => mediaFailed(mine, source.DirectStreamUrl);
-      video.src = source.DirectStreamUrl;
-      video.currentTime = (item.UserData?.PlaybackPositionTicks || 0) / 1e7;
+      const chosen = sources[sourceIndex];
+      attachTracks(chosen);
+      video.src = chosen.DirectStreamUrl;
+      const startAt = (item.UserData?.PlaybackPositionTicks || 0) / 1e7;
+      video.currentTime = startAt;
       await report("");
       if (mine !== token) return;
       startReporting();
+      if (sources.length > 1) upgradeTimer = setInterval(maybeUpgrade, 15000);
     }
     menu();
+    qualityMenu();
+    const initial = sources[sourceIndex];
     try {
       await video.play();
     } catch (e) {
       // Safari rejects with AbortError when a seek or pause interrupts the start. The error event
       // reports real failures.
-      if (e.name === "NotSupportedError") fail(unsupported);
+      if (mine === token && sources[sourceIndex] === initial && e.name === "NotSupportedError" && !tryFallback("decode"))
+        fail(unsupported);
     }
   } catch (err) {
     if (mine !== token) return;
@@ -364,6 +588,8 @@ export async function play(item, handoff = null) {
 function mediaFailed(mine, url) {
   if (mine !== token) return;
   const code = video.error?.code;
+  if ((!started || code === MediaError.MEDIA_ERR_DECODE || code === MediaError.MEDIA_ERR_SRC_NOT_SUPPORTED)
+      && tryFallback("decode")) return;
   if (!started || Date.now() - reopened < 10000)
     return fail(code === MediaError.MEDIA_ERR_NETWORK ? unreachable : unsupported);
   reopened = Date.now();
@@ -443,23 +669,54 @@ for (const e of [
   "seeked",
 ])
   video.addEventListener(e, paint);
+video.addEventListener("seeking", () => {
+  seeking = true;
+  clearTimeout(stallTimer);
+  stallTimer = null;
+});
+video.addEventListener("seeked", () => (seeking = false));
+for (const event of ["seeked", "canplay"]) {
+  video.addEventListener(event, () => {
+    if (current && video.paused && !video.seeking) delete player.dataset.loading;
+  });
+}
 video.addEventListener("playing", () => {
   started = true;
   delete player.dataset.loading;
+  clearTimeout(stallTimer);
+  stallTimer = null;
+  armDecodeCheck();
   wake();
 });
-video.addEventListener("waiting", () => (player.dataset.loading = ""));
+video.addEventListener("waiting", () => {
+  player.dataset.loading = "";
+  if (live || seeking || video.paused || !started || qualityMode !== "auto" || sources.length < 2) return;
+  const now = Date.now();
+  stallTimes = stallTimes.filter((t) => now - t < 30000);
+  stallTimes.push(now);
+  if (stallTimes.length >= 2) {
+    tryFallback("stall");
+    return;
+  }
+  clearTimeout(stallTimer);
+  stallTimer = setTimeout(() => {
+    if (!video.paused && !seeking && qualityMode === "auto") tryFallback("stall");
+  }, 4000);
+});
 // Safari can resume after a stall without firing "playing": moving time clears the spinner too.
 let lastTime = 0;
 video.addEventListener("timeupdate", () => {
   if (!video.paused && video.currentTime !== lastTime) {
     started = true;
+    clearTimeout(stallTimer);
+    stallTimer = null;
     delete player.dataset.loading;
   }
   lastTime = video.currentTime;
 });
 video.addEventListener("ended", () => {
   clearInterval(timer);
+  clearAdaptiveTimers();
   report("/Stopped")?.catch(() => {});
   reporting = false;
 });
@@ -492,7 +749,7 @@ function fullscreen() {
 }
 function menu() {
   const tracks = [...video.textTracks];
-  const box = q(".menu");
+  const box = q(".cc .menu");
   q(".cc").hidden = !tracks.length;
   q("[data-deck=cc]").hidden = !tracks.length;
   const pick = (t) => {
@@ -863,13 +1120,19 @@ const actions = {
   fwd: () => seek(10),
   mute: toggleMute,
   full: fullscreen,
+  qual: () => {
+    const m = q(".qual-menu");
+    q(".cc .menu").hidden = true;
+    m.hidden = !m.hidden;
+  },
   cc: () => {
-    const m = q(".menu");
+    const m = q(".cc .menu");
+    q(".qual-menu").hidden = true;
     m.hidden = !m.hidden;
   },
 };
 // The deck's own buttons: the same actions, a different attribute so each control is unique on the page.
-const deckActs = { ...actions, close: () => stop(), cc: cycleCaptions };
+const deckActs = { ...actions, close: () => stop(), cc: cycleCaptions, qual: cycleQuality };
 function cycleCaptions() {
   const tracks = [...video.textTracks];
   const at = tracks.findIndex((t) => t.mode === "showing");

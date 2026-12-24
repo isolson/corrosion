@@ -1828,7 +1828,8 @@ select:focus {
   font-variant-numeric: tabular-nums;
   color: var(--text-2);
 }
-.cc {
+.cc,
+.qual {
   position: relative;
 }
 .menu {
@@ -2562,6 +2563,17 @@ select:focus {
 .device .btn {
   flex: none;
 }
+.device-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  align-items: center;
+  justify-content: flex-end;
+}
+.device .btn[aria-pressed="true"] {
+  background: rgba(10, 132, 255, 0.28);
+  color: var(--text);
+}
 
 /* Invite sheet */
 .sheet-layer {
@@ -3021,6 +3033,35 @@ html[data-vt="back"]::view-transition-group(hero-art) {
   }
   .chrome-top {
     gap: 10px;
+  }
+}
+.qual-menu {
+  width: max-content;
+  max-width: min(360px, 60vw);
+  max-height: 45vh;
+  overflow-y: auto;
+  overflow-wrap: anywhere;
+}
+.qual-menu button {
+  min-height: 44px;
+  height: auto;
+}
+/* Wrap complete control groups when alternate versions add a quality button. */
+@media (max-width: 520px) {
+  #player:not([data-live]) .controls:has(.qual:not([hidden])) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-evenly;
+    position: relative;
+  }
+  .controls:has(.qual:not([hidden])) .zone-c {
+    display: none;
+  }
+  .controls:has(.qual:not([hidden])) :is(.qual, .cc) {
+    position: static;
+  }
+  .controls:has(.qual:not([hidden])) .menu {
+    max-width: 100%;
   }
 }
 /* Narrow portrait: Guide gets its own centred row above the transport dock. */

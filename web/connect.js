@@ -705,6 +705,7 @@ function model(devices) {
       created: a.created_at,
       playing,
       connected: a.connected,
+      compat: a.compat || {},
     };
   });
   for (const s of rest) {
@@ -719,6 +720,7 @@ function model(devices) {
       created: s.created_at,
       playing: s.now_playing,
       connected: true,
+      compat: s.compat || {},
     });
   }
   return rows.sort((a, b) => !!b.playing - !!a.playing || Date.parse(b.active || b.created || 0) - Date.parse(a.active || a.created || 0));
@@ -735,6 +737,34 @@ export function renderDevices(devices) {
         : r.connected
           ? "Last active " + (r.active ? ago(r.active) : "never")
           : "Not connected yet · added " + ago(r.created);
+      const h264On = !!r.compat?.h264_only;
+      const compatBtn = h(
+        "button",
+        {
+          type: "button",
+          class: "btn glass fx small",
+          data: { ui: "device-compat" },
+          "aria-pressed": h264On,
+          "aria-description": (h264On ? "Disable" : "Force") + " H.264 fallback for " + r.title,
+        },
+        icon("layers"),
+        h264On ? "H.264 only" : "Auto format",
+      );
+      compatBtn.addEventListener("click", async () => {
+        compatBtn.disabled = true;
+        try {
+          await api("/account/devices/" + r.id, "POST", { h264_only: !h264On });
+          message(
+            (!h264On ? "Forced H.264 fallback for " : "Restored automatic format selection for ") +
+              r.title +
+              ".",
+          );
+          await refreshDevices();
+        } catch (err) {
+          compatBtn.disabled = false;
+          message(err.message, true);
+        }
+      });
       const revoke = h("button", { type: "button", class: "btn glass fx small", data: { ui: "revoke" }, "aria-label": "Revoke " + r.title }, icon("ban"), "Revoke");
       revoke.addEventListener("click", async () => {
         revoke.disabled = true;
@@ -765,12 +795,13 @@ export function renderDevices(devices) {
             "span",
             { class: "badges" },
             h("span", { class: "badge", text: KIND[r.kind] || "Session" }),
+            h264On ? h("span", { class: "badge", text: "H.264 fallback" }) : null,
             r.client ? h("small", { text: r.client }) : null,
             r.created ? h("small", { text: "since " + new Date(r.created).toLocaleString([], { month: "short", day: "numeric", hour: "numeric", minute: "2-digit" }) }) : null,
           ),
         ),
         h("span", { class: "playing-dot", hidden: !r.playing }),
-        revoke,
+        h("div", { class: "device-actions" }, compatBtn, revoke),
       );
     }),
   );

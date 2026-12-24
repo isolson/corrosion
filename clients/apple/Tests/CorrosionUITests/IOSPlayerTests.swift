@@ -1,9 +1,62 @@
+import AVFoundation
 import CorrosionKit
 import Foundation
 import Testing
 @testable import CorrosionUI
 
 @Suite @MainActor struct IOSPlayerTests {
+    private func variantPlayer(_ transport: ScriptedTransport) async throws -> PlayerModel {
+        transport.respond("GET", "/Users/Me", body: me)
+        for path in ["/Sessions/Playing", "/Sessions/Playing/Progress", "/Sessions/Playing/Stopped"] {
+            transport.respond("POST", path, status: 204, body: "")
+        }
+        let stored = StoredSession(serverURL: server, token: "test", userId: "u1", userName: "house")
+        let (session, _, _) = makeSession(transport, stored: [stored])
+        await session.restore()
+        let account = try #require(session.account)
+        var root = URL(fileURLWithPath: #filePath)
+        for _ in 0..<5 { root.deleteLastPathComponent() }
+        let url = root.appendingPathComponent("tests/fixtures/h264-aac.mp4")
+        let variants = ["original", "alternate"].map { StreamVariant(id: $0, label: $0, url: url) }
+        let presentation = Presentation(item: Item(id: "m1", name: "Sample", type: .movie),
+                                        url: url, startTicks: 3_000_000, playSessionId: "p1",
+                                        mediaSourceId: "original", subtitles: [], variants: variants)
+        let model = PlayerModel(presentation: presentation, account: account)
+        model.start(settings: PlaybackSettings())
+        return model
+    }
+
+    @Test func pausedQualityChangeSeeksWithoutResuming() async throws {
+        let model = try await variantPlayer(ScriptedTransport())
+        model.pauseByUser()
+        model.selectVariant(model.presentation.variants[1])
+        #expect(model.activeVariantId == "alternate")
+        #expect(model.player.timeControlStatus == .paused)
+        let deadline = ContinuousClock.now + .seconds(3)
+        while ContinuousClock.now < deadline, !(model.player.currentTime().seconds >= 0.29) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.player.currentTime().seconds >= 0.29)
+        #expect(model.player.timeControlStatus == .paused)
+        await model.stop()
+    }
+
+    @Test func finalDecodeFailureStopsAndReportsOnlyOnce() async throws {
+        let transport = ScriptedTransport()
+        let model = try await variantPlayer(transport)
+        await model.fallbackOrFail(reason: "video compatibility")
+        #expect(model.activeVariantId == "alternate")
+        #expect(model.error == nil)
+        await model.fallbackOrFail(reason: "video compatibility")
+        #expect(model.error == CorrosionError.incompatible.message)
+        #expect(model.player.currentItem == nil)
+        #expect(!model.playing)
+        await model.stop()
+        let reports = transport.snapshotCalls().filter { $0.hasPrefix("POST /Sessions/Playing") }
+        #expect(reports.last == "POST /Sessions/Playing/Stopped")
+        #expect(reports.filter { $0 == "POST /Sessions/Playing/Stopped" }.count == 1)
+    }
+
     @Test func nowPlayingMetadataFormatsMoviesEpisodesAndLiveChannels() {
         let movie = Item(id: "m1", name: "Harbor Lights", type: .movie, productionYear: 2023)
         let vod = NowPlayingMetadata.vod(item: movie, position: 120, duration: 7200, playing: true, rate: 1.25)

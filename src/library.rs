@@ -255,6 +255,15 @@ fn is_empty_shared(s: &str) -> bool {
 type BlurHash = (ImageKind, Box<str>, Box<str>);
 
 #[derive(Clone, Serialize, Deserialize)]
+pub struct Variant {
+    name: String,
+    media: MediaInfo,
+    pub id: String,
+    pub path: PathBuf,
+    pub root: PathBuf,
+}
+
+#[derive(Clone, Serialize, Deserialize)]
 pub struct Item {
     pub path: PathBuf,
     root: PathBuf,
@@ -305,6 +314,8 @@ pub struct Item {
     subs: Box<[(usize, PathBuf)]>,
     rating: Rating,
     modified: Option<std::time::SystemTime>,
+    #[serde(default)]
+    variants: Vec<Variant>,
     // Built by Catalog::new from the item's fields.
     #[serde(skip)]
     search: search::Entry,
@@ -1291,6 +1302,7 @@ fn build(
         subs: subs.into_boxed_slice(),
         rating,
         modified: media.and_then(|m| m.0.modified().ok()),
+        variants: vec![],
         search: Default::default(),
         slot: 0,
     }
@@ -1332,6 +1344,95 @@ fn subtitle_title(s: &MediaStream) -> String {
         .filter(|p| !p.is_empty())
         .collect::<Vec<_>>()
         .join(" - ")
+}
+fn variant_label(label: Option<&str>, streams: &[MediaStream], fallback: &Path) -> String {
+    if let Some(l) = label.filter(|s| !s.trim().is_empty()) {
+        return l.trim().into();
+    }
+    if let Some(v) = streams.iter().find(|s| s.kind == StreamKind::Video) {
+        let res = match (v.width.unwrap_or(0), v.height.unwrap_or(0)) {
+            (w, h) if w >= 3200 || h >= 1600 => Some("4K"),
+            (w, h) if w >= 1600 || h >= 900 => Some("1080p"),
+            (w, h) if w >= 1100 || h >= 600 => Some("720p"),
+            (w, h) if w > 0 || h > 0 => Some("480p"),
+            _ => None,
+        };
+        let codec = match &*v.codec {
+            "h264" => Some("H.264"),
+            "hevc" => Some("HEVC"),
+            "av1" => Some("AV1"),
+            "vp9" => Some("VP9"),
+            "" => None,
+            other => Some(other),
+        };
+        match (res, codec) {
+            (Some(r), Some(c)) => return format!("{r} {c}"),
+            (Some(r), None) => return r.into(),
+            (None, Some(c)) => return c.into(),
+            (None, None) => {}
+        }
+    }
+    stem(fallback).into()
+}
+fn attach_fallbacks(
+    item: &mut Item,
+    matched: Vec<(PathBuf, PathBuf, fs::Metadata, Probe, Option<String>)>,
+) {
+    if matched.is_empty() {
+        return;
+    }
+    let mut seen = std::collections::HashSet::new();
+    for (fb_root, fb_path, meta, probe, label) in matched {
+        if !seen.insert(fb_path.clone()) {
+            continue;
+        }
+        let sid = key(&fb_path);
+        if sid == item.key {
+            continue;
+        }
+        let mut streams = probe.streams.to_vec();
+        for s in &mut streams {
+            s.codec = SharedStr::from(container::codec(&s.codec, None));
+        }
+        if let Some(primary) = item.media.as_deref() {
+            streams.extend(
+                primary
+                    .streams
+                    .iter()
+                    .filter(|s| {
+                        s.extra
+                            .as_ref()
+                            .is_some_and(|e| e.is_external == Some(true))
+                    })
+                    .cloned(),
+            );
+        }
+        let ticks = if probe.ticks > 0 {
+            probe.ticks
+        } else {
+            item.runtime_ticks()
+        };
+        let size = meta.len();
+        let bitrate = (ticks > 0).then(|| {
+            (u128::from(size) * 80_000_000)
+                .div_ceil(u128::from(ticks))
+                .min(u128::from(u64::MAX)) as u64
+        });
+        item.variants.push(Variant {
+            name: variant_label(label.as_deref(), &streams, &fb_path),
+            media: MediaInfo {
+                container: SharedStr::from(ext(&fb_path)),
+                size,
+                bitrate,
+                runtime_ticks: ticks,
+                streams: streams.into_boxed_slice(),
+                chapters: probe.chapters,
+            },
+            id: sid,
+            path: fb_path,
+            root: fb_root,
+        });
+    }
 }
 const MEDIA: [&str; 7] = ["mp4", "mkv", "mov", "m4v", "webm", "avi", "ts"];
 // Cold probes in flight. Enough to hide NFS latency without flooding the server.
@@ -1428,6 +1529,8 @@ pub struct Catalog {
     items: Vec<Item>,
     // First position of each key.
     keys: Map<String, usize>,
+    // Fallback MediaSourceId -> (item index, variant index).
+    sources: Map<String, (usize, usize)>,
     // Positions of each item kind (Movie, Series, Season, Episode, CollectionFolder).
     kinds: Map<&'static str, Vec<usize>>,
     // Positions of the seasons and of the episodes of each series.
@@ -1477,6 +1580,9 @@ impl Catalog {
                 &it.overview,
             );
             c.keys.entry(it.key.clone()).or_insert(i);
+            for (vi, v) in it.variants.iter().enumerate() {
+                c.sources.entry(v.id.clone()).or_insert((i, vi));
+            }
             let kind = it.kind();
             c.kinds.entry(kind).or_default().push(i);
             for g in it.genres.iter().map(|g| search::fold(g)) {
@@ -1509,6 +1615,12 @@ impl Catalog {
     }
     fn at(&self, k: &str) -> Option<usize> {
         self.keys.get(k).copied()
+    }
+    fn source(&self, sid: &str) -> Option<(&Item, &Variant)> {
+        let &(i, vi) = self.sources.get(sid)?;
+        let item = self.items.get(i)?;
+        let variant = item.variants.get(vi)?;
+        Some((item, variant))
     }
     fn of_kind(&self, kind: &str) -> &[usize] {
         self.kinds.get(kind).map_or(&[], Vec::as_slice)
@@ -1572,6 +1684,114 @@ pub struct Scan {
     pub nfo_read: usize,
     pub unreadable: usize,
 }
+// A missing key permits a label match. A present key with no unique owner
+// blocks the file, even if stripping a label would give a unique match.
+type Owners = Map<(PathBuf, String), Option<usize>>;
+fn primary_owners(items: &[Item]) -> Owners {
+    let mut owners = Owners::new();
+    for (i, item) in items.iter().enumerate().filter(|(_, it)| !it.is_folder()) {
+        let Ok(rel) = item.path.strip_prefix(&item.root) else {
+            continue;
+        };
+        let dir = rel.parent().unwrap_or(Path::new(""));
+        let mut register = |dir: PathBuf| {
+            owners
+                .entry((dir, stem(rel).to_owned()))
+                .and_modify(|owner| *owner = None)
+                .or_insert(Some(i));
+        };
+        register(dir.to_owned());
+        if let Some(name) = item.root.file_name() {
+            register(Path::new(name).join(dir));
+        }
+    }
+    owners
+}
+fn fallback_owner(
+    owners: &Owners,
+    roots: &[PathBuf],
+    path: &Path,
+) -> Option<(usize, Option<String>)> {
+    // Nested fallback roots can give the same file several relative paths.
+    // Require all matches at the winning priority to identify one title.
+    let lookup = |name: &str| {
+        roots
+            .iter()
+            .filter_map(|root| {
+                let dir = path.strip_prefix(root).ok()?.parent()?;
+                owners.get(&(dir.to_owned(), name.to_owned())).copied()
+            })
+            .reduce(|a, b| if a == b { a } else { None })
+    };
+    let name = stem(path);
+    if let Some(owner) = lookup(name) {
+        return owner.map(|i| (i, None));
+    }
+    let (base, label) = name.rsplit_once(" - ")?;
+    if base.is_empty() || label.trim().is_empty() {
+        return None;
+    }
+    Some((lookup(base)??, Some(label.trim().to_owned())))
+}
+fn validate_variants(items: &mut [Item], roots: &[PathBuf]) -> Owners {
+    let owners = primary_owners(items);
+    for (i, item) in items.iter_mut().enumerate() {
+        item.variants.retain(|v| {
+            roots.contains(&v.root)
+                && v.path.starts_with(&v.root)
+                && fallback_owner(&owners, roots, &v.path).is_some_and(|(owner, _)| owner == i)
+        });
+    }
+    owners
+}
+fn scan_fallbacks(fallbacks: &[PathBuf], cache: &Probes, out: &mut Scan) {
+    if fallbacks.is_empty() {
+        for item in &mut out.items {
+            item.variants.clear();
+        }
+        return;
+    }
+    let roots = fallbacks
+        .iter()
+        .filter_map(|r| canonical(r))
+        .collect::<Vec<_>>();
+    let owners = validate_variants(&mut out.items, &roots);
+    let mut jobs: Vec<(PathBuf, PathBuf, fs::Metadata)> = vec![];
+    for root in fallbacks {
+        let meta = root.symlink_metadata();
+        if meta.as_ref().is_ok_and(|m| !m.is_dir()) {
+            continue;
+        }
+        let (mut dirs, mut media) = (Map::new(), vec![]);
+        let found = meta.ok().and_then(|_| root.canonicalize().ok());
+        let Some(root) = found.filter(|r| walk(r, &mut dirs, &mut media)) else {
+            out.unreadable += 1;
+            if let Some(root) = canonical(root) {
+                let kept = cache.iter().filter(|(p, _)| p.starts_with(&root));
+                out.probes.extend(kept.map(|(p, c)| (p.clone(), c.clone())));
+            }
+            continue;
+        };
+        jobs.extend(media.into_iter().map(|(p, m)| (root.clone(), p, m)));
+    }
+    let probed = parallel(&jobs, |(root, p, meta)| probe(root, p, meta, cache));
+    let mut matched = Map::new();
+    for ((root, path, meta), (probe, fresh)) in jobs.into_iter().zip(probed) {
+        out.probed += usize::from(fresh);
+        out.probes.insert(path.clone(), probe.clone());
+        if let Some((i, label)) = fallback_owner(&owners, &roots, &path) {
+            matched
+                .entry(i)
+                .or_insert_with(Vec::new)
+                .push((root, path, meta, probe, label));
+        }
+    }
+    for (i, entries) in matched {
+        let item = &mut out.items[i];
+        item.variants.clear();
+        attach_fallbacks(item, entries);
+    }
+}
 // Probe only files whose (path, size, mtime) is not in `cache`, and parse
 // only NFOs whose (path, size, mtime) is not in `nfos`. A root that cannot be
 // listed, such as a mount that is not ready, keeps its items from `prev` and
@@ -1579,6 +1799,7 @@ pub struct Scan {
 pub fn scan(
     movies: &[PathBuf],
     shows: &[PathBuf],
+    fallbacks: &[PathBuf],
     cache: &Probes,
     nfos: &Nfos,
     prev: &[Item],
@@ -1741,6 +1962,7 @@ pub fn scan(
             cover(&mut out.items[at..], root, &imported.art);
         }
     }
+    scan_fallbacks(fallbacks, cache, &mut out);
     out.nfos = ctx.fresh.into_inner().unwrap();
     out.nfo_read = ctx.read.into_inner();
     out
@@ -2034,6 +2256,7 @@ impl Item {
             subs,
             rating: v.rating,
             modified: v.modified,
+            variants: vec![],
             search: Default::default(),
             slot: 0,
         })
@@ -2082,7 +2305,7 @@ fn read_cache<T>(
 // Probes and NFO caches are skipped on boot and streamed only during a scan.
 // Version 1 caches from older releases are upgraded seamlessly on first read.
 pub fn load_items(cfg: &Config) -> Vec<Item> {
-    let Some(items) = read_cache(
+    let Some(mut items) = read_cache(
         &cfg.state,
         |file| {
             serde_json::from_reader::<
@@ -2111,10 +2334,16 @@ pub fn load_items(cfg: &Config) -> Vec<Item> {
         .chain(&cfg.shows)
         .filter_map(|r| canonical(r))
         .collect::<Vec<_>>();
+    let fb_roots = cfg
+        .fallbacks
+        .iter()
+        .filter_map(|r| canonical(r))
+        .collect::<Vec<_>>();
+    items.retain(|i| roots.contains(&i.root) && i.path.starts_with(&i.root));
+    if items.iter().any(|i| !i.variants.is_empty()) {
+        validate_variants(&mut items, &fb_roots);
+    }
     items
-        .into_iter()
-        .filter(|i| roots.contains(&i.root) && i.path.starts_with(&i.root))
-        .collect()
 }
 // Load only the probe and NFO caches for a scan, skipping saved items.
 pub fn load_scan_caches(cfg: &Config) -> (Probes, Nfos) {
@@ -2200,23 +2429,82 @@ fn prop<'a>(obj: &'a V, name: &str) -> Option<&'a V> {
         .find(|(k, _)| k.eq_ignore_ascii_case(name))
         .map(|(_, v)| v)
 }
-fn negotiate<'a>(item: &'a Item, r: &Call) -> Option<MediaSourceDto<'a>> {
+fn check_condition(cond: &str, actual: u64, limit: u64) -> bool {
+    match cond.to_ascii_lowercase().as_str() {
+        "lessthanequal" => actual <= limit,
+        "lessthan" => actual < limit,
+        "greaterthanequal" => actual >= limit,
+        "greaterthan" => actual > limit,
+        "equals" => actual == limit,
+        "notequals" => actual != limit,
+        _ => true,
+    }
+}
+fn codec_profiles_allow(
+    profiles: &[&Vec<V>],
+    kind: &str,
+    codec: &str,
+    lookup: impl Fn(&str) -> Option<u64>,
+) -> bool {
+    let accepts = |list: &str, v: &str| {
+        list.is_empty() || list.split(',').any(|x| x.trim().eq_ignore_ascii_case(v))
+    };
+    profiles.iter().all(|list| {
+        list.iter().all(|cp| {
+            let Some(ty) = prop(cp, "type").and_then(V::as_str) else {
+                return true;
+            };
+            let kind_match = if kind == "Audio" {
+                ty.eq_ignore_ascii_case("VideoAudio") || ty.eq_ignore_ascii_case("Audio")
+            } else {
+                ty.eq_ignore_ascii_case(kind)
+            };
+            if !kind_match {
+                return true;
+            }
+            if let Some(c) = prop(cp, "codec").and_then(V::as_str)
+                && !accepts(c, codec)
+            {
+                return true;
+            }
+            prop(cp, "conditions")
+                .and_then(V::as_array)
+                .into_iter()
+                .flatten()
+                .all(|cond| {
+                    let Some(prop_name) = prop(cond, "property").and_then(V::as_str) else {
+                        return true;
+                    };
+                    let Some(actual) = lookup(prop_name) else {
+                        return true;
+                    };
+                    let Some(limit) = prop(cond, "value").and_then(|v| {
+                        v.as_u64()
+                            .or_else(|| v.as_str().and_then(|s| s.trim().parse().ok()))
+                    }) else {
+                        return true;
+                    };
+                    let Some(op) = prop(cond, "condition").and_then(V::as_str) else {
+                        return true;
+                    };
+                    check_condition(op, actual, limit)
+                })
+        })
+    })
+}
+fn negotiate_source<'a>(
+    item: &'a Item,
+    variant: Option<&'a Variant>,
+    r: &Call,
+    lists: &[&Vec<V>],
+    codec_profiles: &[&Vec<V>],
+    compat: &auth::Compat,
+) -> Option<MediaSourceDto<'a>> {
     let b = &r.body;
-    if prop(b, "EnableDirectPlay").is_some_and(|v| v != true)
-        || r.q
-            .get("enabledirectplay")
-            .is_some_and(|s| !s.eq_ignore_ascii_case("true") && s != "1")
-    {
-        return None;
-    }
-    let media = item.media.as_deref()?;
-    if (!r.get("mediasourceid").is_empty() && item.key != r.get("mediasourceid"))
-        || prop(b, "MediaSourceId")
-            .and_then(V::as_str)
-            .is_some_and(|v| !v.is_empty() && item.key != v)
-    {
-        return None;
-    }
+    let media = match variant {
+        Some(v) => &v.media,
+        None => item.media.as_deref()?,
+    };
     let streams = &*media.streams;
     // A requested stream index. `None` when absent or negative; a malformed index fails.
     let requested = |index: &str| -> Option<Option<i64>> {
@@ -2255,15 +2543,9 @@ fn negotiate<'a>(item: &'a Item, r: &Call) -> Option<MediaSourceDto<'a>> {
         "h264" => &["dva1", "dvav"],
         _ => &[],
     };
-    let query_profile =
-        r.q.get("deviceprofile")
-            .and_then(|v| serde_json::from_str::<V>(v).ok());
-    let profiles = [prop(b, "deviceprofile"), query_profile.as_ref()];
-    let dovi_condition = profiles
+    let dovi_condition = codec_profiles
         .iter()
-        .flatten()
-        .filter_map(|v| prop(v, "codecprofiles")?.as_array())
-        .flatten()
+        .flat_map(|list| list.iter())
         .filter_map(|c| prop(c, "conditions")?.as_array())
         .flatten()
         .any(|c| {
@@ -2283,6 +2565,10 @@ fn negotiate<'a>(item: &'a Item, r: &Call) -> Option<MediaSourceDto<'a>> {
     };
     let container = &*media.container;
     if !accepts(r.get("container"), container) || !video_ok(r.get("videocodec")) {
+        return None;
+    }
+    if compat.h264_only && (!matches!(container, "mp4" | "m4v") || !vc.eq_ignore_ascii_case("h264"))
+    {
         return None;
     }
     if let Some(v) = r.q.get("maxwidth")
@@ -2305,15 +2591,32 @@ fn negotiate<'a>(item: &'a Item, r: &Call) -> Option<MediaSourceDto<'a>> {
     {
         return None;
     }
-    // A sloppy client may send a malformed or empty profile. Only a
-    // DirectPlayProfiles list constrains direct play.
-    let lists = profiles
-        .into_iter()
-        .flatten()
-        .filter_map(|v| prop(v, "directplayprofiles")?.as_array())
-        .collect::<Vec<_>>();
+    if let Some(max) = compat.max_bitrate
+        && media.bitrate? > max
+    {
+        return None;
+    }
+    let width = video.and_then(|v| v.width.map(u64::from));
+    let height = video.and_then(|v| v.height.map(u64::from));
+    let bitrate = media.bitrate;
+    if !codec_profiles_allow(codec_profiles, "Video", vc, |p| {
+        if p.eq_ignore_ascii_case("width") {
+            width
+        } else if p.eq_ignore_ascii_case("height") {
+            height
+        } else if p.eq_ignore_ascii_case("videobitrate") {
+            bitrate
+        } else {
+            None
+        }
+    }) {
+        return None;
+    }
     // Every profile list must hold one entry for the container, video and this audio codec.
     let playable = |ac: &str| {
+        if compat.h264_only && !ac.is_empty() && !ac.eq_ignore_ascii_case("aac") {
+            return false;
+        }
         accepts(r.get("audiocodec"), ac)
             && lists.iter().all(|list| {
                 list.iter().any(|p| {
@@ -2334,9 +2637,16 @@ fn negotiate<'a>(item: &'a Item, r: &Call) -> Option<MediaSourceDto<'a>> {
     // A malformed channel cap fits no audio stream.
     let channels = r.q.get("maxaudiochannels").map(|v| v.parse::<u64>().ok());
     let fits = |s: &MediaStream| {
-        playable(&s.codec)
-            && channels.is_none_or(|max| {
-                max.is_some_and(|max| s.channels.is_some_and(|n| u64::from(n) <= max))
+        let ac = &s.codec;
+        let ch = s.channels.map(u64::from);
+        playable(ac)
+            && channels.is_none_or(|max| max.is_some_and(|max| ch.is_some_and(|n| n <= max)))
+            && codec_profiles_allow(codec_profiles, "Audio", ac, |p| {
+                if p.eq_ignore_ascii_case("audiochannels") {
+                    ch
+                } else {
+                    None
+                }
             })
     };
     // A requested audio stream must fit. Otherwise take the first that fits,
@@ -2351,13 +2661,63 @@ fn negotiate<'a>(item: &'a Item, r: &Call) -> Option<MediaSourceDto<'a>> {
         None if of(StreamKind::Audio).next().is_none() => playable("").then_some(None)?,
         None => Some(main_audio(&media.streams).find(|(_, s)| fits(s))?.0),
     };
-    Some(MediaSourceDto::new(item, media, audio_idx))
+    Some(MediaSourceDto::new(item, media, audio_idx, variant))
+}
+fn negotiate<'a>(item: &'a Item, r: &Call, compat: &auth::Compat) -> Vec<MediaSourceDto<'a>> {
+    let b = &r.body;
+    if prop(b, "EnableDirectPlay").is_some_and(|v| v != true)
+        || r.q
+            .get("enabledirectplay")
+            .is_some_and(|s| !s.eq_ignore_ascii_case("true") && s != "1")
+    {
+        return vec![];
+    }
+    let ids = [
+        Some(r.get("mediasourceid")),
+        prop(b, "MediaSourceId").and_then(V::as_str),
+    ];
+    // A sloppy client may send a malformed or empty profile. Only a
+    // DirectPlayProfiles list constrains direct play.
+    let query_profile =
+        r.q.get("deviceprofile")
+            .and_then(|v| serde_json::from_str::<V>(v).ok());
+    let profiles: Vec<&V> = [prop(b, "deviceprofile"), query_profile.as_ref()]
+        .into_iter()
+        .flatten()
+        .collect();
+    let lists: Vec<&Vec<V>> = profiles
+        .iter()
+        .filter_map(|v| prop(v, "directplayprofiles")?.as_array())
+        .collect();
+    let codec_profiles: Vec<&Vec<V>> = profiles
+        .iter()
+        .filter_map(|v| prop(v, "codecprofiles")?.as_array())
+        .collect();
+    let mut matched: Vec<_> = std::iter::once(None)
+        .chain(item.variants.iter().map(Some))
+        .filter(|v| {
+            let key = v.map_or(item.key.as_str(), |v| &v.id);
+            ids.iter().flatten().all(|id| id.is_empty() || *id == key)
+        })
+        .filter_map(|v| negotiate_source(item, v, r, &lists, &codec_profiles, compat))
+        .collect();
+    sort_sources(&mut matched, &item.key);
+    matched
+}
+fn sort_sources(sources: &mut [MediaSourceDto<'_>], primary: &str) {
+    sources.sort_by(|a, b| {
+        b.bitrate
+            .unwrap_or(0)
+            .cmp(&a.bitrate.unwrap_or(0))
+            .then_with(|| (b.id == primary).cmp(&(a.id == primary)))
+            .then_with(|| a.id.cmp(b.id))
+    });
 }
 // Bytes per file read. The 4 KiB default cost a thread hop per read and capped
 // one stream near 3 Gbps; larger than this only adds memory per stream.
 const CHUNK: usize = 256 << 10;
-async fn stream(it: &Item, r: &Call) -> Result {
-    let mut file = tokio::fs::File::from_std(open(&it.root, &it.path)?);
+async fn stream(root: &Path, path: &Path, r: &Call) -> Result {
+    let mut file = tokio::fs::File::from_std(open(root, path)?);
     let meta = file.metadata().await.map_err(|_| ERR)?;
     let len = meta.len();
     use std::os::unix::fs::MetadataExt;
@@ -2373,9 +2733,7 @@ async fn stream(it: &Item, r: &Call) -> Result {
         .header("accept-ranges", "bytes")
         .header(
             "content-type",
-            mime_guess::from_path(&it.path)
-                .first_or_octet_stream()
-                .as_ref(),
+            mime_guess::from_path(path).first_or_octet_stream().as_ref(),
         );
     let mut count = len;
     if r.h.contains_key("range") && (!r.h.contains_key("if-range") || r.header("if-range") == etag)
@@ -3139,7 +3497,7 @@ fn cmp_sort_key(a: &SortKey<'_>, b: &SortKey<'_>) -> std::cmp::Ordering {
         _ => std::cmp::Ordering::Equal,
     }
 }
-struct SubtitleUrl<'a>(&'a str, usize);
+struct SubtitleUrl<'a>(&'a str, &'a str, usize);
 impl serde::Serialize for SubtitleUrl<'_> {
     fn serialize<S: serde::Serializer>(
         &self,
@@ -3147,20 +3505,28 @@ impl serde::Serialize for SubtitleUrl<'_> {
     ) -> std::result::Result<S::Ok, S::Error> {
         serializer.collect_str(&format_args!(
             "/Videos/{}/{}/Subtitles/{}/Stream.vtt",
-            self.0, self.0, self.1
+            self.0, self.1, self.2
         ))
     }
 }
-struct DirectStreamUrl<'a>(&'a str);
+struct DirectStreamUrl<'a>(&'a str, Option<&'a str>);
 impl serde::Serialize for DirectStreamUrl<'_> {
     fn serialize<S: serde::Serializer>(
         &self,
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
+        if let Some(id) = self.1 {
+            return serializer.collect_str(&format_args!(
+                "/Videos/{}/stream?Static=true&MediaSourceId={}",
+                self.0, id
+            ));
+        }
         serializer.collect_str(&format_args!("/Videos/{}/stream?Static=true", self.0))
     }
 }
 struct MediaStreamSerialize<'a> {
+    source_id: &'a str,
+    delivery_index: Option<usize>,
     stream: &'a MediaStream,
     index: usize,
     item_key: &'a str,
@@ -3208,11 +3574,15 @@ impl serde::Serialize for MediaStreamSerialize<'_> {
             if s.kind == StreamKind::Subtitle && e.is_external == Some(false) {
                 map.serialize_entry("DisplayTitle", &subtitle_title(s))?;
             }
-            if e.is_external == Some(true)
-                || (e.is_external == Some(false) && e.is_text_subtitle == Some(true))
+            if let Some(idx) = self.delivery_index
+                && (e.is_external == Some(true)
+                    || (e.is_external == Some(false) && e.is_text_subtitle == Some(true)))
             {
                 map.serialize_entry("DeliveryMethod", "External")?;
-                map.serialize_entry("DeliveryUrl", &SubtitleUrl(self.item_key, self.index))?;
+                map.serialize_entry(
+                    "DeliveryUrl",
+                    &SubtitleUrl(self.item_key, self.source_id, idx),
+                )?;
             }
             if let Some(v) = &e.codec_tag {
                 map.serialize_entry("CodecTag", &**v)?;
@@ -3234,6 +3604,8 @@ impl serde::Serialize for MediaStreamSerialize<'_> {
     }
 }
 struct StreamsList<'a> {
+    source_id: &'a str,
+    primary: Option<&'a MediaInfo>,
     streams: &'a [MediaStream],
     item_key: &'a str,
 }
@@ -3244,8 +3616,29 @@ impl serde::Serialize for StreamsList<'_> {
     ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeSeq;
         let mut seq = serializer.serialize_seq(Some(self.streams.len()))?;
+        let mut external = self
+            .primary
+            .into_iter()
+            .flat_map(|m| m.streams.iter().enumerate())
+            .filter(|(_, s)| {
+                s.extra
+                    .as_ref()
+                    .is_some_and(|e| e.is_external == Some(true))
+            });
         for (index, stream) in self.streams.iter().enumerate() {
             seq.serialize_element(&MediaStreamSerialize {
+                source_id: self.source_id,
+                delivery_index: if self.primary.is_none() {
+                    Some(index)
+                } else if stream
+                    .extra
+                    .as_ref()
+                    .is_some_and(|e| e.is_external == Some(true))
+                {
+                    external.next().map(|(idx, _)| idx)
+                } else {
+                    None
+                },
                 stream,
                 index,
                 item_key: self.item_key,
@@ -3279,10 +3672,15 @@ struct MediaSourceDto<'a> {
     direct_stream_url: DirectStreamUrl<'a>,
 }
 impl<'a> MediaSourceDto<'a> {
-    fn new(item: &'a Item, media: &'a MediaInfo, default_audio: Option<usize>) -> Self {
+    fn new(
+        item: &'a Item,
+        media: &'a MediaInfo,
+        default_audio: Option<usize>,
+        variant: Option<&'a Variant>,
+    ) -> Self {
         Self {
-            id: &item.key,
-            name: stem(&item.path),
+            id: variant.map_or(&item.key, |v| &v.id),
+            name: variant.map_or_else(|| stem(&item.path), |v| &v.name),
             kind: "Default",
             protocol: "File",
             container: &media.container,
@@ -3290,6 +3688,8 @@ impl<'a> MediaSourceDto<'a> {
             bitrate: media.bitrate,
             run_time_ticks: media.runtime_ticks,
             media_streams: StreamsList {
+                source_id: variant.map_or(&item.key, |v| &v.id),
+                primary: variant.and(item.media.as_deref()),
                 streams: &media.streams,
                 item_key: &item.key,
             },
@@ -3302,7 +3702,7 @@ impl<'a> MediaSourceDto<'a> {
             requires_closing: false,
             default_audio_stream_index: default_audio,
             default_subtitle_stream_index: -1,
-            direct_stream_url: DirectStreamUrl(&item.key),
+            direct_stream_url: DirectStreamUrl(&item.key, variant.map(|v| v.id.as_str())),
         }
     }
 }
@@ -3431,11 +3831,28 @@ impl serde::Serialize for ItemSerialize<'_> {
         map.serialize_entry("RunTimeTicks", &it.runtime_ticks())?;
         if let Some(media) = it.media.as_deref() {
             let default_audio = main_audio(&media.streams).next().map(|(i, _)| i);
-            let src = MediaSourceDto::new(it, media, default_audio);
-            map.serialize_entry("MediaSources", &[src])?;
+            let src = MediaSourceDto::new(it, media, default_audio, None);
+            if it.variants.is_empty() {
+                map.serialize_entry("MediaSources", &[src])?;
+            } else {
+                let mut sources = vec![src];
+                for v in &it.variants {
+                    sources.push(MediaSourceDto::new(
+                        it,
+                        &v.media,
+                        main_audio(&v.media.streams).next().map(|(i, _)| i),
+                        Some(v),
+                    ));
+                }
+                sort_sources(&mut sources, &it.key);
+                map.serialize_entry("MediaSourceCount", &sources.len())?;
+                map.serialize_entry("MediaSources", &sources)?;
+            }
             map.serialize_entry(
                 "MediaStreams",
                 &StreamsList {
+                    source_id: &it.key,
+                    primary: None,
                     streams: &media.streams,
                     item_key: &it.key,
                 },
@@ -3710,6 +4127,14 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             .filter(|i| allowed(i))
             .ok_or(MISS)
     };
+    let find_owner = |k: &str| {
+        find(k).or_else(|_| {
+            all.source(k)
+                .map(|(it, _)| it)
+                .filter(|it| allowed(it))
+                .ok_or(MISS)
+        })
+    };
     let unwatched = json!({"Played":false,"PlaybackPositionTicks":0,"IsFavorite":false});
     // The original file, under every name clients use.
     let direct = match p {
@@ -3722,11 +4147,26 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
     };
     match (r.method.as_str(), p) {
         ("GET" | "HEAD", ["Videos" | "Items", k, _]) if direct => {
-            let item = find(k)?;
+            let sid = r.get("mediasourceid");
+            let (item, root, path) = if let Ok(item) = find(k) {
+                if sid.is_empty() || sid == item.key {
+                    (item, &item.root, &item.path)
+                } else {
+                    let v = item.variants.iter().find(|v| v.id == sid).ok_or(MISS)?;
+                    (item, &v.root, &v.path)
+                }
+            } else if let Some((item, v)) = all.source(k).filter(|(it, _)| allowed(it)) {
+                if !sid.is_empty() && sid != v.id {
+                    return Err(MISS);
+                }
+                (item, &v.root, &v.path)
+            } else {
+                return Err(MISS);
+            };
             if item.is_folder() {
                 return Err(MISS);
             }
-            return stream(item, r).await;
+            return stream(root, path, r).await;
         }
         (
             _,
@@ -3744,7 +4184,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 .into_response());
         }
         ("GET", ["Videos", k, _, "Subtitles", idx, tail @ ..]) => {
-            let item = find(k)?;
+            let item = find_owner(k)?;
             let idx = idx.parse().map_err(|_| BAD)?;
             let Some(file) = item.sub_path(idx) else {
                 // An embedded text stream, served as WebVTT whatever the extension.
@@ -3795,7 +4235,9 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             if it.is_folder() {
                 return Err(BAD);
             }
-            let Some(source) = negotiate(it, r) else {
+            let compat = a.db.lock().unwrap().device_compat(r.token());
+            let sources = negotiate(it, r, &compat);
+            if sources.is_empty() {
                 return Ok((
                     [("x-incompatible", "1")],
                     Json(json!({"ErrorCode":"NoCompatibleStream","MediaSources":[]})),
@@ -3805,11 +4247,11 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             #[derive(Serialize)]
             #[serde(rename_all = "PascalCase")]
             struct PlaybackOut<'a> {
-                media_sources: [MediaSourceDto<'a>; 1],
+                media_sources: Vec<MediaSourceDto<'a>>,
                 play_session_id: String,
             }
             return ok_json(&PlaybackOut {
-                media_sources: [source],
+                media_sources: sources,
                 play_session_id: id(),
             });
         }
@@ -3823,12 +4265,13 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             | ["Sessions", "Playing", ..],
         ) => {
             let report = p[0] == "Sessions";
-            let k = if report {
+            let raw_k = if report {
                 r.item_id().ok_or(BAD)?
             } else {
                 p[1]
             };
-            let item = find(k)?;
+            let item = find_owner(raw_k)?;
+            let k = item.key.as_str();
             let pos = r.body["PositionTicks"].as_u64();
             let update = |db: &mut auth::Db| {
                 let s = db
@@ -4858,6 +5301,27 @@ fn channel_hits(_: &App, _: bool, _: Option<&search::Query>, _: &Call) -> Vec<(u
 impl Item {
     pub(crate) fn set_name(&mut self, name: String) {
         self.name = name.into_boxed_str();
+    }
+    pub(crate) fn set_test_source_limits(
+        &mut self,
+        id: Option<&str>,
+        bitrate: u64,
+        width: u32,
+        height: u32,
+    ) {
+        let media = match id {
+            None => self.media.as_deref_mut().unwrap(),
+            Some(id) => &mut self.variants.iter_mut().find(|v| v.id == id).unwrap().media,
+        };
+        media.bitrate = Some(bitrate);
+        for stream in media
+            .streams
+            .iter_mut()
+            .filter(|s| s.kind == StreamKind::Video)
+        {
+            stream.width = Some(width);
+            stream.height = Some(height);
+        }
     }
     pub(crate) fn set_test_media(&mut self, container: &str, streams: &[V]) {
         if let Some(m) = self.media.as_deref_mut() {

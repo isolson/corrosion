@@ -78,6 +78,7 @@ struct Config {
     genre_rules: Option<library::genres::Rules>,
     movies: Vec<PathBuf>,
     shows: Vec<PathBuf>,
+    fallbacks: Vec<PathBuf>,
     state: PathBuf,
     origin: String,
     api_key: String,
@@ -307,7 +308,15 @@ impl Server {
             let prev = self.items.read().unwrap().clone();
             let imported = library::Imported::load(&self.cfg.state);
             let (movies, shows) = (&self.cfg.movies, &self.cfg.shows);
-            let mut scan = library::scan(movies, shows, &cache, &nfos, &prev, &imported);
+            let mut scan = library::scan(
+                movies,
+                shows,
+                &self.cfg.fallbacks,
+                &cache,
+                &nfos,
+                &prev,
+                &imported,
+            );
             if let Some(rules) = &self.cfg.genre_rules {
                 rules.retain_movie_genres(&mut scan.items, &prev);
             }

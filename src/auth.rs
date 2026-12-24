@@ -65,6 +65,7 @@ impl User {
 mod devices;
 mod invites;
 mod setup;
+pub use devices::Compat;
 use devices::{Client, Device, Kind};
 pub use setup::SetupCode;
 
@@ -629,7 +630,7 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
                 (user, qc.pending.remove(secret).unwrap().client)
             };
             change(a, |db| {
-                db.native_login(a, r, &user, None, client.exchange(r))
+                db.issue_native_session(a, r, &user, Kind::QuickConnect, None, client.exchange(r))
             })
         }
         ("POST", ["Users", "AuthenticateByName"]) => {
@@ -880,6 +881,10 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             change(a, |db| {
                 db.mint_password(target, &label.chars().take(60).collect::<String>())
             })
+        }
+        ("POST", ["account", "devices", key]) => {
+            let k = web_access()?;
+            change(a, |db| db.set_compat(k, db.admin_session(a, r, k), key, b))
         }
         ("DELETE", ["account", "devices", key]) => {
             let k = web_access()?;

@@ -97,6 +97,8 @@ proxy_pass http://127.0.0.1:8097;
 
 ## Auth bootstrap, devices, and pilot verification
 
+Follow the [operations guide](OPERATIONS.md) for the passkey, pairing, recovery and verification steps.
+
 - **First admin passkey:** `/auth/bootstrap` and `POST /auth/setup-code` accept loopback only and close permanently once the first admin passkey exists (`__Host-session`, 30d idle TTL). Mint a one-time setup code (`XXXXX-XXXXX`, 24h TTL, 5 attempts, digest-stored) offline before start (`corrosion CONFIG setup-code`, refuses if listening) or online via loopback `POST /auth/setup-code` with `X-Emby-Token`, then have the operator register at `https://<origin>/#setup`. Alternative loopback invite: `POST /account/invites` for fixed admin ID `fe33aa1c45244eff8b212fe6dbd319cb` (confirm via `GET /Users/Me`; single-use, 24h TTL).
 - **User invites:** Use the Admin portal (`#/admin`) for users and administrator grants. Admin `POST /account/invites` (`{"user_id":"<id>"}`) returns token + relative `/#invite=<token>` once; manage via `GET /account/invites` and `DELETE /account/invites/{id}` (single-use, 24h TTL or restart, max 128 active; browser clears fragment and posts token in body only).
 - **TV pairing:**

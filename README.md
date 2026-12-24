@@ -1,37 +1,32 @@
-<p align="center"><img src="assets/github-hero.webp" alt="Corrosion — The happy path to Jellyfin, Fin, and TV, with a normalized footprint comparison against a full transcoding server" width="100%"></p>
-<p align="center">A Jellyfin server replacement in Rust for direct-play movies, series and optional Live TV, with a compatible API subset and an embedded web player.</p>
-<p align="center"><a href="FEATURES.md">Features &amp; limits</a> · <a href="docs/HOW-TO-USE.md">Setup guide</a> · <a href="https://github.com/isolson/corrosion/releases">Releases</a> · <a href="scripts/measure.py">Benchmarks</a> · <a href="SECURITY.md">Security</a> · <a href="PRIVACY.md">Privacy</a> · <a href="SUPPORT.md">Support</a> · <a href="CONTRIBUTING.md">Contribute</a></p>
+<p align="center"><img src="assets/github-hero.webp" alt="Corrosion: direct-play media server in Rust — Jellyfin-compatible API; search and details under 1 ms (40x+ faster than Jellyfin), library browsing under 5 ms (5x+ faster), and ~20x smaller server codebase" width="100%"></p>
+<p align="center"><a href="FEATURES.md">Features &amp; limits</a> · <a href="docs/HOW-TO-USE.md">Setup guide</a> · <a href="https://github.com/isolson/corrosion/releases">Releases</a> · <a href="docs/native-clients.md">Native apps (preview)</a> · <a href="SUPPORT.md">Support</a> · <a href="PRIVACY.md">Privacy</a> · <a href="CONTRIBUTING.md">Contribute</a> · <a href="SECURITY.md">Security</a> · <a href="docs/MEASUREMENTS.md">Benchmarks</a> · <a href="LICENSE">MIT</a></p>
 
-Built to meet and improve the utilized features and usage patterns of my server and nothing more — **9,315 lines of production Rust** vs 208,464 lines of C# in Jellyfin 10.11.0 (cutting server code by **over 95%**). Incompatible files can be [remuxed once off-peak](docs/HOW-TO-USE.md#preparing-a-direct-play-library-optional-ingest-remux), or left on Jellyfin running beside it.
+> **Direct play only. Corrosion never transcodes and never remuxes on the fly.**
+> Video and audio go out exactly as stored. [Prepare files once at ingest](docs/HOW-TO-USE.md#preparing-a-direct-play-library-optional-ingest-remux) instead of converting on every play.
 
-| Local measurement ([reproduce](scripts/measure.py)) | Default build | VOD-only Core |
-|---|---:|---:|
-| Static Linux `x86_64-unknown-linux-musl` release | 17.5 MB | 9.1 MB |
-| Cold start to `200` on `GET /health` | ~7 ms | ~7 ms |
-| Idle RSS (empty library) | 9.7 MiB | 8.6 MiB |
+**Considering a move from Jellyfin?** Run the [local audit](EVALUATION.md#migrator-audit-jellyfin-or-plex) or give your agent this prompt.
 
-- [x] Native Apple and Android clients select the highest-bitrate playable version first and can fall back to other versions
-- [x] Byte-range playback, resume, Up Next, `.nfo` metadata, and sidecar or embedded text subtitles
-- [x] Infuse, Swiftfin, Neptune, and the built-in web UI (EPG timeline, typo search, foldable postures)
-- [x] Passkey-only browser auth, TV Quick Connect & app passwords, strict parental rating caps
-- [x] Compile-out Cargo islands: `live-tv` (M3U + XMLTV), `oidc` SSO, `jellyfin-import`
+```text
+Read EVALUATION.md and FEATURES.md at https://github.com/isolson/corrosion.
+Run the read-only Jellyfin audit without changing anything. Report only
+redacted counts, mark unknowns, and recommend whether to migrate now,
+after specific fixes, or not at all.
+```
 
-**Left out:** transcoding, on-the-fly remuxing, FFmpeg, VOD HLS temp files, legacy passwords, music, plugins, SyncPlay, trickplay, and metadata scraping.
+## What's inside
+
+- **Direct-play VOD & Jellyfin API subset.** Scans local folders for media, `.nfo` metadata, sidecar artwork and subtitles (`.srt`, `.vtt` and embedded text tracks), serves byte ranges for seeking, and tracks resume, favorites and Next Up across v10/v12 routes for Swiftfin, Infuse, Neptune and [preview Apple/Android apps](docs/native-clients.md). Native clients try the highest-bitrate playable version first and can fall back to other versions.
+- **Embedded Web UI.** Ships inside the binary with an Apple TV–style layout, typo-tolerant search, A–Z D-pad jump, BlurHash posters, a Live TV time-grid guide and foldable postures.
+- **Passkeys & parental controls.** Passkey-only browser sign-in over HTTPS (see [zero-open-port LAN HTTPS](docs/HOW-TO-USE.md#https-on-a-private-lan-zero-open-ports)), TV Quick Connect and app passwords, optional `oidc` SSO, and strict rating caps that hide unrated titles and block Live TV (`403`).
+- **Optional Cargo features.** Start with VOD-only Core (`--no-default-features`, 9.1 MB static musl binary) and add `live-tv` (M3U + XMLTV without FFmpeg), `oidc` or one-time `jellyfin-import` only as needed. Full breakdown and limits in [FEATURES.md](FEATURES.md).
 
 ## Quickstart
 
-Download and verify a [release binary](https://github.com/isolson/corrosion/releases) (or `cargo build --release --locked --no-default-features`), create a `0600` [config file](docs/HOW-TO-USE.md#build-and-configuration), and [configure HTTPS](docs/HOW-TO-USE.md#https-on-a-private-lan-zero-open-ports). Run these commands, then register the first admin passkey at `https://<origin>/#setup`:
-
-```sh
-corrosion server.json setup-code       # prints one-time XXXXX-XXXXX code
-corrosion server.json 2>>requests.jsonl &
-curl -fsS http://127.0.0.1:8097/health # {"healthy":true,"scanning":true}
-```
-
-## Evaluate & set up with your AI agent
-
-Run the [local audit](EVALUATION.md#migrator-audit-jellyfin-or-plex) and share only redacted counts. No SSH access required.
-
-```text
-Check out https://github.com/isolson/corrosion and follow EVALUATION.md
-```
+1. **Install.** Download and verify `corrosion-linux-x86_64-musl` (or VOD-only `corrosion-core-linux-x86_64-musl`) from [Releases](https://github.com/isolson/corrosion/releases), or build from source with `cargo build --release --locked` (`--no-default-features` for Core).
+2. **Configure.** Copy the [example config](docs/HOW-TO-USE.md#build-and-configuration) to `~/.config/corrosion/server.json` (`0600`) with your HTTPS `origin`, private `api_key`, writable `state` path and read-only media paths.
+3. **Migrate (optional).** Before first start, [import users, rating caps, watch state and artwork](docs/HOW-TO-USE.md#jellyfin-import-and-service-runtime) with a build that includes `jellyfin-import`. Starting fresh? Follow the [greenfield guide](EVALUATION.md#greenfield-planning-no-existing-server).
+4. **Start & pair.** Mint the one-time setup code, start Corrosion and open `/#setup` at your HTTPS origin to [create the admin passkey and pair a TV](docs/OPERATIONS.md).
+   ```sh
+   corrosion ~/.config/corrosion/server.json setup-code
+   corrosion ~/.config/corrosion/server.json
+   ```

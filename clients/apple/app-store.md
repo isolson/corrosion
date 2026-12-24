@@ -103,7 +103,7 @@ First release for iPhone, iPad and Apple TV.
 | Support URL | https://github.com/isolson/corrosion/blob/main/SUPPORT.md |
 | Privacy Policy URL | https://github.com/isolson/corrosion/blob/main/PRIVACY.md |
 
-tvOS: App Store Connect needs the privacy policy as pasted text for the Apple TV app. Paste the text of [PRIVACY.md](../../PRIVACY.md) without Markdown marks.
+tvOS: App Store Connect needs the privacy policy as pasted text for the Apple TV app. Use [privacy-tvos.txt](privacy-tvos.txt) for the Apple TV text and the public policy URL above for the full policy.
 
 ## App Privacy
 

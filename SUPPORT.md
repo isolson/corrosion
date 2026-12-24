@@ -18,7 +18,7 @@ For account access or a forgotten server address, contact the person who runs yo
 - Setup, remux, proxy, and operations guidance: [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md)
 - Capability matrix and limits: [FEATURES.md](FEATURES.md)
 - Security invariants and private disclosure: [SECURITY.md](SECURITY.md)
-- Privacy invariants and data deletion: [PRIVACY.md](PRIVACY.md)
+- [Privacy policy](PRIVACY.md) and [server data management](docs/privacy-architecture.md)
 
 ## Filing GitHub issues
 

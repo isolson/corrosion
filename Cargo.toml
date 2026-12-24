@@ -25,14 +25,14 @@ include_dir = "0.7"
 mime_guess = "2"
 openidconnect = { optional = true, version = "4", default-features = false, features = ["reqwest", "rustls-tls"] }
 quick-xml = { version = "0.37", optional = true }
-rand = "0.8"
+rand = "0.10"
 reqwest = { optional = true, version = "0.12", default-features = false, features = ["rustls-tls"] }
 roxmltree = "0.21"
-rusqlite = { optional = true, version = "0.32", features = ["bundled"] }
+rusqlite = { optional = true, version = "0.44", features = ["bundled"] }
 rustix = { version = "1.1.6", features = ["fs"] }
 serde = { version = "1", features = ["derive", "rc"] }
 serde_json = "1"
-sha2 = "0.10"
+sha2 = "0.11"
 socket2 = { version = "0.6", features = ["all"] }
 subtle = "2.6"
 tokio = { version = "1", features = ["full"] }
@@ -44,7 +44,7 @@ webauthn-rs = { version = "0.6", features = ["conditional-ui", "danger-credentia
 [dev-dependencies]
 mp4 = "0.14.0"
 reqwest = { version = "0.12", default-features = false, features = ["json", "stream"] }
-p256 = { version = "0.13", features = ["ecdsa"] }
+p256 = { version = "0.14", features = ["ecdsa"] }
 rsa = { version = "0.10", features = ["pkcs1v15"] }
 tempfile = "3"
 

@@ -1,6 +1,5 @@
 use super::*;
 use base64::{Engine, engine::general_purpose::URL_SAFE_NO_PAD as B64};
-use rand::rngs::OsRng;
 
 #[tokio::test]
 async fn quick_connect_one_use_and_revocation() {
@@ -70,9 +69,9 @@ pub(super) fn registration(flow: &V) -> (V, p256::ecdsa::SigningKey) {
     registration_with_fault(flow, "")
 }
 fn registration_with_fault(flow: &V, fault: &str) -> (V, p256::ecdsa::SigningKey) {
-    use p256::ecdsa::SigningKey;
-    let key = SigningKey::random(&mut OsRng);
-    let point = key.verifying_key().to_encoded_point(false);
+    use p256::{ecdsa::SigningKey, elliptic_curve::Generate};
+    let key = SigningKey::generate();
+    let point = key.verifying_key().to_sec1_point(false);
     let credential_id = Uuid::new_v4();
     let raw = B64.encode(credential_id.as_bytes());
     let rp = Sha256::digest(if fault == "rp" {

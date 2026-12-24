@@ -4711,7 +4711,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                     list.extend(keyed.into_iter().map(|e| e.2));
                 } else {
                     use rand::seq::SliceRandom;
-                    list.shuffle(&mut rand::thread_rng());
+                    list.shuffle(&mut rand::rng());
                 }
                 continue;
             }

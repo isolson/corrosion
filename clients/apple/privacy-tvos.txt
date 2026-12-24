@@ -1,0 +1,21 @@
+Corrosion Privacy Policy
+
+Last updated December 24, 2026
+
+Corrosion plays media from a server you choose. We don’t collect your viewing history, searches, or media library. The app has no advertising, tracking, or third-party analytics. We don’t sell personal information.
+
+Your media server
+
+Corrosion sends your sign-in information, device details, searches, and playback progress directly to your server. This lets you browse your library, save favorites, and resume playback. The person who runs the server controls your account, viewing history, and server logs.
+
+Your Apple devices
+
+Corrosion stores your sign-in session in Apple’s Keychain. Depending on your settings, iCloud may sync your session, recent server addresses, and usernames across your devices. Handoff can share the current title, its identifier, the server, and your playback position with your other Apple devices.
+
+Managing your information
+
+Choose Settings → Sign out to remove your current session and its saved server address and username. Signing out leaves your account and viewing history on the server. Contact your server administrator to have them deleted.
+
+Contact
+
+For privacy questions, email isaac@olson.io. Please leave out passwords, sign-in codes, and private server details.

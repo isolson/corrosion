@@ -1,4 +1,10 @@
-# Support triage and issue reporting
+# Corrosion support
+
+For help with the app, feedback, or feature requests, email [isaac@olson.io](mailto:isaac@olson.io).
+
+If something went wrong, include your device model, operating system, app version, and what happened. Leave out passwords, sign-in codes, server addresses, and private media details.
+
+For account access or a forgotten server address, contact the person who runs your media server.
 
 ## Diagnostic checks (run over SSH on target host)
 

@@ -65,7 +65,6 @@ export function card(item, { wide = false, onclick } = {}) {
     {
       class: "card fx" + (wide ? " wide" : ""),
       data: { ui: "card", id: item.Id },
-      "aria-label": item.Name,
     },
     a,
     h(

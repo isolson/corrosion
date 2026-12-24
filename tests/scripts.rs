@@ -198,7 +198,7 @@ fn remux_apply_converts_audio_and_archives_original() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let staging = dir.path().join("staging");
+    let staging = dir.path().canonicalize().unwrap().join("staging");
     fs::create_dir(&staging).unwrap();
     let input = staging.join("Film.mkv");
     fs::copy(root().join("tests/fixtures/h264-dts.mkv"), &input).unwrap();
@@ -321,7 +321,7 @@ fn remux_reports_both_recovery_paths_when_publish_fails() {
         return;
     }
     let dir = tempfile::tempdir().unwrap();
-    let input = dir.path().join("Film.mkv");
+    let input = dir.path().canonicalize().unwrap().join("Film.mkv");
     let original = root().join("tests/fixtures/h264-dts.mkv");
     fs::copy(&original, &input).unwrap();
     let stub = dir.path().join("mv");

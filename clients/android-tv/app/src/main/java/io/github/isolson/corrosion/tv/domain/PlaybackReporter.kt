@@ -24,7 +24,7 @@ class PlaybackReporter(
     }
 
     suspend fun start(ticks: Long) {
-        if (started) return
+        if (started || stopped) return
         started = true
         post(START, ticks, false)
     }
@@ -41,8 +41,9 @@ class PlaybackReporter(
     suspend fun seeked(ticks: Long, paused: Boolean) = pauseChanged(ticks, paused)
 
     suspend fun stop(ticks: Long) {
-        if (!started || stopped) return
+        if (stopped) return
         stopped = true
+        if (!started) return
         post(STOPPED, ticks, false)
     }
 

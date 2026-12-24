@@ -108,14 +108,15 @@ final class PlayerModel {
     }
 
     func selectVariant(_ variant: StreamVariant) {
-        guard variant.id != activeVariantId else { return }
+        guard !stopped, variant.id != activeVariantId else { return }
         let at = positionTicks
         statusBanner = "Switched to \(variant.label)"
         loadVariant(url: variant.url, mediaSourceId: variant.id, subtitles: variant.subtitles,
-                    resumeTicks: at, initial: false)
+                    resumeTicks: at, initial: false, shouldPlay: player.timeControlStatus != .paused)
     }
 
-    private func fallbackOrFail(reason: String) {
+    func fallbackOrFail(reason: String) async {
+        guard !stopped else { return }
         if let cur = activeVariantId { failedVariants.insert(cur) }
         if let next = presentation.nextFallback(after: activeVariantId, excluding: failedVariants) {
             let at = positionTicks
@@ -123,12 +124,13 @@ final class PlayerModel {
             loadVariant(url: next.url, mediaSourceId: next.id, subtitles: next.subtitles,
                         resumeTicks: at, initial: false)
         } else {
+            await stop()
             error = CorrosionError.incompatible.message
         }
     }
 
     private func loadVariant(url: URL, mediaSourceId: String?, subtitles: [SubtitleTrack],
-                             resumeTicks: Ticks, initial: Bool) {
+                             resumeTicks: Ticks, initial: Bool, shouldPlay: Bool = true) {
         decodeCheckTask?.cancel()
         decodeCheckTask = nil
         watchers.forEach { $0.cancel() }
@@ -154,7 +156,7 @@ final class PlayerModel {
         item.externalMetadata = PlayerMetadata.items(for: PlayerInfo(item: presentation.item))
         #endif
         player.replaceCurrentItem(with: item)
-        player.play()
+        if shouldPlay { player.play() } else { player.pause() }
         refreshNowPlaying()
         loadArtwork(for: item)
         if !initial {
@@ -162,8 +164,13 @@ final class PlayerModel {
             lastSubtitle = nil
             select(subtitles.first { $0.label == prevLabel })
         }
+        // A local item can become ready before the async iterator requests its next value.
+        // Buffer status changes so a paused switch still applies its pending seek.
+        let (statuses, changes) = AsyncStream<AVPlayerItem.Status>.makeStream()
+        let subscription = item.publisher(for: \.status).sink { changes.yield($0) }
         watchers.append(Task { [weak self] in
-            for await status in item.publisher(for: \.status).values {
+            defer { subscription.cancel() }
+            for await status in statuses {
                 guard let self, !self.stopped, self.player.currentItem === item else { return }
                 switch status {
                 case .readyToPlay:
@@ -176,7 +183,7 @@ final class PlayerModel {
                     await self.loadAudio(item)
                     if self.player.currentItem === item { self.scheduleDecodeCheck(for: item) }
                 case .failed:
-                    self.fallbackOrFail(reason: "compatibility")
+                    await self.fallbackOrFail(reason: "compatibility")
                 default: break
                 }
             }
@@ -190,7 +197,7 @@ final class PlayerModel {
         watchers.append(Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.failedToPlayToEndTimeNotification, object: item) {
                 guard let self, !self.stopped, self.player.currentItem === item else { return }
-                self.fallbackOrFail(reason: "compatibility")
+                await self.fallbackOrFail(reason: "compatibility")
             }
         })
         watchers.append(Task { [weak self] in
@@ -240,7 +247,7 @@ final class PlayerModel {
             try? await Task.sleep(for: .seconds(2))
             guard !Task.isCancelled, let self, self.player.currentItem === item, !self.stopped else { return }
             if item.presentationSize == .zero && self.player.timeControlStatus == .playing {
-                self.fallbackOrFail(reason: "video compatibility")
+                await self.fallbackOrFail(reason: "video compatibility")
             }
         }
     }
@@ -299,6 +306,7 @@ final class PlayerModel {
     }
 
     private func tick(_ time: CMTime) {
+        guard !stopped else { return }
         if time.seconds.isFinite, resumeApplied, time.seconds != position { position = time.seconds }
         #if os(tvOS)
         clearEmbeddedSubtitlesIfNeeded()
@@ -317,6 +325,7 @@ final class PlayerModel {
     enum ReportKind { case start, progress, stopped }
 
     private func report(_ kind: ReportKind, force: Bool = false, position: Ticks? = nil) async {
+        if stopped, case .progress = kind { return }
         if force { _ = schedule.shouldReport(at: Date(), force: true) }
         let report = PlaybackReport(itemId: presentation.item.id, positionTicks: position ?? positionTicks,
                                     playSessionId: presentation.playSessionId, mediaSourceId: presentation.mediaSourceId,

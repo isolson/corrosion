@@ -10,6 +10,16 @@ import org.junit.Assert.assertEquals
 import org.junit.Test
 
 class PlaybackReporterTest {
+    @Test fun unsupportedTracksBeforeReadyCannotStartReportingLater() = runBlocking {
+        val sent = mutableListOf<String>()
+        val reporter = PlaybackReporter("item", null, null, { path, _ -> sent += path }, { 0L })
+        reporter.stop(0)
+        reporter.start(0)
+        reporter.pauseChanged(20, true)
+        reporter.stop(20)
+        assertEquals(emptyList<String>(), sent)
+    }
+
     @Test fun cadenceAndPayload() = runBlocking {
         var now = 0L
         val sent = mutableListOf<Pair<String, PlaybackReport>>()

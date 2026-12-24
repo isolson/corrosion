@@ -2534,6 +2534,13 @@ async function test() {
       ),
       page.click("#refresh"),
     ]);
+    // Unlimited and large limits have no meter or placeholder text.
+    for (const limit of ["0", "200"]) {
+      await page.selectOption('[data-ui="tuner-slots"]', limit);
+      await page.locator("#status").getByText("0 / " + (limit === "0" ? "unlimited" : limit) + " tuners").waitFor();
+      assert.doesNotMatch(await page.locator("#status").innerText(), /null/);
+      assert.equal(await page.locator("#status .meter").count(), 0);
+    }
     // The admin changes the provider's stream limit without a restart.
     await Promise.all([
       page.waitForResponse(

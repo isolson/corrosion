@@ -196,7 +196,7 @@ async function status() {
   const s = await api("/LiveTv/Status");
   const healthy = s.Guides.length && s.Guides.every(Boolean);
   $("status").replaceChildren(
-    !s.Limit || s.Limit > 16 ? null : h(
+    !s.Limit || s.Limit > 16 ? document.createDocumentFragment() : h(
       "div",
       {
         class: "meter",

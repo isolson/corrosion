@@ -48,6 +48,8 @@ Compare findings against [FEATURES.md](FEATURES.md) and report:
 - **Prep vs fallback:** Distinguish files fixable via off-peak ingest remux (MKV, `hev1` HEVC, DTS/TrueHD, surround without stereo AAC — never adding missing hardware video decoders), small in-scope Rust fixes ([CONTRIBUTING.md](CONTRIBUTING.md): failing synthetic test → minimal patch → Cargo feature matrix), and out-of-scope/transcode needs left on side-by-side Jellyfin/Plex.
 - **Mutation gate:** Obtain explicit operator approval before installing binaries, writing configs, editing proxy rules, remuxing files, or starting services via [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md). Pilot on one device beside the existing server so rollback is pointing that client back.
 
+For Apple pilots, record whether you tested the [native app](docs/native-clients.md) or a Home Screen web shortcut. Both use the rusted play mark. Only the native iOS and macOS apps use the layered Liquid Glass icon.
+
 ### Evaluation rubric and gap worksheet
 
 Keep the evaluation brief short (one screen, ~25–35 lines). Finish Phase 1 with one clear verdict before building, remuxing or touching live hosts:

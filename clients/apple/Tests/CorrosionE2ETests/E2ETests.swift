@@ -107,6 +107,8 @@ struct E2ETests {
         await shows.load()
         #expect(Set(shows.recent.map(\.name)) == ["Tides", "Sprouts"])
         #expect(shows.recent.allSatisfy { $0.type == .series })
+        let recent = try await client.recentlyAdded(accountKey: account.stored.accountKey)
+        #expect(Set(recent.map(\.id)) == Set((movies.recent + shows.recent).map(\.id)))
     }
 
     @Test func detailSeasonsEpisodesAndSimilar() async throws {
@@ -323,6 +325,8 @@ struct E2ETests {
     @Test func cappedKidSeesOnlySafeTitlesAndNoLiveTV() async throws {
         let kid = try await server.kid("tvOS")
         let movies = try await kid.items(type: .movie).items.map(\.name)
+        let recent = try await kid.recentlyAdded(accountKey: "kid")
+        #expect(Set(recent.map(\.title)) == Set(movies + ["Sprouts"]))
         #expect(Set(movies) == ["Deep Field", "Alpha Rising", "9 Lives"], "PG-13 and R are hidden")
         #expect(try await kid.items(type: .series).items.map(\.name) == ["Sprouts"], "TV-14 is hidden")
         let admin = try await server.admin()

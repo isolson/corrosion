@@ -16,9 +16,10 @@
 ## On your Apple devices
 
 - Voice search on Mac uses the microphone and on-device speech recognition. The app sends no audio to any server. It sends only the search text to your server.
+- On Apple TV, iPhone and iPad, the app stores up to eight recently added titles locally for the Home Screen. Apple TV uses poster URLs without sign-in tokens to load artwork from your server. Anyone viewing the Home Screen may see these titles.
 - On iPhone and iPad, the app stores up to eight Up Next titles and their progress on the device for the Home Screen widget. The widget makes no network requests.
 - On iPhone, iPad and Mac, the app adds recent titles to the device's Spotlight index.
-- Sign-out or a change of account clears the widget data and the Spotlight entries.
+- Sign-out or a change of account clears the Top Shelf and widget data and the Spotlight entries.
 - Handoff sends the open title's name, ID, server and playback position to your other Apple devices through Apple.
 
 ## Data removal and reset procedures

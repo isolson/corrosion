@@ -12,6 +12,7 @@ Guidance for agents evaluating Corrosion fit before deployment. Pair with [FEATU
 
 Establish context before touching any host:
 - **Migration source:** Jellyfin migrator, Plex migrator, or greenfield (no server yet).
+- **Apple Home Screen check.** Open the signed-in app, then verify Recently Added on Apple TV’s top row and in the iOS widget. Switch profiles and check that restricted titles disappear.
 - **Clients:** Target TV apps (Infuse, Swiftfin, Neptune, Roku, Android TV, Channels, TellyFlip, Moonfin), mobile apps, and browsers.
 - **Native playback:** Compare available playable versions in descending bitrate order. Versions without a bitrate follow known bitrates.
 - **Optional islands:** Whether Live TV or OIDC SSO are needed.

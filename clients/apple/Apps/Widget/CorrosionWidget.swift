@@ -2,38 +2,57 @@ import CorrosionKit
 import SwiftUI
 import WidgetKit
 
-struct UpNextTimelineEntry: TimelineEntry {
+struct LibraryTimelineEntry: TimelineEntry {
     let date: Date
-    let items: [UpNextEntry]
+    let items: [HomeScreenEntry]
 }
 
-struct UpNextProvider: TimelineProvider {
-    func placeholder(in context: Context) -> UpNextTimelineEntry {
-        UpNextTimelineEntry(date: Date(), items: Self.sampleItems)
+struct LibraryProvider: TimelineProvider {
+    func placeholder(in context: Context) -> LibraryTimelineEntry {
+        LibraryTimelineEntry(date: Date(), items: sampleItems)
     }
 
-    func getSnapshot(in context: Context, completion: @escaping (UpNextTimelineEntry) -> Void) {
-        let loaded = UpNextSnapshotStore.load().items
-        completion(UpNextTimelineEntry(date: Date(), items: loaded.isEmpty && context.isPreview ? Self.sampleItems : loaded))
+    func getSnapshot(in context: Context, completion: @escaping (LibraryTimelineEntry) -> Void) {
+        let loaded = items
+        completion(LibraryTimelineEntry(date: Date(), items: loaded.isEmpty && context.isPreview ? sampleItems : loaded))
     }
 
-    func getTimeline(in context: Context, completion: @escaping (Timeline<UpNextTimelineEntry>) -> Void) {
+    func getTimeline(in context: Context, completion: @escaping (Timeline<LibraryTimelineEntry>) -> Void) {
         let now = Date()
-        let entry = UpNextTimelineEntry(date: now, items: UpNextSnapshotStore.load().items)
+        let entry = LibraryTimelineEntry(date: now, items: items)
         let nextRefresh = Calendar.current.date(byAdding: .minute, value: 30, to: now) ?? now.addingTimeInterval(1800)
         completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
     }
 
-    private static let sampleItems: [UpNextEntry] = [
-        UpNextEntry(id: "sample-1", tab: .shows, title: "Severance", subtitle: "S2 E4 · Woe's Hollow", progress: 0.42, accountKey: "sample"),
-        UpNextEntry(id: "sample-2", tab: .movies, title: "Blade Runner 2049", subtitle: "2017 · 2h 44m", progress: 0.65, accountKey: "sample"),
-        UpNextEntry(id: "sample-3", tab: .shows, title: "The Bear", subtitle: "S3 E1 · Tomorrow", progress: 0.15, accountKey: "sample"),
-    ]
+    let recent: Bool
+
+    private var items: [HomeScreenEntry] {
+        recent ? RecentlyAddedStore.load() : UpNextSnapshotStore.load().items
+    }
+
+    private var sampleItems: [HomeScreenEntry] {
+        if recent {
+            return [
+                HomeScreenEntry(id: "sample-1", tab: .shows, title: "Severance", subtitle: "2022", progress: 0, accountKey: "sample"),
+                HomeScreenEntry(id: "sample-2", tab: .movies, title: "Blade Runner 2049", subtitle: "2017 · 2h 44m", progress: 0, accountKey: "sample"),
+            ]
+        }
+        return [
+            HomeScreenEntry(id: "sample-1", tab: .shows, title: "Severance", subtitle: "S2 E4 · Woe's Hollow", progress: 0.42, accountKey: "sample"),
+            HomeScreenEntry(id: "sample-2", tab: .movies, title: "Blade Runner 2049", subtitle: "2017 · 2h 44m", progress: 0.65, accountKey: "sample"),
+            HomeScreenEntry(id: "sample-3", tab: .shows, title: "The Bear", subtitle: "S3 E1 · Tomorrow", progress: 0.15, accountKey: "sample"),
+        ]
+    }
 }
 
-struct UpNextWidgetView: View {
+struct LibraryWidgetView: View {
     @Environment(\.widgetFamily) private var family
-    var entry: UpNextTimelineEntry
+    var entry: LibraryTimelineEntry
+    let recent: Bool
+
+    private func destination(_ item: HomeScreenEntry) -> URL {
+        recent ? item.detailURL : item.playURL
+    }
 
     private let accent = Color(red: 0.90, green: 0.31, blue: 0.24)
     private let surface = Color.white.opacity(0.08)
@@ -67,17 +86,17 @@ struct UpNextWidgetView: View {
                         .foregroundStyle(.white.opacity(0.68))
                         .lineLimit(1)
                 }
-                progressBar(first.progress)
+                if !recent { progressBar(first.progress) }
             } else {
-                Text("Nothing in Up Next")
+                Text(recent ? "No recent titles" : "Nothing in Up Next")
                     .font(.subheadline.weight(.medium))
                     .foregroundStyle(.white.opacity(0.75))
-                Text("Start watching in Corrosion.")
+                Text(recent ? "Open Corrosion to refresh." : "Start watching in Corrosion.")
                     .font(.caption)
                     .foregroundStyle(.white.opacity(0.5))
             }
         }
-        .widgetURL(entry.items.first?.playURL ?? DeepLink.tab(.shows).url)
+        .widgetURL(entry.items.first.map(destination) ?? DeepLink.tab(.shows).url)
     }
 
     private var mediumView: some View {
@@ -132,17 +151,17 @@ struct UpNextWidgetView: View {
 
     private var header: some View {
         HStack(spacing: 6) {
-            Image(systemName: "play.circle.fill")
+            Image(systemName: recent ? "clock.fill" : "play.circle.fill")
                 .foregroundStyle(accent)
-            Text("Up Next")
+            Text(recent ? "Recently Added" : "Up Next")
                 .font(.caption.weight(.semibold))
                 .foregroundStyle(.white.opacity(0.75))
             Spacer()
         }
     }
 
-    private func itemLinkRow(_ item: UpNextEntry) -> some View {
-        Link(destination: item.playURL) {
+    private func itemLinkRow(_ item: HomeScreenEntry) -> some View {
+        Link(destination: destination(item)) {
             VStack(alignment: .leading, spacing: 4) {
                 HStack(alignment: .firstTextBaseline) {
                     Text(item.title)
@@ -150,7 +169,7 @@ struct UpNextWidgetView: View {
                         .foregroundStyle(.white)
                         .lineLimit(1)
                     Spacer(minLength: 6)
-                    Image(systemName: "play.fill")
+                    Image(systemName: recent ? "chevron.right" : "play.fill")
                         .font(.caption2)
                         .foregroundStyle(accent)
                 }
@@ -160,7 +179,7 @@ struct UpNextWidgetView: View {
                         .foregroundStyle(.white.opacity(0.65))
                         .lineLimit(1)
                 }
-                progressBar(item.progress)
+                if !recent { progressBar(item.progress) }
             }
             .padding(.horizontal, 10)
             .padding(.vertical, 7)
@@ -182,10 +201,10 @@ struct UpNextWidgetView: View {
 
     private var emptyRow: some View {
         VStack(alignment: .leading, spacing: 4) {
-            Text("You're all caught up")
+            Text(recent ? "No recent titles" : "You're all caught up")
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(.white)
-            Text("Movies and episodes you start appear here.")
+            Text(recent ? "Open Corrosion to refresh your library." : "Movies and episodes you start appear here.")
                 .font(.caption)
                 .foregroundStyle(.white.opacity(0.6))
         }
@@ -194,12 +213,21 @@ struct UpNextWidgetView: View {
     }
 }
 
-struct CorrosionUpNextWidget: Widget {
-    let kind: String = "CorrosionUpNextWidget"
-
+private struct RecentlyAddedWidget: Widget {
     var body: some WidgetConfiguration {
-        StaticConfiguration(kind: kind, provider: UpNextProvider()) { entry in
-            UpNextWidgetView(entry: entry)
+        StaticConfiguration(kind: RecentlyAddedStore.widgetKind, provider: LibraryProvider(recent: true)) { entry in
+            LibraryWidgetView(entry: entry, recent: true)
+        }
+        .configurationDisplayName("Recently Added")
+        .description("Browse the newest movies and shows in your library.")
+        .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
+    }
+}
+
+struct CorrosionUpNextWidget: Widget {
+    var body: some WidgetConfiguration {
+        StaticConfiguration(kind: "CorrosionUpNextWidget", provider: LibraryProvider(recent: false)) { entry in
+            LibraryWidgetView(entry: entry, recent: false)
         }
         .configurationDisplayName("Up Next")
         .description("Resume movies and episodes right from your Home Screen.")
@@ -210,6 +238,7 @@ struct CorrosionUpNextWidget: Widget {
 @main
 struct CorrosionWidgetBundle: WidgetBundle {
     var body: some Widget {
+        RecentlyAddedWidget()
         CorrosionUpNextWidget()
     }
 }

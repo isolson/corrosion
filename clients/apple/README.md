@@ -44,6 +44,8 @@ The E2E tests start the server with `Process` and compile on macOS only.
 
 Enable the iCloud capability with Key-value storage on the tvOS and iOS targets for the signing team. The Keychain items use `kSecAttrSynchronizable` and need no extra entitlement.
 
+Enable App Group `group.io.github.isolson.corrosion` on both iOS and tvOS apps and their extensions (`CorrosionWidget` and `CorrosionTopShelf`).
+
 ## Sign-in
 
 1. Enter the server. The app shows a six-digit code and `https://<host>/#/connect`.

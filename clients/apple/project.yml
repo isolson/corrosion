@@ -32,6 +32,7 @@ targets:
     dependencies:
       - package: Corrosion
         product: CorrosionUI
+      - target: CorrosionTopShelf
     info:
       path: Generated/tvOS/Info.plist
       properties:
@@ -53,12 +54,42 @@ targets:
       path: Generated/tvOS/Corrosion.entitlements
       properties:
         com.apple.developer.ubiquity-kvstore-identifier: $(TeamIdentifierPrefix)$(CFBundleIdentifier)
+        com.apple.security.application-groups:
+          - group.io.github.isolson.corrosion
     settings:
       base:
         PRODUCT_BUNDLE_IDENTIFIER: io.github.isolson.corrosion
         PRODUCT_NAME: Corrosion
         TARGETED_DEVICE_FAMILY: 3
         ASSETCATALOG_COMPILER_APPICON_NAME: App Icon & Top Shelf Image
+  CorrosionTopShelf:
+    type: app-extension
+    platform: tvOS
+    sources: [Apps/TopShelf, Apps/Shared/PrivacyInfo.xcprivacy]
+    dependencies:
+      - package: Corrosion
+        product: CorrosionKit
+    info:
+      path: Generated/TopShelf/Info.plist
+      properties:
+        CFBundleDisplayName: Corrosion Recently Added
+        CFBundleShortVersionString: $(MARKETING_VERSION)
+        CFBundleVersion: $(CURRENT_PROJECT_VERSION)
+        NSAppTransportSecurity:
+          NSAllowsLocalNetworking: true
+        NSExtension:
+          NSExtensionPointIdentifier: com.apple.tv-top-shelf
+          NSExtensionPrincipalClass: $(PRODUCT_MODULE_NAME).ContentProvider
+    entitlements:
+      path: Generated/TopShelf/CorrosionTopShelf.entitlements
+      properties:
+        com.apple.security.application-groups:
+          - group.io.github.isolson.corrosion
+    settings:
+      base:
+        PRODUCT_BUNDLE_IDENTIFIER: io.github.isolson.corrosion.topshelf
+        TARGETED_DEVICE_FAMILY: 3
+        SKIP_INSTALL: YES
   Corrosion:
     type: application
     scheme: {}
@@ -130,7 +161,7 @@ targets:
     info:
       path: Generated/Widget/Info.plist
       properties:
-        CFBundleDisplayName: Corrosion Up Next
+        CFBundleDisplayName: Corrosion
         CFBundleShortVersionString: $(MARKETING_VERSION)
         CFBundleVersion: $(CURRENT_PROJECT_VERSION)
         NSExtension:

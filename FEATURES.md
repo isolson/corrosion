@@ -73,6 +73,8 @@ Default build enables all three islands. Sizes below are unstripped static `x86_
 ## Native clients
 
 **Preview (pre-hardware E2E).** The [first-party clients](clients/) still need end-to-end tests on physical devices.
+Native Apple and Android players order playable versions by descending bitrate for initial selection and fallback, with unknown bitrates last.
+
 For v0.1.0, use the embedded Web UI or a Jellyfin-compatible TV app. See the [native build notes](docs/native-clients.md).
 
 | Client | Behavior | Verified |

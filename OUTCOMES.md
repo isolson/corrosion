@@ -108,6 +108,7 @@ Implementation notes: [docs/native-clients.md](docs/native-clients.md).
 - Ship first-party clients for Apple TV, iPhone and iPad, macOS and Android TV under `clients/`. Each one follows its platform's navigation, focus and player conventions and the product grammar of [docs/apple-tv-ui-spec.md](docs/apple-tv-ui-spec.md).
 - Sign in with Quick Connect first and an app password as the fallback. Keep the session in the platform keystore. On Apple platforms, sync the session and server history through iCloud so a second device signs in without a new code.
 - Browse Movies, Shows, Up Next, genres, search and detail with seasons and episodes. Play by direct play through the system player, resume, report progress, mark played and favorite.
+- Select playable VOD versions in descending bitrate order for initial playback and fallback. Put unknown bitrates last and keep server order for ties.
 - Watch Live TV with a guide, a player HUD, channel zapping and lease release on exit.
 - On the Android TV guide, keep only the muted preview, the focused programme, the M3U group pills and the time axis above the grid. Search filters the grid in place by channel and show while Live TV is selected. Channel refresh stays in the web Admin portal.
 - On Apple TV, the Mac and the web player, change channels from a remote or keyboard the same way: the first up or down reveals a channel picker, later presses step it, and it tunes once they stop or at once on Select.

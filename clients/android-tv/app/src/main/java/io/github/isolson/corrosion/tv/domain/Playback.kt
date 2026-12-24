@@ -189,7 +189,7 @@ class Playback(
                 hasVideo = hasVideo,
                 hasAudio = hasAudio,
             )
-        }
+        }.sortedByDescending { it.bitrate } // Missing bitrates follow known ones; ties keep server order.
         val first = variants.firstOrNull() ?: return PlaybackPlan.Incompatible
         return PlaybackPlan.Vod(
             itemId = item.id,

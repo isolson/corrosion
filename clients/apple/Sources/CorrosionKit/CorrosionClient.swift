@@ -279,6 +279,12 @@ public final class CorrosionClient: Sendable {
             variants.append(StreamVariant(id: sid, label: label, bitrate: source.bitrate, url: url, subtitles: subs,
                                           hasVideo: hasVideo, hasAudio: hasAudio))
         }
+        // Missing bitrates follow known ones; ties keep server order.
+        variants.sort {
+            guard let lhs = $0.bitrate else { return false }
+            guard let rhs = $1.bitrate else { return true }
+            return lhs > rhs
+        }
         guard let first = variants.first else { throw CorrosionError.incompatible }
         return Presentation(item: item, url: first.url, startTicks: start, playSessionId: info.playSessionId,
                             mediaSourceId: info.mediaSources.first { ($0.id ?? item.id) == first.id }?.id, subtitles: first.subtitles, variants: variants)

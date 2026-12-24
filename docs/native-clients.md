@@ -1,6 +1,6 @@
 # Native clients: Apple TV, iOS, macOS, Android TV and Android foldables
 
-Bottom line: `clients/apple/` holds one SwiftUI codebase with three app targets (tvOS, iOS + WidgetKit extension, macOS) on a shared `CorrosionKit` package. `clients/android-tv/` holds one Kotlin Compose app for Android TV, phones and foldables. Both speak the Jellyfin-compatible API of this server (direct play only against Corrosion; optional HLS fallback when connected to a Jellyfin server) and follow the product grammar of [apple-tv-ui-spec.md](apple-tv-ui-spec.md). Acceptance criteria: [OUTCOMES.md § 5](../OUTCOMES.md#5-native-clients).
+Bottom line: `clients/apple/` holds one SwiftUI codebase with three app targets (tvOS, iOS + WidgetKit extension, macOS) on a shared `CorrosionKit` package. `clients/android-tv/` holds one Kotlin Compose app for Android TV, phones and foldables. Both speak the Jellyfin-compatible API of this server (direct play only against Corrosion; optional HLS fallback when connected to a Jellyfin server) and follow the product grammar of [apple-tv-ui-spec.md](apple-tv-ui-spec.md). Acceptance criteria: [OUTCOMES.md § 5](../OUTCOMES.md#5-native-clients). Server config reference (`apple_app_ids`, `android_apps`): [REFERENCE.md](REFERENCE.md#native-passkeys-apple-and-android) (see also the [docs index](README.md)).
 
 ## 1. Layout and toolchains
 

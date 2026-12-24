@@ -3,7 +3,7 @@
 Target: `web/` matches Apple TV app (tvOS 26 / macOS / iOS 26 Liquid Glass) in layout, typography, material, button physics, and motion, plus the **Connect a TV** hub (§ 4.9–4.12).
 Acceptance gates: `tests/ui-eval` core ≥ 90/100 (every category ≥ 80%), Connect hub ≥ 16/20 (§ 11 G), `tests/browser.cjs` green, required `cargo` checks green.
 
-Status (2026-12-19): v1 UI merged in [#2](https://github.com/isolson/corrosion/pull/2). Harness v2 scores merged UI **96.5/100** (§ 13); pre-#2 baseline **72/100** (§ 12). Run `node tests/ui-eval/run.cjs --headed` and read `target/ui-eval/scorecard.md` for current gaps.
+Status (2026-12-19): v1 UI merged on `main` (see [the reference](REFERENCE.md) for routes and labels). Harness v2 scores merged UI **96.5/100** (§ 13); pre-merge baseline **72/100** (§ 12). Run `node tests/ui-eval/run.cjs --headed` and read `target/ui-eval/scorecard.md` for current gaps.
 
 ## 1. Scope and constraints
 

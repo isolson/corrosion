@@ -161,6 +161,9 @@ public struct RootView: View {
                 #else
                 MainTabs(account: account)
                     .id(account.stored.accountKey)
+                    .task(id: scenePhase == .active ? account.stored.accountKey : nil) {
+                        if scenePhase == .active { await session.refreshRecentlyAdded() }
+                    }
                 #endif
             }
             ToastOverlay()

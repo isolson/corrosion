@@ -105,6 +105,7 @@ Defines required outcomes, hard constraints, and automated verification criteria
 Implementation notes: [docs/native-clients.md](docs/native-clients.md).
 
 ### Outcomes
+- Apple TV Top Shelf and the first iOS widget show the signed-in profile’s newest movies and series together. Selection opens details. Keep Up Next available on iOS and clear both lists on sign-out or account change.
 - Ship first-party clients for Apple TV, iPhone and iPad, macOS and Android TV under `clients/`. Each one follows its platform's navigation, focus and player conventions and the product grammar of [docs/apple-tv-ui-spec.md](docs/apple-tv-ui-spec.md).
 - Sign in with Quick Connect first and an app password as the fallback. Keep the session in the platform keystore. On Apple platforms, sync the session and server history through iCloud so a second device signs in without a new code.
 - Browse Movies, Shows, Up Next, genres, search and detail with seasons and episodes. Play by direct play through the system player, resume, report progress, mark played and favorite.

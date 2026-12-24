@@ -17,6 +17,7 @@ after specific fixes, or not at all.
 
 - **Direct-play VOD & Jellyfin API subset.** Scans local folders for media, `.nfo` metadata, sidecar artwork and subtitles (`.srt`, `.vtt` and embedded text tracks), serves byte ranges for seeking, and tracks resume, favorites and Next Up across v10/v12 routes for Swiftfin, Infuse, Neptune and [preview Apple/Android apps](docs/native-clients.md). Native clients try the highest-bitrate playable version first and can fall back to other versions.
 - **Apple apps.** The rusted play button appears in layers of Liquid Glass on iPhone, iPad and Mac. On Apple TV, it moves as you focus the app.
+- **Apple Home Screen.** Highlight Corrosion in the top row on Apple TV or add the Recently Added widget on iPhone or iPad to see new movies and shows. Select a title to open its details.
 - **Embedded Web UI.** Ships inside the binary with an Apple TV–style layout, typo-tolerant search, A–Z D-pad jump, BlurHash posters, a Live TV time-grid guide and foldable postures.
 - **Passkeys & parental controls.** Passkey-only browser sign-in over HTTPS (see [zero-open-port LAN HTTPS](docs/HOW-TO-USE.md#https-on-a-private-lan-zero-open-ports)), TV Quick Connect and app passwords, optional `oidc` SSO, and strict rating caps that hide unrated titles and block Live TV (`403`).
 - **Optional Cargo features.** Start with VOD-only Core (`--no-default-features`, 9.1 MB static musl binary) and add `live-tv` (M3U + XMLTV without FFmpeg), `oidc` or one-time `jellyfin-import` only as needed. Full breakdown and limits in [FEATURES.md](FEATURES.md).

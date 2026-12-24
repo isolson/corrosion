@@ -1,12 +1,14 @@
 import Foundation
 
-/// One Up Next entry persisted for the iOS WidgetKit extension. Contains display metadata only (never tokens).
-public struct UpNextEntry: Codable, Equatable, Hashable, Identifiable, Sendable {
+/// Display metadata shared with WidgetKit and TVServices.
+public struct HomeScreenEntry: Codable, Equatable, Hashable, Identifiable, Sendable {
     public var id: String
     public var tab: LibraryTab
     public var title: String
     public var subtitle: String?
     public var progress: Double
+    public var posterURL: URL?
+    public var detailURL: URL { DeepLink.item(itemId: id).url }
     /// Non-secret account scope (`serverIdentity|userId`) so different profiles on the same server stay isolated.
     public var accountKey: String
 
@@ -46,9 +48,9 @@ public struct UpNextEntry: Codable, Equatable, Hashable, Identifiable, Sendable 
 /// Persisted snapshot read by the Up Next widget timeline provider.
 public struct UpNextSnapshot: Codable, Equatable, Sendable {
     public var updatedAt: Date
-    public var items: [UpNextEntry]
+    public var items: [HomeScreenEntry]
 
-    public init(updatedAt: Date = Date(), items: [UpNextEntry] = []) {
+    public init(updatedAt: Date = Date(), items: [HomeScreenEntry] = []) {
         self.updatedAt = updatedAt
         self.items = items
     }
@@ -98,7 +100,7 @@ public enum UpNextSnapshotStore {
         #endif
         let existing = load(defaults: defaults)
         let keptOtherTab = existing.items.filter { $0.accountKey == accountKey && $0.tab != tab }
-        let fresh = items.map { UpNextEntry(item: $0, tab: tab, accountKey: accountKey) }
+        let fresh = items.map { HomeScreenEntry(item: $0, tab: tab, accountKey: accountKey) }
         var seen = Set<String>()
         let merged = (fresh + keptOtherTab).filter { seen.insert($0.id).inserted }
         let snapshot = UpNextSnapshot(updatedAt: now, items: Array(merged.prefix(maxEntries)))

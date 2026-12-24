@@ -359,10 +359,15 @@ import Testing
         UpNextSnapshotStore.update(tab: .movies, items: [movie], accountKey: adminAccount.stored.accountKey, defaults: widgetDefaults)
         #expect(UpNextSnapshotStore.load(defaults: widgetDefaults).items.count == 1)
 
+        t.respond("GET", "/Items", body: #"{"Items":[{"Id":"s","Name":"Show","Type":"Series"}],"TotalRecordCount":1}"#)
+        await session.refreshRecentlyAdded()
+        #expect(RecentlyAddedStore.load(defaults: widgetDefaults).map(\.id) == ["s"])
+
         // 401 ends the session and MUST wipe widget metadata immediately.
         session.report(CorrosionError.unauthorized)
         #expect(session.account == nil)
         #expect(UpNextSnapshotStore.load(defaults: widgetDefaults).items.isEmpty)
+        #expect(RecentlyAddedStore.load(defaults: widgetDefaults).isEmpty)
     }
 
     @Test func playerModelDismissDuringAdvanceDoesNotRestartOrRetainCallback() async throws {
@@ -624,6 +629,7 @@ import Testing
         let movie = Item(id: "m-adult", name: "Restricted", type: .movie, runTimeTicks: Ticks(seconds: 3600),
                          userData: UserData(playbackPositionTicks: 600 * 10_000_000, played: false, isFavorite: false))
         UpNextSnapshotStore.update(tab: .movies, items: [movie], accountKey: adminStored.accountKey, defaults: widgetDefaults)
+        RecentlyAddedStore.save([HomeScreenEntry(item: movie, tab: .movies, accountKey: adminStored.accountKey)], defaults: widgetDefaults)
         defaults.set(adminStored.accountKey, forKey: "corrosion.cache.accountKey")
         #expect(UpNextSnapshotStore.load(defaults: widgetDefaults).items.count == 1)
 
@@ -644,6 +650,7 @@ import Testing
         await session.restore()
         #expect(session.account?.user.id == "kid")
         #expect(UpNextSnapshotStore.load(defaults: widgetDefaults).items.isEmpty)
+        #expect(RecentlyAddedStore.load(defaults: widgetDefaults).isEmpty)
     }
 
     @Test func liveInterruptionPreservesAutoResumeWhileExplicitUserPauseCancelsIt() {

@@ -3,6 +3,27 @@ import Testing
 @testable import CorrosionKit
 
 @Suite struct ClientTests {
+    @Test func recentlyAddedUsesServerOrderAcrossLibraries() async throws {
+        let t = MockTransport()
+        t.respond("GET", "/Items", body: """
+        {"Items":[{"Id":"s","Name":"Show","Type":"Series","IsFolder":true,"ImageTags":{"Primary":"p"}},
+                  {"Id":"m","Name":"Movie","Type":"Movie"},
+                  {"Id":"e","Name":"Episode","Type":"Episode"},
+                  {"Id":"m","Name":"Movie","Type":"Movie"}],"TotalRecordCount":4}
+        """)
+        let entries = try await CorrosionClient.mock(t).recentlyAdded(accountKey: "profile")
+        let query = try #require(t.requests("GET", "/Items").first).query
+        #expect(query["IncludeItemTypes"] == "Movie,Series")
+        #expect(query["SortBy"] == "DateCreated")
+        #expect(query["SortOrder"] == "Descending")
+        #expect(query["Limit"] == "8")
+        #expect(entries.map(\.tab) == [.shows, .movies])
+        #expect(entries.map { DeepLink(url: $0.detailURL) } == [.item(itemId: "s"), .item(itemId: "m")])
+        #if os(tvOS)
+        #expect(entries.first?.posterURL?.path.hasSuffix("/Items/s/Images/Primary") == true)
+        #endif
+    }
+
     @Test func authorizationHeaderCarriesIdentityAndToken() {
         let identity = ClientIdentity(clientName: "Corrosion iOS", deviceName: "Isaac's \"Phone\"", deviceId: "abc", version: "1.2.3")
         #expect(identity.authorizationHeader(token: "t0k")

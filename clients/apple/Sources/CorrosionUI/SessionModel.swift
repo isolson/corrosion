@@ -3,6 +3,8 @@ import Foundation
 import Observation
 #if canImport(WidgetKit) && os(iOS)
 import WidgetKit
+#elseif os(tvOS)
+import TVServices
 #endif
 
 /// Owns the signed-in session and the stores behind it.
@@ -158,14 +160,35 @@ public final class SessionModel {
         }
     }
 
+    func refreshRecentlyAdded() async {
+        guard let current = account else { return }
+        do {
+            let entries = try await current.client.recentlyAdded(accountKey: current.stored.accountKey)
+            guard !Task.isCancelled, current.client === account?.client else { return }
+            RecentlyAddedStore.save(entries, defaults: widgetDefaults)
+            #if os(tvOS)
+            TVTopShelfContentProvider.topShelfContentDidChange()
+            #elseif os(iOS)
+            WidgetCenter.shared.reloadTimelines(ofKind: RecentlyAddedStore.widgetKind)
+            #endif
+        } catch {
+            if !Task.isCancelled, current.client === account?.client, error as? CorrosionError == .unauthorized {
+                endSession()
+            }
+        }
+    }
+
     /// Clears system-visible caches (WidgetKit snapshot and Spotlight index) so no previous
     /// profile's titles ever leak across account transitions or parental rating caps.
     private func clearSystemCaches() {
         defaults.removeObject(forKey: Self.cacheOwnerKey)
         UpNextSnapshotStore.clear(defaults: widgetDefaults)
+        RecentlyAddedStore.clear(defaults: widgetDefaults)
         SpotlightIndexer.clear()
         #if canImport(WidgetKit) && os(iOS)
         WidgetCenter.shared.reloadAllTimelines()
+        #elseif os(tvOS)
+        TVTopShelfContentProvider.topShelfContentDidChange()
         #endif
     }
 

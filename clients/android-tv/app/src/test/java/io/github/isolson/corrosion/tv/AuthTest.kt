@@ -36,7 +36,7 @@ class AuthTest {
         server.enqueue(json("""{"Code":"123456","Secret":"sec1"}"""))
         server.enqueue(json("""{"Secret":"sec1","Code":"123456","Authenticated":false}"""))
         server.enqueue(json("""{"Secret":"sec1","Code":"123456","Authenticated":true}"""))
-        server.enqueue(json(AUTH_RESULT))
+        server.enqueue(json(AUTH_RESULT.replace("\"Policy\":{", "\"Policy\":{\"LiveOnly\":true,")))
         val a = auth(store)
 
         val qc = a.initiate(server.base())
@@ -46,7 +46,8 @@ class AuthTest {
 
         assertEquals("tok-abc", s.token)
         assertEquals("tok-abc", store.load()?.token)
-        assertTrue(s.isAdmin && s.liveTv)
+        assertTrue(s.isAdmin && s.liveTv && s.liveOnly)
+        assertTrue(store.load()?.liveOnly == true)
 
         val init = server.takeRequest()
         assertEquals("POST", init.method)

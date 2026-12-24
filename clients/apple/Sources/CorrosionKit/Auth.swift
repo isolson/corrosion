@@ -3,9 +3,11 @@ import Foundation
 public struct UserPolicy: Codable, Hashable, Sendable {
     public var isAdministrator: Bool
     public var enableLiveTvAccess: Bool
+    public var liveOnly: Bool = false
 
     enum CodingKeys: String, CodingKey {
         case isAdministrator = "IsAdministrator"
+        case liveOnly = "LiveOnly"
         case enableLiveTvAccess = "EnableLiveTvAccess"
     }
 
@@ -17,6 +19,7 @@ public struct UserPolicy: Codable, Hashable, Sendable {
     public init(from decoder: Decoder) throws {
         let c = try decoder.container(keyedBy: CodingKeys.self)
         isAdministrator = try c.decodeIfPresent(Bool.self, forKey: .isAdministrator) ?? false
+        liveOnly = try c.decodeIfPresent(Bool.self, forKey: .liveOnly) ?? false
         enableLiveTvAccess = try c.decodeIfPresent(Bool.self, forKey: .enableLiveTvAccess) ?? false
     }
 }

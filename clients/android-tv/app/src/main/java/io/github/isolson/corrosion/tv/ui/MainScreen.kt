@@ -55,8 +55,15 @@ private enum class TopTab(val label: String, val icon: ImageVector) {
 /** Floating glass pill nav over full-bleed content. Tabs select on focus, as on tvOS. */
 @Composable
 fun MainScreen(nav: Nav, session: Session) {
-    val tabs = TopTab.entries.filter { it != TopTab.Live || session.liveTv }
-    var selected by rememberSaveable { mutableIntStateOf(0) }
+    val tabs = TopTab.entries.filter {
+        when (it) {
+            TopTab.Movies, TopTab.Shows -> !session.liveOnly
+            TopTab.Live -> session.liveTv
+            TopTab.Search -> !session.liveOnly || session.liveTv
+            TopTab.Settings -> true
+        }
+    }
+    var selected by rememberSaveable(session.liveOnly, session.liveTv) { mutableIntStateOf(0) }
     val tab = tabs[selected.coerceIn(0, tabs.lastIndex)]
     // The remote's Search key and `/` open the guide's own search while Live TV shows. A focused text
     // field consumes `/` first, so this bubbling handler only sees it when nobody is typing.

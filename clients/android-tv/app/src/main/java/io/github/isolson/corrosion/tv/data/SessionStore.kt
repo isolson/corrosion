@@ -20,6 +20,7 @@ data class Session(
     val token: String,
     val isAdmin: Boolean = false,
     val liveTv: Boolean = false,
+    val liveOnly: Boolean = false,
 ) {
     /** Never print the token. */
     override fun toString() = "Session(server=$server, user=$userName, admin=$isAdmin, liveTv=$liveTv)"

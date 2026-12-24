@@ -11,7 +11,8 @@ struct MacShell: View {
             VStack(spacing: 0) {
                 HStack {
                     ForEach(CouchRemote.Page.allCases, id: \.self) { page in
-                        if page != .live || account.user.policy.enableLiveTvAccess {
+                        if (page != .live || account.user.policy.enableLiveTvAccess)
+                            && (!account.user.policy.liveOnly || (page != .movies && page != .shows)) {
                             Button(page.rawValue) { remote.navigate(page) }
                                 .remoteStyle(LetterStyle(selected: remote.page == page, monospaced: false))
                                 .remotePriority(-1)
@@ -19,11 +20,11 @@ struct MacShell: View {
                     }
                 }.padding(.vertical, 12)
                 ZStack {
-                    if remote.visited.contains(.movies) {
+                    if !account.user.policy.liveOnly && remote.visited.contains(.movies) {
                         HomeView(tab: .movies, account: account)
                             .macTabActive(remote.page == .movies)
                     }
-                    if remote.visited.contains(.shows) {
+                    if !account.user.policy.liveOnly && remote.visited.contains(.shows) {
                         HomeView(tab: .shows, account: account)
                             .macTabActive(remote.page == .shows)
                     }
@@ -53,6 +54,12 @@ struct MacShell: View {
                 .allowsHitTesting(remote.active)
         }
         .environment(\.couch, remote)
+        .onChange(of: account.user.policy, initial: true) { _, policy in
+            remote.homePage = policy.liveOnly ? (policy.enableLiveTvAccess ? .live : .settings) : .movies
+            if policy.liveOnly || (remote.page == .live && !policy.enableLiveTvAccess) {
+                remote.navigate(remote.homePage, reset: true)
+            }
+        }
         .onAppear {
             remote.playback = playback
             remote.startObservingExternalDisplay()

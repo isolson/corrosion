@@ -40,12 +40,13 @@ Default build enables all three islands. Sizes below are unstripped static `x86_
 ### Live TV constraints
 
 - Any rating cap returns `403` on all Live TV routes.
-- Concurrent viewers on the same channel share one upstream connection with independent leases; slot limit enforces globally; interrupted streams reconnect automatically.
+- Concurrent viewers on the same channel share one upstream connection with independent leases; optional global and per-playlist limits count distinct upstream channels; interrupted streams reconnect automatically.
 - Per-channel ring buffer: ≤6 segments, ≤8 MiB each, zero temp files.
 - Invalid XMLTV responses preserve the last valid guide. Sources must be MPEG-TS or unencrypted HLS with TS segments.
-- **Max streams:** `POST /account/tuner` `{"slots": n}` (or Admin → Server), `1..=16`, persists in `state.json`, overrides `tuner.slots`. Applies to new tunes immediately without dropping active streams.
+- **Max streams:** `POST /account/tuner` `{"slots": n}` (or Admin → Server), `0` for unlimited or a positive integer, persists in `state.json`, overrides `tuner.slots`. Applies to new tunes immediately without dropping active streams.
 - **Refresh:** `POST /LiveTv/Refresh` (or Refresh guide in Admin). Auto-refreshes every 4h on success; retries with backoff on failure.
-- **Leases:** ≤2 leases per device (3rd evicts oldest). Idle direct MPEG-TS viewers reap after `idle_ms`.
+- **Live-only mode** activates with playlists and no configured library paths. A failed playlist refresh keeps that source’s last working channels in memory while other sources update. User managers can maintain standard accounts and their Live TV permissions.
+- **Leases:** A positive global limit without `playlist_slots` keeps the legacy two leases per device (third evicts oldest). Idle direct MPEG-TS viewers reap after `idle_ms`.
 - **Better Picture:** When a stream response sends a same-origin `Link: <...>; rel="alternate"` header whose `HEAD` returns `X-Quality` (≤16 characters), `GET /LiveStreams/Better?LiveStreamId=` returns that label and an `OpenToken` without taking a slot. `POST /LiveStreams/Open` opens the alternate feed on its own hub and lease (2× first-keyframe wait), returning `429` when no slot is free or the device already holds two leases, without evicting any viewer or dropping an existing lease. Feeds are not time-aligned, so a swap can jump a few seconds.
 - **Guide intake:** Streaming XMLTV parser (never buffers whole document); gzip detected by magic bytes (`.xml.gz` or `Content-Encoding: gzip`); accepts `<!DOCTYPE>`. Caps: 1 GiB decoded, 512 MiB wire, 128 MiB playlist, 1 MiB XML event.
 - **Channel logos:** Priority `tvg-logo` > XMLTV `<icon>`. Server-fetched with SSRF guards: public unicast per hop, ≤5 redirects, no HTTPS→HTTP downgrade, 2 MiB max, 5 s deadline; decoded and re-encoded via `image`, served at `/Items/{id}/Images/Primary`.

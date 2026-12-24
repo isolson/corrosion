@@ -216,6 +216,7 @@ data class PasskeyLoginStart(
 @Serializable
 data class Policy(
     @SerialName("IsAdministrator") val isAdministrator: Boolean = false,
+    @SerialName("LiveOnly") val liveOnly: Boolean = false,
     @SerialName("EnableLiveTvAccess") val enableLiveTvAccess: Boolean = false,
 )
 

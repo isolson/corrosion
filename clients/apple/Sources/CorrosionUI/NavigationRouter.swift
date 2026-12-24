@@ -191,7 +191,11 @@ public final class NavigationRouter {
                 return
             }
             playback.screen = nil
-            selectedTab = tab
+            if account.user.policy.liveOnly && (tab == .movies || tab == .shows) {
+                selectedTab = account.user.policy.enableLiveTvAccess ? .live : .search
+            } else {
+                selectedTab = tab
+            }
             resetToken += 1
 
         case .search(let query):

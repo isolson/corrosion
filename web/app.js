@@ -62,7 +62,7 @@ function hideLive() {
   tabs = tabs.filter((b) => b.dataset.tab !== "Live");
   document.querySelector("[data-tab=Live]")?.setAttribute("hidden", "");
 }
-let tab = "Movie",
+let homeTab = "Movie", tab = homeTab,
   gen = 0,
   navAbort = null,
   returnTo = null,
@@ -241,7 +241,7 @@ async function closeConnect() {
 }
 
 async function openAdmin(push = true) {
-  if (!session.admin) {
+  if (!session.admin && !session.manager) {
     if (location.hash) history.replaceState(null, "", location.pathname);
     return;
   }
@@ -313,7 +313,7 @@ async function closeSearch() {
 // `#/live` opens the guide, or redirects to Home when the user has no Live TV.
 async function openLive() {
   if (LOADERS.Live) return navigate("Live");
-  await navigate("Movie");
+  await navigate(homeTab);
   history.replaceState(null, "", "#/home");
 }
 const guard = (promise) => promise.catch((e) => message(e.message, true));
@@ -421,7 +421,7 @@ $("home")
   .querySelector("[data-ui=brand]")
   .addEventListener("click", (e) => {
     e.preventDefault();
-    guard(navigate("Movie"));
+    guard(navigate(homeTab));
   });
 
 const start = route();
@@ -431,10 +431,17 @@ account
     if (!me) return signIn(invite);
     session.uid = me.Id;
     session.admin = !!me.Policy?.IsAdministrator;
+    session.manager = !!me.Policy?.IsUserManager;
     if (me.Policy?.EnableLiveTvAccess === false) hideLive();
+    if (me.Policy?.LiveOnly) {
+      for (const b of tabs) if (["Movie", "Series"].includes(b.dataset.tab)) b.hidden = true;
+      tabs = tabs.filter((b) => !b.hidden);
+      homeTab = LOADERS.Live ? "Live" : "Account";
+      $("home").querySelector("[data-ui=search-entry]").hidden = !LOADERS.Live;
+    }
     $("home").hidden = false;
     if (start.live) await openLive();
-    else await navigate("Movie");
+    else await navigate(homeTab);
     // A deep link lands on Home first so that Back returns to Home, not to the previous site.
     if (start.item) await openItem(start.item, null, true);
     // A signed-out visitor keeps the fragment: passkey sign-in reloads the page and lands here.

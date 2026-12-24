@@ -40,7 +40,8 @@ pub struct Config {
     guides: Vec<String>,
     mapping: Map<String, String>,
     user_agent: String,
-    slots: usize,
+    slots: Option<usize>,
+    pub(super) playlist_slots: Vec<usize>,
     deadline_ms: u64,
     idle_ms: u64,
     // Let media streams follow an HTTPS-to-HTTP redirect. Playlists and guides never do.
@@ -59,7 +60,8 @@ impl Default for Config {
             guides: vec![],
             mapping: Map::new(),
             user_agent: "Corrosion".into(),
-            slots: 1,
+            slots: None,
+            playlist_slots: vec![],
             deadline_ms: 5000,
             idle_ms: 18000,
             allow_http_stream_redirects: false,
@@ -68,6 +70,7 @@ impl Default for Config {
 }
 #[derive(Clone)]
 struct Channel {
+    playlist: usize,
     url: Url,
     guide: String,
     number: u32,
@@ -336,7 +339,7 @@ fn extinf(line: &str) -> Option<(&str, &str)> {
 }
 // Add the playlist's channels to `out`. Skip a bad entry, never the whole
 // playlist. A playlist with no usable entry fails.
-fn playlist(text: impl BufRead, out: &mut Map<String, Channel>) -> Result<()> {
+fn playlist(text: impl BufRead, out: &mut Map<String, Channel>, index: usize) -> Result<()> {
     let before = out.len();
     let (mut header, mut meta) = (false, None);
     for line in text.lines() {
@@ -382,7 +385,14 @@ fn playlist(text: impl BufRead, out: &mut Map<String, Channel>) -> Result<()> {
         let k = [guide.clone(), format!("{guide}\n{name}")]
             .into_iter()
             .chain((2..).map(|n| format!("{guide}\n{name}\n{n}")))
-            .map(|s| hash(&s)[..32].to_string())
+            .map(|s| {
+                (if index == 0 {
+                    hash(&s)
+                } else {
+                    hash(&format!("playlist:{index}\0{s}"))
+                })[..32]
+                    .to_string()
+            })
             .find(|k| !out.contains_key(k))
             .unwrap();
         let number = attr("tvg-chno")
@@ -403,6 +413,7 @@ fn playlist(text: impl BufRead, out: &mut Map<String, Channel>) -> Result<()> {
         out.insert(
             k.clone(),
             Channel {
+                playlist: index,
                 url,
                 guide,
                 number,
@@ -757,42 +768,43 @@ pub fn retry_after(failures: u32) -> Duration {
 // tunes until enough streams end.
 #[derive(Default)]
 struct Slots {
-    count: Mutex<(usize, usize)>,
+    count: Mutex<Counts>,
     freed: Notify,
 }
-struct Slot(Arc<Slots>);
+#[derive(Default)]
+struct Counts {
+    limit: usize,
+    used: usize,
+    playlists: Vec<(usize, usize)>,
+}
+struct Slot(Arc<Slots>, usize);
 impl Drop for Slot {
     fn drop(&mut self) {
-        self.0.count.lock().unwrap().1 -= 1;
+        let mut c = self.0.count.lock().unwrap();
+        c.used -= 1;
+        c.playlists[self.1].1 -= 1;
+        drop(c);
         self.0.freed.notify_waiters();
     }
 }
 impl Slots {
-    fn try_take(self: &Arc<Self>) -> Option<Slot> {
+    fn try_take(self: &Arc<Self>, index: usize) -> Option<Slot> {
         let mut c = self.count.lock().unwrap();
-        (c.1 < c.0).then(|| {
-            c.1 += 1;
-            Slot(self.clone())
-        })
-    }
-    async fn take(self: &Arc<Self>) -> Slot {
-        loop {
-            // Register before the check, so a release in between still wakes us.
-            let freed = self.freed.notified();
-            tokio::pin!(freed);
-            freed.as_mut().enable();
-            if let Some(slot) = self.try_take() {
-                return slot;
-            }
-            freed.await
+        let (limit, used) = c.playlists[index];
+        if (c.limit != 0 && c.used >= c.limit) || (limit != 0 && used >= limit) {
+            return None;
         }
+        c.used += 1;
+        c.playlists[index].1 += 1;
+        Some(Slot(self.clone(), index))
     }
     fn set(&self, limit: usize) {
-        self.count.lock().unwrap().0 = limit;
+        self.count.lock().unwrap().limit = limit;
         self.freed.notify_waiters();
     }
     fn usage(&self) -> (usize, usize) {
-        *self.count.lock().unwrap()
+        let c = self.count.lock().unwrap();
+        (c.limit, c.used)
     }
 }
 pub struct Live {
@@ -917,7 +929,7 @@ impl Drop for Direct {
     }
 }
 impl Live {
-    pub fn new(cfg: &Config) -> Self {
+    pub fn new(cfg: &Config, live_only: bool) -> Self {
         assert!(
             cfg.deadline_ms > 0 && cfg.idle_ms >= 2,
             "invalid tuner deadlines"
@@ -949,7 +961,13 @@ impl Live {
             logos: logo::Logos::new(cfg),
             cat: Default::default(),
             slots: Arc::new(Slots {
-                count: Mutex::new((cfg.slots, 0)),
+                count: Mutex::new(Counts {
+                    limit: cfg.slots.unwrap_or(usize::from(!live_only)),
+                    used: 0,
+                    playlists: (0..cfg.playlists.len())
+                        .map(|i| (cfg.playlist_slots.get(i).copied().unwrap_or(0), 0))
+                        .collect(),
+                }),
                 ..Default::default()
             }),
             hubs: Default::default(),
@@ -984,18 +1002,27 @@ impl Live {
         let _guard = self.refresh_lock.lock().await;
         let mut channels = Map::new();
         let mut valid = true;
-        for url in &self.cfg.playlists {
-            let mut found = std::mem::take(&mut channels);
-            let parse = move |r| playlist(r, &mut found).map(|()| found);
+        for (index, url) in self.cfg.playlists.iter().enumerate() {
+            let parse = move |r| {
+                let mut found = Map::new();
+                playlist(r, &mut found, index)?;
+                Ok(found)
+            };
             match self.provider.stream(url, PLAYLIST_MAX, parse).await {
-                Ok(found) => channels = found,
+                Ok(found) => channels.extend(found),
                 Err(_) => {
                     valid = false;
-                    break;
+                    let cat = self.cat.read().unwrap();
+                    channels.extend(
+                        cat.channels
+                            .iter()
+                            .filter(|(_, c)| c.playlist == index)
+                            .map(|(k, c)| (k.clone(), c.clone())),
+                    );
                 }
             }
         }
-        if valid && !channels.is_empty() {
+        if !channels.is_empty() {
             // Keep logos from the stored guides while new guides download.
             let mut cat = self.cat.write().unwrap();
             cat.channels = channels;
@@ -1057,10 +1084,38 @@ impl Live {
     pub(crate) fn stored_programmes(&self) -> usize {
         self.cat.read().unwrap().guides.iter().map(Vec::len).sum()
     }
-    fn hub(&self, k: &str) -> Option<Arc<Hub>> {
+    // Publish the hub in the same critical section as admission. Two simultaneous
+    // viewers of the last available channel must both be able to join it.
+    fn try_hub(&self, k: &str, url: &Url, index: usize, better: bool) -> Option<Arc<Hub>> {
         let mut hubs = self.hubs.lock().unwrap();
+        if let Some(hub) = hubs.get(k).and_then(Weak::upgrade) {
+            return Some(hub);
+        }
+        let permit = self.slots.try_take(index)?;
         hubs.retain(|_, h| h.strong_count() > 0);
-        hubs.get(k).and_then(Weak::upgrade)
+        let url = url.clone();
+        let (tx, rx) = watch::channel(Ring::default());
+        let mut provider = self.provider.clone();
+        if better {
+            provider.start *= BETTER_START;
+        }
+        let viewers = Arc::downgrade(&self.leases);
+        let stream = rx.clone();
+        let task = tokio::spawn(async move {
+            let _permit = permit;
+            pump::run(provider, url, tx).await;
+            // End every viewer of this failed pump, never a replacement hub.
+            if let Some(viewers) = viewers.upgrade() {
+                viewers
+                    .lock()
+                    .unwrap()
+                    .retain(|_, l| !l.hub.rx.same_channel(&stream));
+            }
+        });
+        let hub = Arc::new(Hub { task, rx });
+        hubs.insert(k.into(), Arc::downgrade(&hub));
+        self.slots.freed.notify_waiters();
+        Some(hub)
     }
     async fn join(
         &self,
@@ -1083,70 +1138,47 @@ impl Live {
             k.to_owned()
         };
         // An unknown channel never evicts a working stream.
-        if !self.cat.read().unwrap().channels.contains_key(k) {
-            return Err(MISS);
+        let (url, index) = {
+            let cat = self.cat.read().unwrap();
+            let channel = cat.channels.get(k).ok_or(MISS)?;
+            (
+                better.as_ref().unwrap_or(&channel.url).clone(),
+                channel.playlist,
+            )
+        };
+        let bounded = self.slots.usage().0 != 0 && self.cfg.playlist_slots.is_empty();
+        if !evict && !has_room(&self.leases.lock().unwrap(), &owner) {
+            return Err(Code::TOO_MANY_REQUESTS);
         }
-        // Hold a hub this device shares, so its own eviction cannot end it.
-        let existing = self.hub(&name);
-        {
-            let mut leases = self.leases.lock().unwrap();
-            if evict {
-                make_room(&mut leases, &owner);
-            } else if !has_room(&leases, &owner) {
+        let open_hub = || self.try_hub(&name, &url, index, better.is_some());
+        let hub = if let Some(hub) = open_hub() {
+            hub
+        } else {
+            if !evict {
                 return Err(Code::TOO_MANY_REQUESTS);
             }
-        }
-        let hub = match existing {
-            Some(hub) => hub,
-            None => {
-                let mut provider = self.provider.clone();
-                let url = if let Some(url) = &better {
-                    provider.start *= BETTER_START;
-                    url.clone()
-                } else {
-                    let cat = self.cat.read().unwrap();
-                    cat.channels.get(k).ok_or(MISS)?.url.clone()
-                };
-                let permit = match self.slots.try_take() {
-                    Some(permit) => permit,
-                    None if !evict => return Err(Code::TOO_MANY_REQUESTS),
-                    None => {
-                        // A device that changes channel frees its own slot first.
-                        // The old pump releases its permit a moment after abort.
-                        self.leases
-                            .lock()
-                            .unwrap()
-                            .retain(|_, l| l.owner != owner || l.channel == k);
-                        let wait = ZAP.min(Duration::from_millis(self.cfg.idle_ms) / 4);
-                        tokio::time::timeout(wait, self.slots.take())
-                            .await
-                            .map_err(|_| Code::TOO_MANY_REQUESTS)?
-                    }
-                };
-                let mut hubs = self.hubs.lock().unwrap();
-                // Another viewer may have tuned this channel while we waited.
-                if let Some(hub) = hubs.get(&name).and_then(Weak::upgrade) {
-                    hub
-                } else {
-                    let (tx, rx) = watch::channel(Ring::default());
-                    let viewers = Arc::downgrade(&self.leases);
-                    let stream = rx.clone();
-                    let task = tokio::spawn(async move {
-                        let _permit = permit;
-                        pump::run(provider, url, tx).await;
-                        // End every viewer of this failed pump, never a replacement hub.
-                        if let Some(viewers) = viewers.upgrade() {
-                            viewers
-                                .lock()
-                                .unwrap()
-                                .retain(|_, l| !l.hub.rx.same_channel(&stream));
-                        }
-                    });
-                    let hub = Arc::new(Hub { task, rx });
-                    hubs.insert(name, Arc::downgrade(&hub));
-                    hub
-                }
+            // Legacy global limits let a channel change free this device's slot.
+            // Source-specific limits must never evict a different source.
+            if bounded {
+                self.leases
+                    .lock()
+                    .unwrap()
+                    .retain(|_, l| l.owner != owner || l.channel == k);
             }
+            let wait = ZAP.min(Duration::from_millis(self.cfg.idle_ms) / 4);
+            tokio::time::timeout(wait, async {
+                loop {
+                    let changed = self.slots.freed.notified();
+                    tokio::pin!(changed);
+                    changed.as_mut().enable();
+                    if let Some(hub) = open_hub() {
+                        break hub;
+                    }
+                    changed.await;
+                }
+            })
+            .await
+            .map_err(|_| Code::TOO_MANY_REQUESTS)?
         };
         let mut rx = hub.rx.clone();
         tokio::time::timeout(self.provider.deadline * 3, async {
@@ -1170,15 +1202,18 @@ impl Live {
         if db.identify(a, r).as_deref() != Some(user) {
             return Err(NO);
         }
+        if !db.users.get(user).is_some_and(auth::User::live_access) {
+            return Err(DENY);
+        }
         let key = id();
         let mut active = self.leases.lock().unwrap();
         if let Some(e) = hub.rx.borrow().error {
             return Err(e);
         }
         // Concurrent tunes may all have passed the first check.
-        if evict {
+        if bounded && evict {
             make_room(&mut active, &owner);
-        } else if !has_room(&active, &owner) {
+        } else if !evict && !has_room(&active, &owner) {
             return Err(Code::TOO_MANY_REQUESTS);
         }
         let (closed, mut ended) = watch::channel(false);
@@ -1219,6 +1254,9 @@ impl Live {
             }
         });
         Ok(key)
+    }
+    pub fn retain_users(&self, valid: impl Fn(&str) -> bool) {
+        self.leases.lock().unwrap().retain(|_, l| valid(&l.uid));
     }
     pub fn retain_sessions(&self, valid: impl Fn(&str) -> bool) {
         self.leases.lock().unwrap().retain(|_, l| valid(&l.owner));
@@ -1473,7 +1511,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             if limit == 0 || start >= total {
                 return ok(json!({"Items": [], "TotalRecordCount": total, "StartIndex": start}));
             }
-            channels.sort_by_key(|c| c.number);
+            channels.sort_by_key(|c| (c.number, c.playlist));
             let end = start.saturating_add(limit).min(total);
             let items: Vec<V> = channels[start..end]
                 .iter()
@@ -1569,14 +1607,15 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             a.admin(r, uid)?;
             let cat = l.cat.read().unwrap();
             let leases = l.leases.lock().unwrap();
-            let (limit, used) = l.slots.usage();
+            let counts = l.slots.count.lock().unwrap();
             let viewers = leases
                 .values()
                 .map(|d| json!({"UserId":d.uid,"ChannelId":d.channel}))
                 .collect::<Vec<_>>();
             ok(json!({
-                "Used": used,
-                "Limit": limit,
+                "Used": counts.used,
+                "Limit": counts.limit,
+                "Playlists": counts.playlists.iter().map(|(limit,used)|json!({"Limit":limit,"Used":used})).collect::<Vec<_>>(),
                 "Viewers": viewers,
                 "Guides": cat.status,
                 "Channels": cat.channels.len()
@@ -1857,10 +1896,13 @@ mod tests {
         base
     }
     fn provider() -> Live {
-        Live::new(&Config {
-            deadline_ms: 2000,
-            ..Default::default()
-        })
+        Live::new(
+            &Config {
+                deadline_ms: 2000,
+                ..Default::default()
+            },
+            false,
+        )
     }
     // About 160 MiB of XMLTV in 64 KiB chunks, more than the old 128 MiB cap.
     // Wanted programmes sit at both ends. With `zip`, every chunk is its own
@@ -1932,7 +1974,7 @@ mod tests {
         let live = provider();
         let parse = |r| {
             let mut out = Map::new();
-            playlist(r, &mut out).map(|()| out.len())
+            playlist(r, &mut out, 0).map(|()| out.len())
         };
         for (path, max, want) in [
             ("/whole", PLAYLIST_MAX, Ok(1)),
@@ -1947,10 +1989,13 @@ mod tests {
     async fn tls_connection_handshake_deadline() {
         let socket = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
         let target = Url::parse(&format!("https://{}", socket.local_addr().unwrap())).unwrap();
-        let live = Live::new(&Config {
-            deadline_ms: 150,
-            ..Default::default()
-        });
+        let live = Live::new(
+            &Config {
+                deadline_ms: 150,
+                ..Default::default()
+            },
+            false,
+        );
         let stalled = tokio::spawn(async move {
             let (_socket, _peer) = socket.accept().await.unwrap();
             tokio::time::sleep(Duration::from_secs(2)).await;
@@ -1968,6 +2013,7 @@ mod tests {
         cat.channels.insert(
             ch_id.clone(),
             Channel {
+                playlist: 0,
                 url: Url::parse("http://127.0.0.1:9/ch1").unwrap(),
                 guide: "ch1".into(),
                 number: 1,

@@ -2,6 +2,10 @@
 
 Guidance for agents evaluating Corrosion fit before deployment. Pair with [FEATURES.md](FEATURES.md) for capability boundaries and [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md) once approved for setup.
 
+## Live-only evaluation
+
+Count distinct simultaneous channels per M3U and viewers per channel separately. For 200 distinct feeds at 8 Mb/s each, budget 1.6 Gb/s inbound and the same outbound for one viewer each, plus overhead. Verify sustained throughput, file descriptors, buffer memory and provider allowances on the intended hardware. The loopback test checks admission and media delivery with small synthetic segments.
+
 ## Hard limit
 
 - **Zero VOD transcoding and zero on-the-fly remuxing.** Clients must decode stored container and codecs directly; mismatches return `NoCompatibleStream`.

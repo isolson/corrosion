@@ -47,6 +47,8 @@ Defines required outcomes, hard constraints, and automated verification criteria
 ## 2. Live TV / IPTV
 
 ### Required outcomes
+- With playlists and no movie or show paths, skip VOD indexing, advertise `Policy.LiveOnly`, open eligible clients on Live TV and expose a Jellyfin `livetv` collection. Preserve mixed mode when a path is configured.
+- Verify 200 independent uncapped channel leases and media segments on loopback. Enforce optional source limits independently and retain each failed source’s previous channels. See `src/tests/tuner.rs`.
 - Support M3U tuners, multiple prioritized XMLTV EPG sources, and explicit channel-to-guide mapping.
 - Implement Jellyfin Live TV endpoints for Roku, Android TV, Apple TV (Neptune, TellyFlip, Channels), and Web UI:
   - `/LiveTv/Channels`, `/LiveTv/Programs`, `/LiveTv/Programs/Recommended`, `/LiveTv/Programs/{id}`, `/DisplayPreferences/livetv`, live stream playback (`live.m3u8`, segments, direct stream), `/LiveStreams/Better`, `/LiveStreams/Open`, `/LiveStreams/Close`, `DELETE /Videos/ActiveEncodings`.
@@ -80,6 +82,7 @@ Defines required outcomes, hard constraints, and automated verification criteria
 - **Web player:** Browse movies, series, Live TV; direct-play compatible media; display clear error on incompatible codecs.
 - **App sign-in link:** `#/connect?code=<6 digits>&return=corrosion` fills the code and shows the preview, after passkey sign-in if needed. It never approves without a tap, because a link can carry another person's code. After a successful approval, `return=corrosion` navigates to exactly `corrosion://connected`. Any other value is ignored, and so is any code that isn't exactly six digits.
 - **Quick Connect:** Implement `GET /QuickConnect/Enabled`, `POST /QuickConnect/Initiate`, `GET /QuickConnect/Connect`, `POST /QuickConnect/Authorize`, `POST /Users/AuthenticateWithQuickConnect`. Signed-in user previews TV/app before approval; rate-limit previews and failed approvals per user ID across sessions; only admins choose another profile; TV inherits chosen profile's rating cap.
+- **User managers** can create, invite and remove standard users and set viewing permissions. Only administrators may grant roles or operate tuners. Test delegated access in `src/tests/identity.rs`.
 - **Operator and account controls:** Separate the Admin portal (`#/admin`) from the viewer UI. View active sessions, inspect active Live TV tuner slots and EPG guide health, trigger library/EPG refreshes, manage users (including granting and revoking administrator access) and active devices, and generate/revoke per-user app passwords.
 - **Compatibility fallbacks:**
   - Accept per-user app passwords only at `POST /Users/AuthenticateByName`. Return a native access token without a browser cookie. Generate three groups of three unambiguous lowercase characters (`xxx-xxx-xxx`). Match case and hyphens exactly. Store only digests.

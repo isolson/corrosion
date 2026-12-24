@@ -1451,6 +1451,16 @@ async function liveHud({ browser, origin, state, shots }) {
 // ---- Live TV picker, in-player Guide drawer and foldable postures (16 mock channels, 4 M3U groups) ----
 async function liveGuide({ browser, origin, state }) {
   const seed = await browser.newContext({ storageState: state });
+  const livePage = await seed.newPage();
+  await livePage.route("**/Users/Me", async (route) => {
+    const me = await (await route.fetch()).json();
+    me.Policy.LiveOnly = true;
+    await route.fulfill({ json: me });
+  });
+  await livePage.goto(origin + "/");
+  await livePage.locator('[data-ui="channel"]').first().waitFor();
+  assert.equal(await livePage.locator('[data-tab="Movie"]:visible, [data-tab="Series"]:visible').count(), 0);
+  await livePage.close();
   const real = (await seed.request.get(origin + "/LiveTv/Channels").then((r) => r.json())).Items;
   await seed.close();
   const mock = guideMock(["Sports Net", "News", "Movie Channel"].map((n) => real.find((c) => c.Name === n)), { hostile: true });
@@ -2537,6 +2547,9 @@ async function test() {
     await page.click("#user button");
     const viewerRow = page.locator("#users .user-row").filter({ hasText: "Viewer" });
     await viewerRow.waitFor();
+    await viewerRow.getByRole("button", { name: "Make manager" }).click();
+    await viewerRow.getByRole("button", { name: "Remove manager" }).click();
+    await viewerRow.getByRole("button", { name: "Make manager" }).waitFor();
     // Grant and revoke admin right from the Admin portal.
     await viewerRow.getByRole("button", { name: "Make admin" }).click();
     await page.getByText("Viewer is now an admin.").waitFor();

@@ -1684,20 +1684,78 @@ pub struct Scan {
     pub nfo_read: usize,
     pub unreadable: usize,
 }
-// Probe only files whose (path, size, mtime) is not in `cache`, and parse
-// only NFOs whose (path, size, mtime) is not in `nfos`. A root that cannot be
-// listed, such as a mount that is not ready, keeps its items from `prev` and
-// its cache entries. A readable empty root has no items.
-// Index fallback files by (relative dir, base stem) -> Vec<(fb_root, fb_path, meta, label)>.
-// Matches `<stem>.<ext>` and `<stem> - <label>.<ext>`.
-type FallbackEntry = (PathBuf, PathBuf, fs::Metadata, Option<String>);
-type FallbackIndex = Map<(PathBuf, String), Vec<FallbackEntry>>;
-fn scan_fallbacks(
-    fallbacks: &[PathBuf],
-    cache: &Probes,
-    out: &mut Scan,
-) -> (FallbackIndex, Map<PathBuf, Probe>) {
-    let mut index: FallbackIndex = Map::new();
+// A missing key permits a label match. A present key with no unique owner
+// blocks the file, even if stripping a label would give a unique match.
+type Owners = Map<(PathBuf, String), Option<usize>>;
+fn primary_owners(items: &[Item]) -> Owners {
+    let mut owners = Owners::new();
+    for (i, item) in items.iter().enumerate().filter(|(_, it)| !it.is_folder()) {
+        let Ok(rel) = item.path.strip_prefix(&item.root) else {
+            continue;
+        };
+        let dir = rel.parent().unwrap_or(Path::new(""));
+        let mut register = |dir: PathBuf| {
+            owners
+                .entry((dir, stem(rel).to_owned()))
+                .and_modify(|owner| *owner = None)
+                .or_insert(Some(i));
+        };
+        register(dir.to_owned());
+        if let Some(name) = item.root.file_name() {
+            register(Path::new(name).join(dir));
+        }
+    }
+    owners
+}
+fn fallback_owner(
+    owners: &Owners,
+    roots: &[PathBuf],
+    path: &Path,
+) -> Option<(usize, Option<String>)> {
+    // Nested fallback roots can give the same file several relative paths.
+    // Require all matches at the winning priority to identify one title.
+    let lookup = |name: &str| {
+        roots
+            .iter()
+            .filter_map(|root| {
+                let dir = path.strip_prefix(root).ok()?.parent()?;
+                owners.get(&(dir.to_owned(), name.to_owned())).copied()
+            })
+            .reduce(|a, b| if a == b { a } else { None })
+    };
+    let name = stem(path);
+    if let Some(owner) = lookup(name) {
+        return owner.map(|i| (i, None));
+    }
+    let (base, label) = name.rsplit_once(" - ")?;
+    if base.is_empty() || label.trim().is_empty() {
+        return None;
+    }
+    Some((lookup(base)??, Some(label.trim().to_owned())))
+}
+fn validate_variants(items: &mut [Item], roots: &[PathBuf]) -> Owners {
+    let owners = primary_owners(items);
+    for (i, item) in items.iter_mut().enumerate() {
+        item.variants.retain(|v| {
+            roots.contains(&v.root)
+                && v.path.starts_with(&v.root)
+                && fallback_owner(&owners, roots, &v.path).is_some_and(|(owner, _)| owner == i)
+        });
+    }
+    owners
+}
+fn scan_fallbacks(fallbacks: &[PathBuf], cache: &Probes, out: &mut Scan) {
+    if fallbacks.is_empty() {
+        for item in &mut out.items {
+            item.variants.clear();
+        }
+        return;
+    }
+    let roots = fallbacks
+        .iter()
+        .filter_map(|r| canonical(r))
+        .collect::<Vec<_>>();
+    let owners = validate_variants(&mut out.items, &roots);
     let mut jobs: Vec<(PathBuf, PathBuf, fs::Metadata)> = vec![];
     for root in fallbacks {
         let meta = root.symlink_metadata();
@@ -1714,39 +1772,30 @@ fn scan_fallbacks(
             }
             continue;
         };
-        for (p, m) in media {
-            let Ok(rel) = p.strip_prefix(&root) else {
-                continue;
-            };
-            let rel_dir = rel.parent().unwrap_or(Path::new("")).to_path_buf();
-            let s = stem(&p).to_owned();
-            index
-                .entry((rel_dir.clone(), s.clone()))
-                .or_default()
-                .push((root.clone(), p.clone(), m.clone(), None));
-            if let Some((base, label)) = s.rsplit_once(" - ")
-                && !base.is_empty()
-                && !label.trim().is_empty()
-            {
-                index.entry((rel_dir, base.to_owned())).or_default().push((
-                    root.clone(),
-                    p.clone(),
-                    m.clone(),
-                    Some(label.trim().into()),
-                ));
-            }
-            jobs.push((root.clone(), p, m));
-        }
+        jobs.extend(media.into_iter().map(|(p, m)| (root.clone(), p, m)));
     }
     let probed = parallel(&jobs, |(root, p, meta)| probe(root, p, meta, cache));
-    let mut probes = Map::with_capacity(jobs.len());
-    for ((_, p, _), (pr, fresh)) in jobs.into_iter().zip(probed) {
+    let mut matched = Map::new();
+    for ((root, path, meta), (probe, fresh)) in jobs.into_iter().zip(probed) {
         out.probed += usize::from(fresh);
-        out.probes.insert(p.clone(), pr.clone());
-        probes.insert(p, pr);
+        out.probes.insert(path.clone(), probe.clone());
+        if let Some((i, label)) = fallback_owner(&owners, &roots, &path) {
+            matched
+                .entry(i)
+                .or_insert_with(Vec::new)
+                .push((root, path, meta, probe, label));
+        }
     }
-    (index, probes)
+    for (i, entries) in matched {
+        let item = &mut out.items[i];
+        item.variants.clear();
+        attach_fallbacks(item, entries);
+    }
 }
+// Probe only files whose (path, size, mtime) is not in `cache`, and parse
+// only NFOs whose (path, size, mtime) is not in `nfos`. A root that cannot be
+// listed, such as a mount that is not ready, keeps its items from `prev` and
+// its cache entries. A readable empty root has no items.
 pub fn scan(
     movies: &[PathBuf],
     shows: &[PathBuf],
@@ -1764,7 +1813,6 @@ pub fn scan(
         nfo_read: 0,
         unreadable: 0,
     };
-    let (fb_index, fb_probes) = scan_fallbacks(fallbacks, cache, &mut out);
     let ctx = Context {
         imported,
         nfos,
@@ -1824,33 +1872,6 @@ pub fn scan(
             for ((p, _), (mut it, probe, fresh)) in media.into_iter().zip(built) {
                 out.probed += usize::from(fresh);
                 out.probes.insert(p.clone(), probe);
-                if !fb_index.is_empty()
-                    && let Ok(rel) = p.strip_prefix(root)
-                {
-                    let rel_dir = rel.parent().unwrap_or(Path::new("")).to_path_buf();
-                    let s = stem(&p).to_owned();
-                    let mut matched = vec![];
-                    let mut keys = vec![(rel_dir.clone(), s.clone())];
-                    if let Some(root_name) = root.file_name() {
-                        keys.push((PathBuf::from(root_name).join(&rel_dir), s));
-                    }
-                    for k in keys {
-                        if let Some(entries) = fb_index.get(&k) {
-                            for (fb_root, fb_path, fb_meta, label) in entries {
-                                if let Some(fb_probe) = fb_probes.get(fb_path) {
-                                    matched.push((
-                                        fb_root.clone(),
-                                        fb_path.clone(),
-                                        fb_meta.clone(),
-                                        fb_probe.clone(),
-                                        label.clone(),
-                                    ));
-                                }
-                            }
-                        }
-                    }
-                    attach_fallbacks(&mut it, matched);
-                }
                 it.library_id = Some(lib_arc.clone());
                 if tv {
                     let dir = p.parent().unwrap();
@@ -1941,6 +1962,7 @@ pub fn scan(
             cover(&mut out.items[at..], root, &imported.art);
         }
     }
+    scan_fallbacks(fallbacks, cache, &mut out);
     out.nfos = ctx.fresh.into_inner().unwrap();
     out.nfo_read = ctx.read.into_inner();
     out
@@ -2283,7 +2305,7 @@ fn read_cache<T>(
 // Probes and NFO caches are skipped on boot and streamed only during a scan.
 // Version 1 caches from older releases are upgraded seamlessly on first read.
 pub fn load_items(cfg: &Config) -> Vec<Item> {
-    let Some(items) = read_cache(
+    let Some(mut items) = read_cache(
         &cfg.state,
         |file| {
             serde_json::from_reader::<
@@ -2317,16 +2339,11 @@ pub fn load_items(cfg: &Config) -> Vec<Item> {
         .iter()
         .filter_map(|r| canonical(r))
         .collect::<Vec<_>>();
+    items.retain(|i| roots.contains(&i.root) && i.path.starts_with(&i.root));
+    if items.iter().any(|i| !i.variants.is_empty()) {
+        validate_variants(&mut items, &fb_roots);
+    }
     items
-        .into_iter()
-        .filter(|i| {
-            roots.contains(&i.root)
-                && i.path.starts_with(&i.root)
-                && i.variants
-                    .iter()
-                    .all(|v| fb_roots.contains(&v.root) && v.path.starts_with(&v.root))
-        })
-        .collect()
 }
 // Load only the probe and NFO caches for a scan, skipping saved items.
 pub fn load_scan_caches(cfg: &Config) -> (Probes, Nfos) {

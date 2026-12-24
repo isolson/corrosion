@@ -104,6 +104,81 @@ fn container_headers_tolerate_truncated_and_foreign_input() {
 }
 
 #[test]
+fn ambiguous_fallbacks_are_skipped_across_libraries() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = [dir.path().join("A"), dir.path().join("B")];
+    let fb = dir.path().join("Fallbacks");
+    for root in &movies {
+        fixture("h264-aac.mp4", &root.join("Film.mp4"));
+    }
+    // The same fallback also has two interpretations under nested roots.
+    fixture("h264-aac.mp4", &movies[0].join("Sub/Other.mp4"));
+    fixture("h264-aac.mp4", &movies[1].join("Other.mp4"));
+    fixture("h264-aac.mp4", &fb.join("Sub/Other.mp4"));
+    fixture("h264-aac.mp4", &fb.join("Film.mp4"));
+    fixture("h264-aac.mp4", &fb.join("Film - 720p.mp4"));
+    let scan = library::scan(
+        &movies,
+        &[],
+        &[fb.join("Sub"), fb],
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+    );
+    let counts = scan
+        .items
+        .iter()
+        .filter(|i| i.kind() == "Movie")
+        .map(|i| i.data()["MediaSources"].as_array().unwrap().len())
+        .collect::<Vec<_>>();
+    assert_eq!(counts, [1, 1, 1, 1]);
+}
+
+#[test]
+fn removing_one_fallback_root_keeps_cached_movie_on_missing_mount() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    let keep = dir.path().join("Keep");
+    let remove = dir.path().join("Remove");
+    for root in [&movies, &keep, &remove] {
+        fixture("h264-aac.mp4", &root.join("Film.mp4"));
+    }
+    let mut cfg: Config = serde_json::from_value(json!({
+        "movies": [movies], "fallbacks": [keep, remove],
+        "state": dir.path().join("state.json"), "api_key": id()
+    }))
+    .unwrap();
+    let scan = |cfg: &Config, prev: &[library::Item]| {
+        library::scan(
+            &cfg.movies,
+            &[],
+            &cfg.fallbacks,
+            &Default::default(),
+            &Default::default(),
+            prev,
+            &Default::default(),
+        )
+    };
+    let cold = scan(&cfg, &[]);
+    let sources = |items: &[library::Item]| {
+        items.iter().find(|i| i.kind() == "Movie").unwrap().data()["MediaSources"]
+            .as_array()
+            .unwrap()
+            .len()
+    };
+    assert_eq!(sources(&cold.items), 3);
+    library::save(&cfg, &cold).unwrap();
+    cfg.fallbacks.pop();
+    fs::rename(&movies, dir.path().join("Offline")).unwrap();
+    let cached = library::load_items(&cfg);
+    assert_eq!(sources(&cached), 2);
+    let warm = scan(&cfg, &cached);
+    assert_eq!(warm.unreadable, 1);
+    assert_eq!(sources(&warm.items), 2);
+}
+
+#[test]
 fn unchanged_files_reuse_cached_probes_and_changes_are_detected() {
     let dir = tempfile::tempdir().unwrap();
     let movies = dir.path().join("Movies");

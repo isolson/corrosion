@@ -7,7 +7,7 @@ Defines required outcomes, hard constraints, and automated verification criteria
 
 ## 1. Direct-play VOD (zero VOD transcoding)
 
-Keep [alternate versions](docs/multi-version-contract.md) under one title. Enforce the same rating cap on every version and stream route.
+Keep [alternate versions](docs/multi-version-contract.md) under one title. Reject ambiguous matches. Enforce the same rating cap on every version and stream route. Stop playback and progress reports when all compatible sources fail.
 
 ### Required outcomes
 - With periodic scans enabled, discover manual additions and later metadata without a refresh request. Optional genre rules apply to the warm index and each scan. Preserve source tags and rating restrictions. See the genre tests in `src/tests/scan.rs`.

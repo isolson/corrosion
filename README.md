@@ -11,7 +11,7 @@ Built to meet and improve the utilized features and usage patterns of my server 
 | Idle RSS (empty library) | 9.7 MiB | 8.6 MiB |
 
 - [x] Native Apple and Android clients select the highest-bitrate playable version first and can fall back to other versions
-- [x] [Pre-encoded fallback versions](docs/multi-version-contract.md) and web quality selection
+- [x] [Pre-encoded fallback versions](docs/multi-version-contract.md) and web quality selection that keeps paused videos paused
 - [x] Byte-range playback, resume, Up Next, `.nfo` metadata, and sidecar or embedded text subtitles
 - [x] Infuse, Swiftfin, Neptune, and the built-in web UI (EPG timeline, typo search, foldable postures)
 - [x] Passkey-only browser auth, TV Quick Connect & app passwords, strict parental rating caps

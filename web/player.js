@@ -171,6 +171,10 @@ function conceal() {
   if (opener?.isConnected) opener.focus({ preventScroll: true });
 }
 function fail(text) {
+  if (current) {
+    token++;
+    teardown({ keep: true, keepOverlay: true })?.catch(() => {});
+  }
   delete player.dataset.loading;
   const box = q(".player-error");
   const close = h("button", { class: "btn glass fx", onclick: () => stop() }, icon("x"), "Close");
@@ -202,7 +206,7 @@ export async function stop(opts = {}) {
 }
 // Synchronous teardown: the old stream is gone before this returns. Only the lease release is a
 // network call, handed back so the caller decides whether to wait for it.
-function teardown({ pop = false, keep = false, zap = false } = {}) {
+function teardown({ pop = false, keep = false, zap = false, keepOverlay = false } = {}) {
   if (!zap) {
     closeGuide(false);
     cancelSurf();
@@ -244,7 +248,7 @@ function teardown({ pop = false, keep = false, zap = false } = {}) {
       : null;
   current = lease = null;
   reporting = false;
-  if (!zap) conceal();
+  if (!zap && !keepOverlay) conceal();
   if (entry && !keep) {
     entry = false;
     if (!pop && history.state?.play) history.back();
@@ -365,7 +369,7 @@ function switchSource(idx, { manual = false, notice = null } = {}) {
   sourceIndex = idx;
   lastSwitchAt = Date.now();
   stallTimes = [];
-  started = false;
+  started = wasPaused;
   player.dataset.loading = "";
   attachTracks(next, subIdx);
   video.src = next.DirectStreamUrl;
@@ -671,6 +675,11 @@ video.addEventListener("seeking", () => {
   stallTimer = null;
 });
 video.addEventListener("seeked", () => (seeking = false));
+for (const event of ["seeked", "canplay"]) {
+  video.addEventListener(event, () => {
+    if (current && video.paused && !video.seeking) delete player.dataset.loading;
+  });
+}
 video.addEventListener("playing", () => {
   started = true;
   delete player.dataset.loading;

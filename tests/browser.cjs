@@ -2425,6 +2425,7 @@ async function test() {
     await page.waitForFunction(
       () => document.querySelector("video").currentTime > 0,
     );
+    await page.evaluate(() => document.querySelector("video").pause());
     // Multi-version quality menu shows Auto + Original + 720p and switches MediaSourceId cleanly.
     await page.locator('[data-ui="quality-btn"]').waitFor();
     await page.click('[data-ui="quality-btn"]');
@@ -2433,6 +2434,11 @@ async function test() {
     assert.equal(await qMenu.locator('[data-ui="quality-option"]').count(), 3);
     await qMenu.locator('[data-ui="quality-option"]').filter({ hasText: /720p/ }).last().click();
     await page.waitForFunction(() => document.querySelector("video").src.includes("MediaSourceId="));
+    await page.waitForFunction(() => {
+      const v = document.querySelector("video");
+      return v.readyState >= 2 && !v.seeking && !document.querySelector("#player").hasAttribute("data-loading");
+    });
+    assert.ok(await page.locator("video").evaluate((v) => v.paused && v.currentTime > 0));
     // Re-open in Auto mode and verify decode error triggers automatic fallback to 720p.
     await page.click("#stop");
     await page.click('[data-ui="detail-play"]');
@@ -2450,6 +2456,21 @@ async function test() {
     await page.evaluate(() => (document.getElementById("player").dataset.loading = ""));
     await page.waitForFunction(() => !("loading" in document.getElementById("player").dataset));
     assert.ok(await page.locator("#player .now-logo").isHidden(), "VOD player hides .now-logo");
+    // A missing video track on the last source must end the session behind the dialog.
+    const stopped = page.waitForRequest("**/Sessions/Playing/Stopped");
+    await page.locator("video").evaluate((v) => {
+      Object.defineProperty(v, "videoWidth", { configurable: true, value: 0 });
+      v.dispatchEvent(new Event("playing"));
+    });
+    await page.getByText(/couldn't decode the video track/).waitFor();
+    await stopped;
+    assert.ok(await page.locator("video").evaluate((v) => {
+      delete v.videoWidth;
+      return v.paused && !v.hasAttribute("src");
+    }));
+    await page.click("#stop");
+    await page.click('[data-ui="detail-play"]');
+    await page.waitForFunction(() => document.querySelector("video").currentTime > 0 && !document.querySelector("video").paused);
     // A media error after playback starts reopens the stream at the same spot instead of failing.
     const before = await page.evaluate(() => {
       const v = document.querySelector("video");

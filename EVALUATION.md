@@ -45,6 +45,7 @@ Use SSH only when authorized. Keep all inspection read-only and leave the existi
 Compare findings against [FEATURES.md](FEATURES.md) and report:
 - **Per-device compatibility:** Direct-play vs `NoCompatibleStream` estimates for TV apps and browsers separately; mark unproven items `unknown` (never fabricate numbers). Evaluate subtitles, API routes, Live TV (`MPEG-TS` or unencrypted HLS with TS segments), and auth separately.
 - **Minimal Cargo features:** Start from `--no-default-features`; include `live-tv` or `oidc` only if evidenced, and `jellyfin-import` only for a one-shot Jellyfin migration (rebuild without it afterward).
+- **Alternate versions:** Check for identical relative paths and file stems across primary roots. Prefix fallback paths with the library directory name to distinguish them.
 - **Prep vs fallback:** Distinguish files fixable via off-peak ingest remux (MKV, `hev1` HEVC, DTS/TrueHD, surround without stereo AAC — never adding missing hardware video decoders), small in-scope Rust fixes ([CONTRIBUTING.md](CONTRIBUTING.md): failing synthetic test → minimal patch → Cargo feature matrix), and out-of-scope/transcode needs left on side-by-side Jellyfin/Plex.
 - **Mutation gate:** Obtain explicit operator approval before installing binaries, writing configs, editing proxy rules, remuxing files, or starting services via [docs/HOW-TO-USE.md](docs/HOW-TO-USE.md). Pilot on one device beside the existing server so rollback is pointing that client back.
 

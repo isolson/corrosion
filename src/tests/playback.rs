@@ -208,9 +208,9 @@ async fn fallbacks_root_negotiates_streams_and_enforces_rating_caps() {
         "1\n00:00:01,000 --> 00:00:02,000\nHello",
     )
     .unwrap();
-    fs::write(movies.join("adult.mp4"), primary_bytes).unwrap();
+    fs::write(movies.join("film - Extended.mp4"), primary_bytes).unwrap();
     fs::write(
-        movies.join("adult.nfo"),
+        movies.join("film - Extended.nfo"),
         "<movie><title>Adult Film</title><mpaa>R</mpaa><runtime>90</runtime></movie>",
     )
     .unwrap();
@@ -223,7 +223,7 @@ async fn fallbacks_root_negotiates_streams_and_enforces_rating_caps() {
 
     // Fallbacks: labeled movie fallback, exact-stem R-rated fallback, and episode fallback.
     fs::write(fb_movies.join("film - 720p.mp4"), fallback_bytes).unwrap();
-    fs::write(fb_movies.join("adult.mp4"), fallback_bytes).unwrap();
+    fs::write(fb_movies.join("film - Extended.mp4"), fallback_bytes).unwrap();
     fs::write(fb_shows.join("S01E01.mp4"), fallback_bytes).unwrap();
 
     // A symlink inside the fallbacks tree must never be indexed.
@@ -440,6 +440,7 @@ async fn fallbacks_root_negotiates_streams_and_enforces_rating_caps() {
         .as_str()
         .unwrap();
     for blocked in [
+        format!("/Videos/{film_id}/stream?Static=true&MediaSourceId={adult_fb_id}"),
         format!("/Videos/{adult_id}/stream?Static=true&MediaSourceId={adult_fb_id}"),
         format!("/Videos/{adult_fb_id}/stream?Static=true"),
         format!("/Videos/{adult_fb_id}/original"),

@@ -22,6 +22,7 @@ Fallback files mirror the primary library's relative path under a fallback root,
 - `/media/fallbacks/Movies/Title (2020)/Title (2020) - 720p.mp4` (labeled `720p`)
 
 Rules:
+- Match the full file stem first. For example, `Film - Extended.mp4` belongs to `Film - Extended.mkv` when both that title and `Film.mkv` exist. Only try removing a final ` - label` if no exact match exists. Skip matches with multiple owners.
 - Primary item IDs never change, so existing watch state, favorites and imports stay intact.
 - Symlinks under fallback roots are ignored during scan and rejected on read via per-component `O_NOFOLLOW` `openat`.
 - Dotfiles (such as in-progress `.fallback.*.mp4` files) are ignored during scan.
@@ -64,3 +65,4 @@ Some third-party clients misreport hardware decoder capabilities. An administrat
 2. Show a quality selector (`Auto` plus each compatible source) when `MediaSources.length > 1`.
 3. On decode error, audio-only playback (video track unsupported or zero decoded video frames), or video-only playback (audio track unsupported), automatically switch to the next lower compatible `MediaSource` at the same timestamp before showing a playback error.
 4. In `Auto` mode, downgrade on sustained stalling and upgrade conservatively only after sustained stall-free playback with buffer/bandwidth headroom and hysteresis.
+5. The web player keeps a paused title paused and clears the loading indicator when the replacement source is ready. If no compatible source remains after a decode failure, it stops playback and progress reports before showing the error.

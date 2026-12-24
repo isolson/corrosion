@@ -279,12 +279,12 @@ async function connectHub(ctx) {
     const link = linkEl ? await text(linkEl) : "";
     const linkOk = /#invite=/.test(link) || /#invite=/.test(await text(sheet));
     const copy = !!(await I.find(page, "inviteCopy")), share = !!(await I.find(page, "inviteShare"));
-    const expiry = /15\s?min/i.test(await text(sheet));
+    const expiry = /24\s?hours?/i.test(await text(sheet));
     const external = ctx.external() - before;
     await U.screenshot(ctx, "connect-invite");
     const f = (qrOk ? 0.75 : qr ? 0.3 : 0) + (linkOk ? 0.5 : 0) + (copy && share ? 0.25 : copy ? 0.15 : 0) + (expiry ? 0.25 : 0) + (external === 0 ? 0.25 : 0);
     return { fraction: f / 2, measured: { qrInline: qrOk, qrSizePx: Math.round(qrSize), qrDarkShare: dark, inviteLink: link.slice(0, 40) || "missing", copyAndShare: copy && share, expiryShown: expiry, externalRequests: external },
-      gaps: [!qrOk && `G7: QR is not an inline svg/canvas ≥ 160px with 30–70 % dark modules (size ${Math.round(qrSize)}px, dark ${dark})`, !linkOk && "G7: invite link with #invite= not shown", !(copy && share) && "G7: Copy and Share actions missing", !expiry && "G7: 15-minute expiry not stated", external > 0 && `G7: ${external} request(s) left the server origin while rendering the invite (QR must be generated locally)`] };
+      gaps: [!qrOk && `G7: QR is not an inline svg/canvas ≥ 160px with 30–70 % dark modules (size ${Math.round(qrSize)}px, dark ${dark})`, !linkOk && "G7: invite link with #invite= not shown", !(copy && share) && "G7: Copy and Share actions missing", !expiry && "G7: 24-hour expiry not stated", external > 0 && `G7: ${external} request(s) left the server origin while rendering the invite (QR must be generated locally)`] };
   });
 
   await results.run("G8", async () => {

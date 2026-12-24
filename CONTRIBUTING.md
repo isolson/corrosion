@@ -60,8 +60,7 @@ No detailed review is promised. Automated review and merge run only on the opera
 
 ## Cross-build and measurements
 
-- Build static Linux `x86_64-unknown-linux-musl` releases with `rust-lld` linker (on Linux install a C compiler + `musl-tools`; on macOS wrap `zig cc -target x86_64-linux-musl` and `zig ar` via `CC_x86_64_unknown_linux_musl` / `AR_x86_64_unknown_linux_musl`).
-- Measure native startup latency, idle RSS, and LOC counts by passing built full and `--no-default-features` binaries to [scripts/measure.py](scripts/measure.py).
+Follow [Measurements and cross-builds](docs/MEASUREMENTS.md) for the Linux musl toolchain, native startup and memory benchmarks, and source line counts.
 
 ## Browser and UI verification
 

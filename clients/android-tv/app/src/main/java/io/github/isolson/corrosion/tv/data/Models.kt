@@ -39,6 +39,8 @@ data class MediaStream(
 @Serializable
 data class MediaSource(
     @SerialName("Id") val id: String? = null,
+    @SerialName("Name") val name: String? = null,
+    @SerialName("Bitrate") val bitrate: Long? = null,
     @SerialName("Container") val container: String? = null,
     @SerialName("DirectStreamUrl") val directStreamUrl: String? = null,
     @SerialName("TranscodingUrl") val transcodingUrl: String? = null,

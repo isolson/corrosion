@@ -11,6 +11,8 @@ final class PlayerModel {
     let player = AVPlayer()
     var subtitleText: String?
     var selectedSubtitle: SubtitleTrack?
+    var activeVariantId: String?
+    var statusBanner: String?
     var ended = false
     var nextEpisode: Item?
     var error: String?
@@ -34,6 +36,9 @@ final class PlayerModel {
     private var schedule = ReportSchedule()
     private var observer: Any?
     private var watchers: [Task<Void, Never>] = []
+    private var failedVariants: Set<String> = []
+    private var decodeCheckTask: Task<Void, Never>?
+    private var pendingResumeTicks: Ticks = 0
     private var stopped = false
     private var resumeApplied = false
     private var startReport: Task<Void, Never>?
@@ -51,6 +56,12 @@ final class PlayerModel {
     init(presentation: Presentation, account: SessionModel.Account) {
         self.presentation = presentation
         self.account = account
+        self.activeVariantId = presentation.variants.first?.id ?? presentation.mediaSourceId
+    }
+
+    var activeVariant: StreamVariant? {
+        if let id = activeVariantId, let match = presentation.variants.first(where: { $0.id == id }) { return match }
+        return presentation.variants.first
     }
 
     func start(settings: PlaybackSettings, onNextEpisode: (@MainActor (Item) -> Void)? = nil) {
@@ -59,32 +70,19 @@ final class PlayerModel {
         ended = false
         // Only retain the next-episode callback for episodes; cleared on final teardown.
         onRemoteNextEpisode = presentation.item.type == .episode ? onNextEpisode : nil
-        resumeApplied = presentation.startTicks == 0
         position = presentation.startTicks.seconds
         duration = presentation.item.runTimeTicks?.seconds ?? 0
-        audioGroup = nil
-        audioOption = nil
-        #if os(tvOS)
-        legibleGroup = nil
-        player.setMediaSelectionCriteria(
-            Self.legibleSelectionCriteria(tracks: presentation.subtitles),
-            forMediaCharacteristic: .legible
-        )
-        #endif
         player.allowsExternalPlayback = true
-        let item = AVPlayerItem(url: presentation.url)
-        #if os(tvOS)
-        item.externalMetadata = PlayerMetadata.items(for: PlayerInfo(item: presentation.item))
-        #endif
         audio.start(
             isPlaying: { [weak self] in self?.playing ?? false },
             onPause: { [weak self] in self?.player.pause() },
             onResume: { [weak self] in self?.player.play() }
         )
-        player.replaceCurrentItem(with: item)
-        player.play()
-        refreshNowPlaying()
-        loadArtwork(for: item)
+        failedVariants = []
+        activeVariantId = presentation.variants.first?.id ?? presentation.mediaSourceId
+        loadVariant(url: presentation.url, mediaSourceId: presentation.mediaSourceId,
+                    subtitles: presentation.subtitles, resumeTicks: presentation.startTicks,
+                    initial: true)
         bindRemoteCommands()
         // The first periodic report comes 15 s after the start report.
         schedule = ReportSchedule(startedAt: Date())
@@ -96,9 +94,77 @@ final class PlayerModel {
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(seconds: 0.5, preferredTimescale: 600), queue: .main) { [weak self] time in
             Task { @MainActor in self?.tick(time) }
         }
+        if presentation.item.type == .episode, let seriesId = presentation.item.seriesId {
+            nextEpisodeTask?.cancel()
+            nextEpisodeTask = Task { [weak self] in
+                guard let self else { return }
+                let episodes = (try? await account.client.episodes(seriesId: seriesId)) ?? []
+                guard !Task.isCancelled else { return }
+                self.episodes = episodes
+                nextEpisode = EpisodeOrder.next(after: presentation.item, in: episodes)
+                bindRemoteCommands(claimOwnership: false)
+            }
+        }
+    }
+
+    func selectVariant(_ variant: StreamVariant) {
+        guard variant.id != activeVariantId else { return }
+        let at = positionTicks
+        statusBanner = "Switched to \(variant.label)"
+        loadVariant(url: variant.url, mediaSourceId: variant.id, subtitles: variant.subtitles,
+                    resumeTicks: at, initial: false)
+    }
+
+    private func fallbackOrFail(reason: String) {
+        if let cur = activeVariantId { failedVariants.insert(cur) }
+        if let next = presentation.nextFallback(after: activeVariantId, excluding: failedVariants) {
+            let at = positionTicks
+            statusBanner = "Switched to \(next.label) (\(reason))"
+            loadVariant(url: next.url, mediaSourceId: next.id, subtitles: next.subtitles,
+                        resumeTicks: at, initial: false)
+        } else {
+            error = CorrosionError.incompatible.message
+        }
+    }
+
+    private func loadVariant(url: URL, mediaSourceId: String?, subtitles: [SubtitleTrack],
+                             resumeTicks: Ticks, initial: Bool) {
+        decodeCheckTask?.cancel()
+        decodeCheckTask = nil
+        watchers.forEach { $0.cancel() }
+        watchers = []
+        activeVariantId = initial ? (presentation.variants.first?.id ?? mediaSourceId) : mediaSourceId
+        presentation.url = url
+        presentation.mediaSourceId = mediaSourceId
+        presentation.subtitles = subtitles
+        pendingResumeTicks = resumeTicks
+        resumeApplied = resumeTicks == 0
+        error = nil
+        audioGroup = nil
+        audioOption = nil
+        #if os(tvOS)
+        legibleGroup = nil
+        player.setMediaSelectionCriteria(
+            Self.legibleSelectionCriteria(tracks: subtitles),
+            forMediaCharacteristic: .legible
+        )
+        #endif
+        let item = AVPlayerItem(url: url)
+        #if os(tvOS)
+        item.externalMetadata = PlayerMetadata.items(for: PlayerInfo(item: presentation.item))
+        #endif
+        player.replaceCurrentItem(with: item)
+        player.play()
+        refreshNowPlaying()
+        loadArtwork(for: item)
+        if !initial {
+            let prevLabel = selectedSubtitle?.label
+            lastSubtitle = nil
+            select(subtitles.first { $0.label == prevLabel })
+        }
         watchers.append(Task { [weak self] in
             for await status in item.publisher(for: \.status).values {
-                guard let self, !self.stopped else { return }
+                guard let self, !self.stopped, self.player.currentItem === item else { return }
                 switch status {
                 case .readyToPlay:
                     self.applyResumeIfNeeded()
@@ -108,19 +174,23 @@ final class PlayerModel {
                     await self.deselectEmbeddedSubtitles(item)
                     #endif
                     await self.loadAudio(item)
-                case .failed: self.error = CorrosionError.incompatible.message
+                    if self.player.currentItem === item { self.scheduleDecodeCheck(for: item) }
+                case .failed:
+                    self.fallbackOrFail(reason: "compatibility")
                 default: break
                 }
             }
         })
         watchers.append(Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.didPlayToEndTimeNotification, object: item) {
-                await self?.finish()
+                guard let self, !self.stopped, self.player.currentItem === item else { return }
+                await self.finish()
             }
         })
         watchers.append(Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.failedToPlayToEndTimeNotification, object: item) {
-                await MainActor.run { self?.error = CorrosionError.incompatible.message }
+                guard let self, !self.stopped, self.player.currentItem === item else { return }
+                self.fallbackOrFail(reason: "compatibility")
             }
         })
         watchers.append(Task { [weak self] in
@@ -160,15 +230,17 @@ final class PlayerModel {
                 await self.report(.progress, force: true)
             }
         })
-        if presentation.item.type == .episode, let seriesId = presentation.item.seriesId {
-            nextEpisodeTask?.cancel()
-            nextEpisodeTask = Task { [weak self] in
-                guard let self else { return }
-                let episodes = (try? await account.client.episodes(seriesId: seriesId)) ?? []
-                guard !Task.isCancelled else { return }
-                self.episodes = episodes
-                nextEpisode = EpisodeOrder.next(after: presentation.item, in: episodes)
-                bindRemoteCommands(claimOwnership: false)
+    }
+
+    /// Detects audio-only playback (zero presentationSize on a video stream) and falls back automatically.
+    private func scheduleDecodeCheck(for item: AVPlayerItem) {
+        decodeCheckTask?.cancel()
+        guard activeVariant?.hasVideo ?? true else { return }
+        decodeCheckTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, self.player.currentItem === item, !self.stopped else { return }
+            if item.presentationSize == .zero && self.player.timeControlStatus == .playing {
+                self.fallbackOrFail(reason: "video compatibility")
             }
         }
     }
@@ -218,12 +290,12 @@ final class PlayerModel {
     private func applyResumeIfNeeded() {
         guard !resumeApplied else { return }
         resumeApplied = true
-        player.seek(to: CMTime(seconds: presentation.startTicks.seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .positiveInfinity)
+        player.seek(to: CMTime(seconds: pendingResumeTicks.seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .positiveInfinity)
     }
 
     var positionTicks: Ticks {
         let seconds = player.currentTime().seconds
-        return seconds.isFinite && resumeApplied ? Ticks(seconds: seconds) : presentation.startTicks
+        return seconds.isFinite && resumeApplied ? Ticks(seconds: seconds) : pendingResumeTicks
     }
 
     private func tick(_ time: CMTime) {
@@ -390,6 +462,8 @@ final class PlayerModel {
         nextEpisodeTask = nil
         artworkTask?.cancel()
         artworkTask = nil
+        decodeCheckTask?.cancel()
+        decodeCheckTask = nil
         watchers.forEach { $0.cancel() }
         watchers = []
         #if os(tvOS)
@@ -661,6 +735,16 @@ struct VideoPlayerView: View {
             HStack {
                 Button { close() } label: { Image(systemName: "xmark") }.glassPillStyle().accessibilityLabel("Close")
                 Spacer()
+                if model.presentation.variants.count > 1 {
+                    Menu {
+                        ForEach(model.presentation.variants) { variant in
+                            Button(variant.label) { model.selectVariant(variant) }
+                        }
+                    } label: {
+                        Label(model.activeVariant?.label ?? "Quality", systemImage: "square.stack.3d.up")
+                    }
+                    .glassPillStyle()
+                }
                 // In a clamshell the deck carries the captions and AirPlay controls.
                 if clamshell == nil {
                     if !model.presentation.subtitles.isEmpty {

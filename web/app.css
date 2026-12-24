@@ -3035,6 +3035,31 @@ html[data-vt="back"]::view-transition-group(hero-art) {
     gap: 10px;
   }
 }
+/* Wrap complete control groups when alternate versions add a quality button. */
+@media (max-width: 520px) {
+  #player:not([data-live]) .controls:has(.qual:not([hidden])) {
+    display: flex;
+    flex-wrap: wrap;
+    justify-content: space-evenly;
+    position: relative;
+  }
+  .controls:has(.qual:not([hidden])) .zone-c {
+    display: none;
+  }
+  .controls:has(.qual:not([hidden])) :is(.qual, .cc) {
+    position: static;
+  }
+  .controls:has(.qual:not([hidden])) .menu {
+    max-width: 100%;
+    max-height: 45vh;
+    overflow-y: auto;
+    overflow-wrap: anywhere;
+  }
+  .controls:has(.qual:not([hidden])) .menu button {
+    min-height: 44px;
+    height: auto;
+  }
+}
 /* Narrow portrait: Guide gets its own centred row above the transport dock. */
 @media (max-width: 520px) {
   #player[data-live] .controls {

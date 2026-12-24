@@ -745,7 +745,7 @@ export function renderDevices(devices) {
           class: "btn glass fx small",
           data: { ui: "device-compat" },
           "aria-pressed": h264On,
-          "aria-label": (h264On ? "Disable" : "Force") + " H.264 fallback for " + r.title,
+          "aria-description": (h264On ? "Disable" : "Force") + " H.264 fallback for " + r.title,
         },
         icon("layers"),
         h264On ? "H.264 only" : "Auto format",

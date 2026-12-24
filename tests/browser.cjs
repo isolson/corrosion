@@ -739,6 +739,13 @@ async function phones({ browser, origin, state, vodOnly, shots }) {
       await page.waitForFunction(() => document.querySelector("video").currentTime > 0);
       await page.locator('[data-ui="player"]').tap({ position: { x: 20, y: 120 } });
       await check(page, vp, "player");
+      if (vp.name === "compact") {
+        const quality = page.locator('[data-ui="quality-btn"]');
+        await quality.tap();
+        await page.locator('[data-ui="quality-menu"]').waitFor();
+        await check(page, vp, "quality-menu");
+        await quality.tap();
+      }
       await page.click("#stop");
       if (errors.length) failures.push(vp.name + " browse: " + errors.join("; "));
       await close();

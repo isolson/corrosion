@@ -438,7 +438,7 @@ fn report(users: usize, matched: usize, skipped: usize) -> import::Report {
 #[cfg(feature = "jellyfin-import")]
 #[tokio::test]
 async fn readonly_one_shot_import() {
-    let s = Site::new(json!({})).await;
+    let mut s = Site::new(json!({})).await;
     let db = s._dir.path().join("jellyfin.db");
     let conn = rusqlite::Connection::open(&db).unwrap();
     conn.execute_batch("CREATE TABLE Users(Id TEXT PRIMARY KEY,Username TEXT,MaxParentalRatingScore INTEGER);
@@ -455,6 +455,27 @@ async fn readonly_one_shot_import() {
     assert_eq!(import::run(&s.app, path, None), Err(Code::CONFLICT));
     assert_eq!(before, fs::read(&db).unwrap());
     let f = s.movie().await;
+
+    {
+        let store = s.app.db.lock().unwrap();
+        let user = store.users.values().find(|u| u.name == "Viewer").unwrap();
+        assert_eq!(
+            user.watch[f["Id"].as_str().unwrap()],
+            json!({"Played":true,"IsFavorite":true,"PlaybackPositionTicks":42})
+        );
+    }
+
+    // Reopen the saved state and library index before signing in as the imported viewer.
+    let cfg = &s.app.cfg;
+    s.app = Server::new(Config {
+        movies: cfg.movies.clone(),
+        shows: cfg.shows.clone(),
+        state: cfg.state.clone(),
+        api_key: cfg.api_key.clone(),
+        ..Default::default()
+    });
+    s.base = serve(s.app.clone().router()).await;
+    assert_eq!(s.movie().await["Id"], f["Id"]);
     let viewer = s.get("/account").await["Users"]
         .as_array()
         .unwrap()
@@ -480,12 +501,24 @@ async fn readonly_one_shot_import() {
         404,
     )
     .await;
-    let store = s.app.db.lock().unwrap();
-    let user = store.users.values().find(|u| u.name == "Viewer").unwrap();
-    assert_eq!(
-        user.watch[f["Id"].as_str().unwrap()],
-        json!({"Played":true,"IsFavorite":true,"PlaybackPositionTicks":42})
+    // A real rating change makes only this movie visible after the rescan.
+    fs::write(
+        s._dir.path().join("Movies/film.nfo"),
+        "<movie><title>The Film</title><mpaa>G</mpaa></movie>",
     )
+    .unwrap();
+    s.app.scan_now();
+    let movies = value(
+        s.public("GET", "/Items?IncludeItemTypes=Movie")
+            .header("x-emby-token", logged["AccessToken"].as_str().unwrap()),
+    )
+    .await;
+    assert_eq!(movies["TotalRecordCount"], 1);
+    let movie = &movies["Items"][0];
+    assert_eq!(movie["Id"], f["Id"]);
+    assert_eq!(movie["UserData"]["Played"], true);
+    assert_eq!(movie["UserData"]["IsFavorite"], true);
+    assert_eq!(movie["UserData"]["PlaybackPositionTicks"], 42);
 }
 #[tokio::test]
 async fn utf8_device_name_keeps_the_token() {

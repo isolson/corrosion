@@ -867,6 +867,10 @@ fn make_room(leases: &mut Map<String, Lease>, owner: &str) {
         leases.remove(&oldest.unwrap());
     }
 }
+// An upgrade never ends a stream, so it needs room that is already there.
+fn has_room(leases: &Map<String, Lease>, owner: &str) -> bool {
+    leases.values().filter(|l| l.owner == owner).count() < PER_OWNER
+}
 // A direct-TS response. It holds no ring between polls, so a client that
 // stops reading pins no segments, and the reaper frees its slot.
 struct Direct {
@@ -1075,7 +1079,14 @@ impl Live {
         }
         // Hold a hub this device shares, so its own eviction cannot end it.
         let existing = self.hub(&name);
-        make_room(&mut self.leases.lock().unwrap(), &owner);
+        {
+            let mut leases = self.leases.lock().unwrap();
+            if better.is_none() {
+                make_room(&mut leases, &owner);
+            } else if !has_room(&leases, &owner) {
+                return Err(Code::TOO_MANY_REQUESTS);
+            }
+        }
         let hub = match existing {
             Some(hub) => hub,
             None => {
@@ -1089,7 +1100,6 @@ impl Live {
                 };
                 let permit = match self.slots.try_take() {
                     Some(permit) => permit,
-                    // An upgrade never ends a stream, its own viewer's included.
                     None if better.is_some() => return Err(Code::TOO_MANY_REQUESTS),
                     None => {
                         // A device that changes channel frees its own slot first.
@@ -1157,7 +1167,11 @@ impl Live {
             return Err(e);
         }
         // Concurrent tunes may all have passed the first check.
-        make_room(&mut active, &owner);
+        if better.is_none() {
+            make_room(&mut active, &owner);
+        } else if !has_room(&active, &owner) {
+            return Err(Code::TOO_MANY_REQUESTS);
+        }
         let (closed, mut ended) = watch::channel(false);
         active.insert(
             key.clone(),

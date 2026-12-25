@@ -1392,6 +1392,16 @@ async fn better_picture_needs_a_spare_slot_and_its_own_device() {
     let open = json!({"OpenToken": format!("better.{key}")});
     expect(s.req("POST", "/LiveStreams/Open").json(&open), 429).await;
     expect(s.public("GET", first["Path"].as_str().unwrap()), 200).await;
+    // A device at its lease limit keeps both streams, free slots or not.
+    let (busy, _) = site(4).await;
+    let first = value(tune(&busy, "twofeeds")).await["MediaSources"][0].clone();
+    let other = value(tune(&busy, "loop")).await["MediaSources"][0].clone();
+    let key4 = first["LiveStreamId"].as_str().unwrap();
+    let open4 = json!({"OpenToken": format!("better.{key4}")});
+    expect(busy.req("POST", "/LiveStreams/Open").json(&open4), 429).await;
+    for kept in [&first, &other] {
+        expect(busy.public("GET", kept["Path"].as_str().unwrap()), 200).await;
+    }
     let token = device(&s).await;
     for req in [
         s.public("POST", "/LiveStreams/Open").json(&open),

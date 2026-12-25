@@ -173,6 +173,7 @@ import Testing
         rig.ready = true
         try await Task.sleep(for: .milliseconds(500)) // past the limit
         #expect(model.player === first && model.better.isLoading)
+        #expect(rig.closes == ["lease-hd"], "a long pause frees the second stream")
         model.resumePlayback()
         try await rig.wait { model.player !== first }
         await model.stop()
@@ -199,6 +200,38 @@ import Testing
         #expect(model.better == .returning && !model.betterMemory.contains("c1"))
         try await rig.wait { model.player !== sharp }
         #expect(model.tune.leaseId == "new-c1")
+        await model.stop()
+    }
+
+    @Test func theSwapWaitsForAFrameToShow() async throws {
+        let rig = try Rig()
+        let model = rig.model
+        let layer = AVPlayerLayer()
+        try await rig.offered()
+        let first = model.player
+        await model.select()
+        try await rig.wait { model.incoming != nil }
+        model.incomingLayer = layer
+        rig.ready = true
+        try await rig.wait { model.better == .failed }
+        #expect(model.player === first, "an empty layer never replaces the picture")
+        await model.stop()
+    }
+
+    @Test func aFailedWayBackKeepsTheSharpPicture() async throws {
+        let rig = try Rig()
+        let model = rig.model
+        rig.ready = true
+        try await rig.offered()
+        await model.select()
+        try await rig.wait { model.better == .on("1080p60") && model.outgoing == nil }
+        let sharp = model.player
+        rig.ready = nil
+        model.showHUD()
+        await model.select()
+        try await rig.wait { model.better == .stuck }
+        #expect(model.player === sharp && model.tune.leaseId == "lease-hd" && model.error == nil)
+        try await rig.wait { model.better == .on("1080p60") }
         await model.stop()
     }
 

@@ -14,6 +14,7 @@ enum BetterPicture: Equatable {
     case notice(String)
 
     static let failed = BetterPicture.notice("Couldn’t get better picture")
+    static let stuck = BetterPicture.notice("Couldn’t go back")
     static let busy = BetterPicture.notice("All streams are in use")
     static let dropped = BetterPicture.notice("Back to standard picture")
 

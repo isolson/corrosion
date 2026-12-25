@@ -270,6 +270,22 @@ import Testing
         }
         #expect(model.tune.leaseId == "new-c1" && model.error == nil)
         try await rig.wait { model.better == .dropped }
+        // The standard picture failing straight after shows Retry, not another restart.
+        await model.playbackFailed()
+        #expect(model.error != nil)
+        await model.stop()
+    }
+
+    @Test func aSharpFeedThatDiesWhilePausedStaysStopped() async throws {
+        let rig = try Rig()
+        let model = rig.model
+        rig.ready = true
+        try await rig.offered()
+        await model.select()
+        try await rig.wait { model.better == .on("1080p60") && model.outgoing == nil }
+        model.pausePlayback()
+        await model.playbackFailed()
+        #expect(model.error != nil && model.paused && model.tune.leaseId == "lease-hd")
         await model.stop()
     }
 

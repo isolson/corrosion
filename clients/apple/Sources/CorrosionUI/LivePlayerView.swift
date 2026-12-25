@@ -204,8 +204,9 @@ final class LivePlayerModel {
     /// by itself; if it fails again within a minute, tell the person and release the slot.
     func playbackFailed() async {
         guard !tuning, !stopped, !suspendedForBackground else { return }
-        if onBetter {
+        if onBetter, !paused {
             betterFailed.insert(channel.id)
+            recoveredAt = .now
             await tune(to: channel, force: true)
             if error == nil { flash(.dropped, for: betterTiming.notice) }
             return
@@ -944,7 +945,7 @@ struct LivePlayerView: View {
                     .transition(.opacity)
             }
             #endif
-            if let error = model.error {
+            if let error = model.error, model.overlaysClosed {
                 retryButton(error)
                     #if os(macOS)
                     .environment(\.remoteLayer, 12)
@@ -1050,11 +1051,8 @@ struct LivePlayerView: View {
         }
         #if os(tvOS)
         .onChange(of: model.error == nil) { _, cleared in
-            if !cleared {
-                focus = .retry
-            } else if model.fullGuide == nil {
-                focus = model.guideOpen ? .drawer : .stage
-            }
+            // An open guide keeps the remote; closing it rests on Retry.
+            if model.overlaysClosed { focus = cleared ? .stage : .retry }
         }
         #endif
         .onChange(of: focus) { _, value in

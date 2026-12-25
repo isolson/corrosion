@@ -34,6 +34,6 @@ Default to no new prose. Read code, callers and tests. Encode rules in code, tes
 
 Check authorized live sources. Label older evidence “last known” with source and time. Stop dependent steps on gaps or conflicts. Never infer plans from observations.
 
-Keep manual procedures (SOPs) only for decisions or manual steps automation leaves open. Check goals and overlap. Lead with the decision without a label. Include trigger, approval, action, stop conditions, verification and fallback. Aim below 150 words. Justify over 250 in the PR. Require Neon review for long procedures and all over 400 words.
+Keep manual procedures (SOPs) only for decisions or manual steps automation leaves open. Check goals and overlap. Lead with the decision without a label. Include trigger, approval, action, stop conditions, verification and fallback. Aim below 150 words. Justify over 250 in the PR. Require review from the operator for long procedures and all over 400 words.
 
 Reduce one manual procedure per issue and independent PR, updating any links in existing docs. Record keeps with evidence in the issue, without a PR. Test each new or changed manual procedure with two independent agents on the same offline case. Record failure prevented, misses, fixes and retests before review.

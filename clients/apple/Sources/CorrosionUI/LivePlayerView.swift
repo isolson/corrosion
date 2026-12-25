@@ -191,7 +191,7 @@ final class LivePlayerModel {
     /// The playlist or a segment failed: tell the person and release the slot.
     private func playbackFailed() async {
         guard !tuning, !stopped, !suspendedForBackground else { return }
-        if case .on = better {
+        if onBetter {
             betterFailed.insert(channel.id)
             await tune(to: channel, force: true)
             if error == nil { flash(.dropped, for: betterTiming.notice) }

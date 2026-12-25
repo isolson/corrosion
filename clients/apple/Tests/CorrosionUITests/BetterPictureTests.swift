@@ -13,7 +13,26 @@ import Testing
         /// What the hidden player reports: nil failed, false loading, true shows video.
         var ready: Bool? = false
 
+        /// Accepts connections and never answers, so real player items stay loading and cannot fail mid-test.
+        private let silent: Int32
+
+        deinit { close(silent) }
+
         init(open: Int = 200) throws {
+            let socket = socket(AF_INET, SOCK_STREAM, 0)
+            silent = socket
+            var address = sockaddr_in()
+            address.sin_family = sa_family_t(AF_INET)
+            address.sin_addr.s_addr = inet_addr("127.0.0.1")
+            var size = socklen_t(MemoryLayout<sockaddr_in>.size)
+            let port = withUnsafeMutablePointer(to: &address) {
+                $0.withMemoryRebound(to: sockaddr.self, capacity: 1) { raw in
+                    guard bind(socket, raw, size) == 0, listen(socket, 64) == 0, getsockname(socket, raw, &size) == 0 else { return UInt16(0) }
+                    return UInt16(bigEndian: UnsafeRawPointer(raw).load(as: sockaddr_in.self).sin_port)
+                }
+            }
+            try #require(port != 0)
+            let server = URL(string: "http://127.0.0.1:\(port)")!
             for path in ["/LiveStreams/Close", "/Sessions/Playing", "/Sessions/Playing/Stopped"] {
                 t.respond("POST", path, status: 204, body: "")
             }
@@ -33,7 +52,7 @@ import Testing
             let channels = try ["c1", "c2"].map {
                 try JSONDecoder().decode(Item.self, from: Data("{\"Id\":\"\($0)\",\"Name\":\"\($0)\",\"Type\":\"TvChannel\"}".utf8))
             }
-            let url = URL(string: "https://tv.example.com/Videos/c1/live.m3u8?LiveStreamId=lease-1")!
+            let url = URL(string: "/Videos/c1/live.m3u8?LiveStreamId=lease-1", relativeTo: server)!.absoluteURL
             model = LivePlayerModel(tune: LiveTune(channel: channels[0], leaseId: "lease-1", url: url, playSessionId: nil), channels: channels, account: account)
             let suite = "better-\(UUID().uuidString)"
             defaults = UserDefaults(suiteName: suite)!
@@ -180,6 +199,24 @@ import Testing
         #expect(model.better == .returning && !model.betterMemory.contains("c1"))
         try await rig.wait { model.player !== sharp }
         #expect(model.tune.leaseId == "new-c1")
+        await model.stop()
+    }
+
+    @Test func aDroppedSharpFeedFallsBackToTheStandardPicture() async throws {
+        let rig = try Rig()
+        let model = rig.model
+        rig.ready = true
+        try await rig.offered()
+        await model.select()
+        try await rig.wait { model.better == .on("1080p60") }
+        let item = try #require(model.player.currentItem)
+        // The failure watcher may still be starting, so repeat the signal.
+        for _ in 0..<200 where model.tune.leaseId == "lease-hd" {
+            NotificationCenter.default.post(name: AVPlayerItem.failedToPlayToEndTimeNotification, object: item)
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        #expect(model.tune.leaseId == "new-c1" && model.error == nil)
+        try await rig.wait { model.better == .dropped }
         await model.stop()
     }
 

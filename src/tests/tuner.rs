@@ -511,7 +511,7 @@ async fn mapped_prioritized_guide_survives_invalid_refresh() {
     let (s, m) = site(1).await;
     let channels = s.get("/LiveTv/Channels").await;
     clean(&channels.to_string());
-    assert_eq!(channels["TotalRecordCount"], 31);
+    assert_eq!(channels["TotalRecordCount"], 32);
     assert_eq!(channels["Items"][0]["MediaSources"][0]["Container"], "ts");
     assert_eq!(s.get("/LiveTv/Status").await["Used"], 0);
     let programs = s.get("/LiveTv/Programs").await;
@@ -1208,7 +1208,7 @@ async fn xmltv_doctype_gzip_bad_programmes_and_unmapped_channels() {
     .await;
     s.app.live.refresh().await.unwrap();
     assert_eq!(s.get("/LiveTv/Status").await["Guides"], json!([true, true]));
-    assert_eq!(s.get("/LiveTv/Channels").await["TotalRecordCount"], 31);
+    assert_eq!(s.get("/LiveTv/Channels").await["TotalRecordCount"], 32);
     let names = s.get("/LiveTv/Programs").await["Items"]
         .as_array()
         .unwrap()

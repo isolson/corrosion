@@ -8,6 +8,8 @@ struct Mock {
     base: Mutex<String>,
     hits: Mutex<Map<String, usize>>,
     bad_agent: AtomicBool,
+    // The tuner knows no sharper feed.
+    bare: AtomicBool,
     broken: Mutex<Option<Vec<u8>>>,
     redirect: Mutex<String>,
 }
@@ -92,6 +94,7 @@ async fn upstream(State(m): State<Arc<Mock>>, req: Request) -> Response {
                 "skew12",
                 "skew100",
                 "nosync",
+                "twofeeds",
             ] {
                 text += &format!(
                     "#EXTINF:-1 tvg-id=\"{name}\",{name}\n{}/{name}?secret=private\n",
@@ -227,6 +230,32 @@ async fn upstream(State(m): State<Arc<Mock>>, req: Request) -> Response {
             let mut v = media();
             v[188 * 5] = 0;
             v.into_response()
+        }
+        // A tuner that offers a sharper feed, silent at first and padded with null packets.
+        "/twofeeds/better" if req.method() == "HEAD" => {
+            if m.bare.load(Ordering::SeqCst) {
+                return Code::NOT_FOUND.into_response();
+            }
+            [("x-quality", "1080p60")].into_response()
+        }
+        "/twofeeds/better" => {
+            let null = [&[0x47, 0x1f, 0xff, 0x10][..], &[0xff; 184]].concat().repeat(7);
+            let pad = futures_util::stream::iter(0..4).then(move |_| {
+                let null = null.clone();
+                async move {
+                    sleep(Duration::from_millis(130)).await;
+                    Ok::<_, std::io::Error>(Bytes::from(null))
+                }
+            });
+            let live = paced(54_000, 0, false).into_body().into_data_stream();
+            Body::from_stream(pad.chain(live.map(|b| b.map_err(std::io::Error::other))))
+                .into_response()
+        }
+        "/twofeeds" => {
+            let mut res = paced(54_000, 0, false);
+            let link = "<twofeeds/better>; rel=\"alternate\"".parse().unwrap();
+            res.headers_mut().insert("link", link);
+            res
         }
         "/nokey" | "/loop" | "/delayed" => {
             let nonkey = path == "/nokey";
@@ -1304,6 +1333,79 @@ async fn zap_releases_the_same_devices_slot_but_not_another_devices() {
     .await;
     let path = second["MediaSources"][0]["Path"].as_str().unwrap();
     expect(s.public("GET", path), 200).await;
+}
+
+#[tokio::test]
+async fn better_picture_opens_beside_the_channel_and_never_ends_it() {
+    let (s, m) = site(2).await;
+    let ask = async |source: &V| {
+        let key = source["LiveStreamId"].as_str().unwrap();
+        s.get(&format!("/LiveStreams/Better?LiveStreamId={key}"))
+            .await
+    };
+    let first = value(tune(&s, "twofeeds")).await["MediaSources"][0].clone();
+    let path = first["Path"].as_str().unwrap();
+    let offer = ask(&first).await;
+    assert_eq!(offer["Name"], "1080p60");
+    clean(&offer.to_string());
+    assert_eq!(
+        s.get("/LiveTv/Status").await["Used"],
+        1,
+        "asking tunes nothing"
+    );
+
+    // The first frame comes after the 400 ms deadline of an ordinary tune.
+    let open = json!({"OpenToken": offer["OpenToken"]});
+    let better = s.post("/LiveStreams/Open", open.clone()).await["MediaSource"].clone();
+    assert_eq!(better["Id"], first["Id"]);
+    assert_ne!(better["LiveStreamId"], first["LiveStreamId"]);
+    let sharp = better["Path"].as_str().unwrap();
+    for url in [path, sharp] {
+        expect(s.public("GET", url), 200).await;
+    }
+    assert_eq!(s.get("/LiveTv/Status").await["Used"], 2);
+    assert_eq!(ask(&better).await["Name"], V::Null, "nothing beyond it");
+
+    // Closing the first stream leaves the better one playing.
+    let key = first["LiveStreamId"].as_str().unwrap();
+    expect(
+        s.req("POST", &format!("/LiveStreams/Close?LiveStreamId={key}")),
+        204,
+    )
+    .await;
+    expect(s.public("GET", path), 401).await;
+    expect(s.public("GET", sharp), 200).await;
+    // Going back opens the ordinary feed beside it.
+    let back = value(tune(&s, "twofeeds")).await["MediaSources"][0].clone();
+    expect(s.public("GET", sharp), 200).await;
+    m.bare.store(true, Ordering::SeqCst);
+    assert_eq!(ask(&back).await["Name"], V::Null);
+    let token = json!({"OpenToken": format!("better.{}", back["LiveStreamId"].as_str().unwrap())});
+    expect(s.req("POST", "/LiveStreams/Open").json(&token), 404).await;
+}
+
+#[tokio::test]
+async fn better_picture_needs_a_spare_slot_and_its_own_device() {
+    let (s, _) = site(1).await;
+    let first = value(tune(&s, "twofeeds")).await["MediaSources"][0].clone();
+    let key = first["LiveStreamId"].as_str().unwrap();
+    let open = json!({"OpenToken": format!("better.{key}")});
+    expect(s.req("POST", "/LiveStreams/Open").json(&open), 429).await;
+    expect(s.public("GET", first["Path"].as_str().unwrap()), 200).await;
+    let token = device(&s).await;
+    for req in [
+        s.public("POST", "/LiveStreams/Open").json(&open),
+        s.public("GET", &format!("/LiveStreams/Better?LiveStreamId={key}")),
+    ] {
+        expect(req.header("x-emby-token", &token), 401).await;
+    }
+    // An ordinary channel has nothing to offer.
+    let plain = value(tune(&s, "loop")).await["MediaSources"][0].clone();
+    let key = plain["LiveStreamId"].as_str().unwrap();
+    let offer = s
+        .get(&format!("/LiveStreams/Better?LiveStreamId={key}"))
+        .await;
+    assert_eq!(offer["Name"], V::Null);
 }
 
 #[tokio::test]

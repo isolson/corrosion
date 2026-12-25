@@ -735,6 +735,7 @@ fn telemetry(r: &Call) -> V {
             | "Refresh"
             | "Images"
             | "LiveStreams"
+            | "Better"
             | "Open"
             | "Close"
             | "live.m3u8"

@@ -306,9 +306,26 @@ public final class CorrosionClient: Sendable {
             // On a tune, 429 means every provider slot is busy, not too many sign-in attempts.
             throw CorrosionError.channelUnavailable
         }
-        guard let source = info.mediaSources.first, let lease = source.liveStreamId else {
-            throw CorrosionError.channelUnavailable
-        }
+        guard let source = info.mediaSources.first else { throw CorrosionError.channelUnavailable }
+        return try await liveTune(channel, source: source, playSessionId: info.playSessionId)
+    }
+
+    /// The sharper feed the server offers beside this lease, or nil. Jellyfin servers offer none.
+    public func liveUpgrade(for tune: LiveTune) async -> LiveUpgrade? {
+        let reply: LiveUpgradeResponse? = try? await send("LiveStreams/Better", method: "GET", query: ["LiveStreamId": tune.leaseId])
+        guard let name = reply?.name, let token = reply?.openToken else { return nil }
+        return LiveUpgrade(name: name, openToken: token)
+    }
+
+    /// Opens the sharper feed on its own lease. The first lease keeps playing.
+    /// Throws `rateLimited` when every provider slot is busy.
+    public func open(_ upgrade: LiveUpgrade, channel: Item) async throws -> LiveTune {
+        let reply: LiveOpenResponse = try await send("LiveStreams/Open", method: "POST", body: LiveOpenRequest(openToken: upgrade.openToken))
+        return try await liveTune(channel, source: reply.mediaSource, playSessionId: nil)
+    }
+
+    private func liveTune(_ channel: Item, source: MediaSource, playSessionId: String?) async throws -> LiveTune {
+        guard let lease = source.liveStreamId else { throw CorrosionError.channelUnavailable }
         let tokenExtra = token.map { ["api_key": $0] } ?? [:]
         let resolved: URL?
         if let transcode = source.transcodingUrl, !transcode.isEmpty {
@@ -327,7 +344,7 @@ public final class CorrosionClient: Sendable {
             await Task { try? await self.closeLiveStream(lease) }.value
             throw CorrosionError.channelUnavailable
         }
-        return LiveTune(channel: channel, leaseId: lease, url: url, playSessionId: info.playSessionId)
+        return LiveTune(channel: channel, leaseId: lease, url: url, playSessionId: playSessionId)
     }
 
     public func closeLiveStream(_ leaseId: String) async throws {

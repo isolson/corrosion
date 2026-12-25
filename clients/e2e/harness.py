@@ -191,6 +191,14 @@ def make_provider_handler(base, ts_bytes):
             else:
                 self.reply(404, "text/plain", b"no")
 
+        def do_HEAD(self):
+            # Sports Net has a sharper feed.
+            found = self.path == "/stream/sports/better"
+            self.send_response(200 if found else 404)
+            if found:
+                self.send_header("X-Quality", "1080p60")
+            self.end_headers()
+
         def reply(self, status, ctype, body):
             self.send_response(status)
             self.send_header("Content-Type", ctype)
@@ -202,6 +210,8 @@ def make_provider_handler(base, ts_bytes):
             # Release each packet no earlier than its own timestamp says, loop after loop.
             self.send_response(200)
             self.send_header("Content-Type", "video/mp2t")
+            if self.path == "/stream/sports":
+                self.send_header("Link", '<sports/better>; rel="alternate"')
             self.end_headers()
             started = time.monotonic()
             loops = 0

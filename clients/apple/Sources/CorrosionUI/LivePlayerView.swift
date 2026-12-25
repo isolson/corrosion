@@ -9,7 +9,7 @@ final class LivePlayerModel {
     let account: SessionModel.Account
     var channels: [Item]
     private(set) var tune: LiveTune
-    let player = AVPlayer()
+    private(set) var player = AVPlayer()
     var rows: [GuideRow] = [] {
         didSet {
             rowsByChannelId = Dictionary(uniqueKeysWithValues: rows.map { ($0.channel.id, $0) })
@@ -88,6 +88,37 @@ final class LivePlayerModel {
     private let nowPlaying = NowPlayingController()
     private let audio = AudioSessionMonitor()
 
+    // Better Picture: a sharper feed loads in a second, hidden player and replaces the first.
+    private(set) var better = BetterPicture.none
+    /// The pill outlives the HUD while it reports a result.
+    private(set) var betterFlash = false
+    private(set) var incoming: AVPlayer?
+    private(set) var outgoing: AVPlayer?
+    private var incomingTune: LiveTune?
+    private var offer: LiveUpgrade?
+    private var onBetter = false
+    /// A remembered channel upgrades without the loading pill.
+    private var betterSilent = false
+    /// Claimed synchronously, so a zap, a cancel or stop() supersedes an upgrade in flight.
+    private var betterGeneration = 0
+    private var betterTimer: Task<Void, Never>?
+    private var offerTask: Task<Void, Never>?
+    private var flashTask: Task<Void, Never>?
+    /// Channels whose sharper feed failed here. They no longer upgrade by themselves.
+    private var betterFailed: Set<String> = []
+    var betterTiming = BetterPictureTiming()
+    var betterMemory = BetterPictureMemory()
+    #if os(tvOS)
+    var betterEnabled = true
+    #else
+    var betterEnabled = false
+    #endif
+    /// True once a hidden player shows video, nil when it failed. Tests replace it.
+    var pictureReady: @MainActor (AVPlayer) -> Bool? = { player in
+        guard let item = player.currentItem, item.status != .failed else { return nil }
+        return item.status == .readyToPlay && player.timeControlStatus == .playing
+    }
+
     init(tune: LiveTune, channels: [Item], account: SessionModel.Account) {
         self.tune = tune
         self.channels = channels
@@ -124,12 +155,18 @@ final class LivePlayerModel {
     }
 
     private func play(_ tune: LiveTune) {
-        cancelWatchers()
-        leaseClosed = false
         let item = Self.livePlayerItem(url: tune.url)
         player.replaceCurrentItem(with: item)
         player.play()
         paused = false
+        adopt(tune, item: item)
+        lookForBetter(after: betterTiming.settle)
+    }
+
+    /// Reports and watches the stream that now plays.
+    private func adopt(_ tune: LiveTune, item: AVPlayerItem) {
+        cancelWatchers()
+        leaseClosed = false
         refreshNowPlaying(fetchArtwork: true)
         startReport = Task {
             try? await account.client.reportStart(PlaybackReport(itemId: tune.channel.id, positionTicks: 0, playSessionId: tune.playSessionId, liveStreamId: tune.leaseId))
@@ -154,6 +191,13 @@ final class LivePlayerModel {
     /// The playlist or a segment failed: tell the person and release the slot.
     private func playbackFailed() async {
         guard !tuning, !stopped, !suspendedForBackground else { return }
+        if case .on = better {
+            betterFailed.insert(channel.id)
+            await tune(to: channel, force: true)
+            if error == nil { flash(.dropped, for: betterTiming.notice) }
+            return
+        }
+        endBetter()
         error = CorrosionError.channelUnavailable.message
         paused = true
         player.pause()
@@ -222,6 +266,7 @@ final class LivePlayerModel {
         tuning = true
         error = nil
         pendingTarget = target
+        endBetter()
         let previousChannelId = channel.id
         let client = account.client
 
@@ -266,6 +311,7 @@ final class LivePlayerModel {
     /// System audio interruption pause: preserves interruption auto-resume intent.
     func pauseFromAudioSystem() {
         player.pause()
+        incoming?.pause()
         paused = true
         refreshNowPlaying()
     }
@@ -278,6 +324,7 @@ final class LivePlayerModel {
 
     func resumePlayback() {
         player.play()
+        incoming?.play()
         paused = false
         refreshNowPlaying()
     }
@@ -347,6 +394,7 @@ final class LivePlayerModel {
         pendingTarget = nil
         tuning = false
         let suspendedLeaseId = tune.leaseId
+        let betterClosed = endBetter()
         cancelWatchers()
         audio.cancelPendingResume()
         nowPlaying.clear()
@@ -356,6 +404,7 @@ final class LivePlayerModel {
 
         let task = Task { @MainActor in
             await inFlightTune?.value
+            await betterClosed?.value
             if self.tune.leaseId == suspendedLeaseId {
                 await self.releaseLease()
             }
@@ -489,6 +538,7 @@ final class LivePlayerModel {
 
     func stop() async {
         stopped = true
+        let betterClosed = endBetter()
         backgroundGraceTask?.cancel()
         backgroundGraceTask = nil
         await suspendTask?.value
@@ -512,7 +562,218 @@ final class LivePlayerModel {
         player.replaceCurrentItem(with: nil)
         // Wait for any in-flight PlaybackInfo to finish and close its now-stale lease.
         await inFlightTune?.value
+        await betterClosed?.value
         await releaseLease()
+    }
+
+    // MARK: Better Picture
+
+    /// Players from back to front. The next picture loads behind the current one.
+    var pictures: [AVPlayer] { [incoming, player, outgoing].compactMap { $0 } }
+
+    /// The pill shows with the HUD, while loading, and briefly after a result.
+    var betterVisible: Bool {
+        betterEnabled && better != .none && overlaysClosed && error == nil && surfTarget == nil
+            && (hudVisible || better.isLoading || betterFlash)
+    }
+
+    /// Select would press the pill now.
+    var betterSelected: Bool { betterVisible && hudVisible && better.pressable }
+
+    /// Select on the stage: tune the picked channel, press the pill, or show the HUD.
+    func select() async {
+        guard overlaysClosed else { return }
+        if surfTarget != nil {
+            await commitSurf()
+        } else if betterSelected {
+            pressBetter()
+            showHUD()
+        } else {
+            showHUD()
+            if better == .none { lookForBetter(after: .zero) }
+        }
+    }
+
+    private func pressBetter() {
+        flashTask?.cancel()
+        betterFlash = false
+        switch better {
+        case .ready:
+            betterMemory.set(channel.id, true)
+            if betterTimer != nil {
+                // Already loading for a remembered channel: show it.
+                betterSilent = false
+                better = .loading
+            } else {
+                changePicture(silent: false)
+            }
+        case .loading, .slow, .returning:
+            // Canceling an upgrade forgets the channel; canceling the way back keeps the sharp feed.
+            betterMemory.set(channel.id, onBetter)
+            cancelIncoming()
+            better = offer.map { onBetter ? .on($0.name) : .ready($0.name) } ?? .none
+        case .on:
+            betterMemory.set(channel.id, false)
+            changePicture(silent: false)
+        case .none, .notice:
+            break
+        }
+    }
+
+    private func lookForBetter(after delay: Duration) {
+        guard betterEnabled, !stopped else { return }
+        offerTask?.cancel()
+        let current = tune
+        offerTask = Task { [weak self, client = account.client] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled else { return }
+            let found = await client.liveUpgrade(for: current)
+            guard let self, !Task.isCancelled, !self.stopped, !self.tuning, self.tune == current,
+                  self.better == .none || self.betterFlash, let found else { return }
+            self.offer = found
+            if self.better == .none { self.better = .ready(found.name) }
+            if !self.paused, self.betterMemory.contains(current.channel.id), !self.betterFailed.contains(current.channel.id) {
+                self.changePicture(silent: true)
+            }
+        }
+    }
+
+    /// Loads the other feed of this channel behind the current picture, then swaps.
+    private func changePicture(silent: Bool) {
+        guard !tuning, !stopped, !suspendedForBackground, error == nil, let offer else { return }
+        betterGeneration += 1
+        let mine = betterGeneration
+        let up = !onBetter
+        let current = tune
+        let client = account.client
+        betterSilent = silent
+        if !silent { better = up ? .loading : .returning }
+        betterTimer = Task { [weak self, timing = betterTiming] in
+            try? await Task.sleep(for: timing.slow)
+            guard let self, !Task.isCancelled, self.betterGeneration == mine else { return }
+            if self.better == .loading { self.better = .slow }
+            try? await Task.sleep(for: timing.limit - timing.slow)
+            // A paused viewer keeps the loaded picture waiting; the swap follows Play.
+            while self.paused, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
+            guard !Task.isCancelled, self.betterGeneration == mine else { return }
+            await self.changeFailed(.failed, up: up)
+        }
+        Task { [weak self] in
+            do {
+                let fresh = up ? try await client.open(offer, channel: current.channel) : try await client.tune(current.channel)
+                guard let self, self.betterGeneration == mine else {
+                    try? await client.closeLiveStream(fresh.leaseId)
+                    return
+                }
+                let next = AVPlayer()
+                next.allowsExternalPlayback = true
+                next.isMuted = true
+                next.replaceCurrentItem(with: Self.livePlayerItem(url: fresh.url))
+                self.incomingTune = fresh
+                self.incoming = next
+                if !self.paused { next.play() }
+                while true {
+                    guard let ready = self.pictureReady(next) else { throw CorrosionError.channelUnavailable }
+                    if ready, !self.paused { break }
+                    try await Task.sleep(for: .milliseconds(50))
+                    guard self.betterGeneration == mine else { return }
+                }
+                self.swap(to: next, tune: fresh, up: up)
+            } catch {
+                guard let self, self.betterGeneration == mine else { return }
+                var why = BetterPicture.failed
+                if case CorrosionError.rateLimited = error { why = .busy }
+                await self.changeFailed(why, up: up)
+            }
+        }
+    }
+
+    private func swap(to next: AVPlayer, tune fresh: LiveTune, up: Bool) {
+        betterGeneration += 1
+        betterTimer?.cancel()
+        betterTimer = nil
+        let old = player
+        let oldTune = tune
+        let pendingStart = startReport
+        next.volume = old.volume
+        next.isMuted = old.isMuted
+        old.isMuted = true
+        incoming = nil
+        incomingTune = nil
+        outgoing = old
+        player = next
+        tune = fresh
+        onBetter = up
+        if let item = next.currentItem { adopt(fresh, item: item) }
+        if up, let offer {
+            if betterSilent { better = .on(offer.name) } else { flash(.on(offer.name), for: betterTiming.confirm) }
+        } else {
+            // The way back opened a new lease, so its offer needs a new token.
+            better = .none
+            lookForBetter(after: .zero)
+        }
+        Task { [client = account.client, fade = betterTiming.fade] in
+            try? await Task.sleep(for: fade)
+            old.pause()
+            old.replaceCurrentItem(with: nil)
+            if outgoing === old { outgoing = nil }
+            await pendingStart?.value
+            try? await client.reportStopped(PlaybackReport(itemId: oldTune.channel.id, positionTicks: 0, playSessionId: oldTune.playSessionId, liveStreamId: oldTune.leaseId))
+            try? await client.closeLiveStream(oldTune.leaseId)
+        }
+    }
+
+    private func changeFailed(_ why: BetterPicture, up: Bool) async {
+        let silent = betterSilent
+        cancelIncoming()
+        guard up else {
+            // The person asked for the standard picture: take it the ordinary way.
+            await tune(to: channel, force: true)
+            return
+        }
+        betterFailed.insert(channel.id)
+        better = offer.map { .ready($0.name) } ?? .none
+        if !silent { flash(why, for: betterTiming.notice) }
+    }
+
+    /// Shows a result past the HUD. A notice then gives way to the offer.
+    private func flash(_ state: BetterPicture, for time: Duration) {
+        guard betterEnabled else { return }
+        better = state
+        betterFlash = true
+        flashTask?.cancel()
+        flashTask = Task { [weak self] in
+            try? await Task.sleep(for: time)
+            guard let self, !Task.isCancelled else { return }
+            self.betterFlash = false
+            if case .notice = self.better { self.better = self.offer.map { .ready($0.name) } ?? .none }
+        }
+    }
+
+    /// Drops a picture still loading and closes its lease. A lease still being opened closes on arrival.
+    @discardableResult
+    private func cancelIncoming() -> Task<Void, Never>? {
+        betterGeneration += 1
+        betterTimer?.cancel()
+        betterTimer = nil
+        incoming?.pause()
+        incoming?.replaceCurrentItem(with: nil)
+        incoming = nil
+        guard let lease = incomingTune?.leaseId else { return nil }
+        incomingTune = nil
+        return Task { [client = account.client] in try? await client.closeLiveStream(lease) }
+    }
+
+    /// The channel changes or playback ends: forget everything about its better picture.
+    @discardableResult
+    private func endBetter() -> Task<Void, Never>? {
+        offerTask?.cancel()
+        flashTask?.cancel()
+        betterFlash = false
+        better = .none
+        offer = nil
+        onBetter = false
+        return cancelIncoming()
     }
 }
 
@@ -525,6 +786,7 @@ struct LivePlayerView: View {
     @Environment(PlaybackCoordinator.self) private var playback
     @Environment(NetworkMonitor.self) private var network
     @Environment(\.dismiss) private var dismiss
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
@@ -558,8 +820,16 @@ struct LivePlayerView: View {
                 }
                 .frame(height: clamshell?.band.minY)
                 #else
-                PlayerLayerView(player: model.player)
-                    .frame(height: clamshell?.band.minY)
+                ZStack {
+                    // Each player keeps its own layer, so a swap never shows an empty frame.
+                    ForEach(model.pictures, id: \.self) { player in
+                        let leaving = player === model.outgoing
+                        PlayerLayerView(player: player)
+                            .opacity(leaving ? 0 : 1)
+                            .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: leaving)
+                    }
+                }
+                .frame(height: clamshell?.band.minY)
                 #endif
                 #if os(iOS)
                 if let clamshell {
@@ -575,6 +845,7 @@ struct LivePlayerView: View {
             if clamshell == nil, (model.hudVisible || model.error != nil) && model.fullGuide == nil {
                 hud.transition(.opacity)
             }
+            if model.betterVisible { betterPill.transition(.opacity) }
             if clamshell == nil, let banner = model.banner, !model.hudVisible {
                 bannerView(banner).transition(.move(edge: .top).combined(with: .opacity))
             }
@@ -617,6 +888,7 @@ struct LivePlayerView: View {
             }
         }
         .animation(.easeInOut(duration: 0.25), value: model.hudVisible)
+        .animation(.easeInOut(duration: 0.25), value: model.betterVisible)
         .animation(.easeInOut(duration: 0.25), value: model.guideOpen)
         .animation(.easeInOut(duration: 0.25), value: model.fullGuide == nil)
         .animation(.easeInOut(duration: 0.25), value: model.surfTarget == nil)
@@ -881,6 +1153,18 @@ struct LivePlayerView: View {
             .ignoresSafeArea()
             .allowsHitTesting(false)
         )
+    }
+
+    /// Beside the LIVE pill. It holds that place after the HUD fades, so it never slides.
+    private var betterPill: some View {
+        HStack(alignment: .top, spacing: 24) {
+            BetterPicturePill(state: model.better, selected: model.betterSelected)
+            livePill.hidden()
+        }
+        .padding(.horizontal, Theme.safeInset / 2)
+        .padding(.top, Theme.safeInset / 2 - 7)
+        .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topTrailing)
+        .allowsHitTesting(false)
     }
 
     /// Re-evaluated every second so the behind-live state tracks the player.
@@ -1335,12 +1619,7 @@ struct StageInput: ViewModifier {
                 }
             }
             .onTapGesture {
-                guard model.overlaysClosed else { return }
-                if model.surfTarget != nil {
-                    Task { await model.commitSurf() }
-                } else {
-                    model.showHUD()
-                }
+                Task { await model.select() }
             }
             .onLongPressGesture {
                 if model.overlaysClosed, model.surfTarget == nil { Task { await model.lastChannel() } }

@@ -337,6 +337,34 @@ import Testing
         await model.stop()
     }
 
+    @Test func deadStreamRetunesOnceThenShowsRetry() async throws {
+        let ch1 = Item(id: "c1", name: "News", type: .tvChannel, number: "1")
+        let t = ScriptedTransport()
+        t.respond("POST", "/LiveStreams/Close", status: 204, body: "")
+        t.respond("POST", "/Sessions/Playing", status: 204, body: "")
+        t.respond("POST", "/Sessions/Playing/Stopped", status: 204, body: "")
+        t.respond("POST", "/Items/c1/PlaybackInfo", body: #"{"MediaSources":[{"Id":"c1","LiveStreamId":"lease-2","TranscodingUrl":"/Videos/c1/live.m3u8?LiveStreamId=lease-2"}],"PlaySessionId":"p2"}"#)
+        let (session, _, _) = makeSession(t)
+        let auth = try JSONDecoder().decode(AuthResult.self, from: Data("{\"AccessToken\":\"x\",\"User\":\(me)}".utf8))
+        session.complete(auth, server: server)
+        let account = try #require(session.account)
+        let initial = LiveTune(channel: ch1, leaseId: "lease-1", url: URL(string: "http://tv.test/Videos/c1/live.m3u8?LiveStreamId=lease-1")!, playSessionId: "p1")
+        let model = LivePlayerModel(tune: initial, channels: [ch1], account: account)
+
+        await model.playbackFailed()
+        #expect(model.error == nil && model.tune.leaseId == "lease-2")
+        await model.playbackFailed()
+        #expect(model.error == CorrosionError.channelUnavailable.message)
+        // Select on the remote retries even if focus never reached the button.
+        await model.select()
+        #expect(model.error == nil && !model.paused)
+        // A stream that dies while paused must not start playing by itself.
+        model.pausePlayback()
+        await model.playbackFailed()
+        #expect(model.error != nil)
+        await model.stop()
+    }
+
     @Test func unauthorizedSessionClearsWidgetSnapshotBeforeNextUserSignsIn() async throws {
         let suite = "corrosion.test.session.widget.\(UUID().uuidString)"
         let widgetDefaults = UserDefaults(suiteName: suite)!

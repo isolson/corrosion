@@ -197,13 +197,22 @@ final class LivePlayerModel {
         watchers = []
     }
 
-    /// The playlist or a segment failed: tell the person and release the slot.
-    private func playbackFailed() async {
+    /// When a dead stream last retuned by itself.
+    private var recoveredAt: ContinuousClock.Instant?
+
+    /// The playlist or a segment failed. The server drops a stream nobody reads (sleep, Home), so retune once
+    /// by itself; if it fails again within a minute, tell the person and release the slot.
+    func playbackFailed() async {
         guard !tuning, !stopped, !suspendedForBackground else { return }
         if onBetter {
             betterFailed.insert(channel.id)
             await tune(to: channel, force: true)
             if error == nil { flash(.dropped, for: betterTiming.notice) }
+            return
+        }
+        if !paused, recoveredAt.map({ $0.duration(to: .now) > .seconds(60) }) ?? true {
+            recoveredAt = .now
+            await tune(to: channel, force: true)
             return
         }
         endBetter()
@@ -595,6 +604,8 @@ final class LivePlayerModel {
         guard overlaysClosed else { return }
         if surfTarget != nil {
             await commitSurf()
+        } else if error != nil {
+            await retry()
         } else if betterSelected {
             pressBetter()
             showHUD()
@@ -843,7 +854,7 @@ struct LivePlayerView: View {
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
-    enum Focus: Hashable { case stage, drawer, expand }
+    enum Focus: Hashable { case stage, drawer, expand, retry }
     @FocusState private var focus: Focus?
     #if os(macOS)
     @Environment(\.couch) private var remote
@@ -934,7 +945,7 @@ struct LivePlayerView: View {
             }
             #endif
             if let error = model.error {
-                errorCard(error)
+                retryButton(error)
                     #if os(macOS)
                     .environment(\.remoteLayer, 12)
                     #endif
@@ -1022,13 +1033,13 @@ struct LivePlayerView: View {
             } else {
                 drawerQuery = ""
                 if model.fullGuide == nil {
-                    focus = .stage
+                    focus = restingFocus
                     model.drawerGroup = nil
                 }
             }
         }
         .onChange(of: model.fullGuide == nil) { _, closed in
-            if closed, !model.guideOpen { focus = .stage }
+            if closed, !model.guideOpen { focus = restingFocus }
             #if os(macOS)
             if closed {
                 remote?.cancelInput()
@@ -1037,6 +1048,15 @@ struct LivePlayerView: View {
             }
             #endif
         }
+        #if os(tvOS)
+        .onChange(of: model.error == nil) { _, cleared in
+            if !cleared {
+                focus = .retry
+            } else if model.fullGuide == nil {
+                focus = model.guideOpen ? .drawer : .stage
+            }
+        }
+        #endif
         .onChange(of: focus) { _, value in
             // Moving left past the drawer's edge expands it into the full guide.
             if value == .expand { model.expandGuide() }
@@ -1457,17 +1477,23 @@ struct LivePlayerView: View {
         #endif
     }
 
-    private func errorCard(_ text: String) -> some View {
-        VStack(spacing: 16) {
-            Text(text).font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text).multilineTextAlignment(.center)
-            HStack {
-                Button { Task { await model.retry() } } label: { Label("Retry", systemImage: "arrow.clockwise") }.glassPillStyle()
-                Button { close() } label: { Label("Close", systemImage: "xmark") }.playPillStyle()
-            }
-        }
-        .padding(28)
-        .glass(RoundedRectangle(cornerRadius: 24))
-        .frame(maxWidth: 520)
+    /// Where the remote rests with no guide open: the picture, or Retry while the stream is stopped.
+    private var restingFocus: Focus {
+        #if os(tvOS)
+        model.error == nil ? .stage : .retry
+        #else
+        .stage
+        #endif
+    }
+
+    /// A stopped stream shows only Retry; the reason is for VoiceOver.
+    private func retryButton(_ reason: String) -> some View {
+        Button { Task { await model.retry() } } label: { Label("Retry", systemImage: "arrow.clockwise") }
+            .playPillStyle()
+            #if os(tvOS)
+            .focused($focus, equals: .retry)
+            #endif
+            .accessibilityHint(reason)
     }
 }
 
@@ -1658,18 +1684,19 @@ struct StageInput: ViewModifier {
     func body(content: Content) -> some View {
         #if os(tvOS)
         content
-            .focusable()
+            // Retry takes the remote while the stream is stopped.
+            .focusable(model.error == nil)
             .focused(focus, equals: .stage)
             .onAppear { focus.wrappedValue = .stage }
             // Siri Remote swipes and D-pad presses (clickpad ring, older remotes) both arrive here.
             .onMoveCommand { direction in
-                guard model.overlaysClosed else { return }
+                guard model.overlaysClosed, model.error == nil else { return }
                 switch direction {
                 case .up: model.surf(step: -1)
                 case .down: model.surf(step: 1)
                 case .left, .right:
                     model.cancelSurf()
-                    if model.error == nil { model.guideOpen = true }
+                    model.guideOpen = true
                 @unknown default: model.showHUD()
                 }
             }

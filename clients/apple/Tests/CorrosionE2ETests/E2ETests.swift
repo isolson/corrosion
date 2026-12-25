@@ -337,6 +337,14 @@ struct E2ETests {
         try await wait("first picture") { model.player.timeControlStatus == .playing }
         try await wait("offer") { model.better == .ready("1080p60") }
 
+        // Stands in for the view: the swap waits until this layer shows the hidden player's frame.
+        let layer = AVPlayerLayer()
+        layer.frame = CGRect(x: 0, y: 0, width: 320, height: 180)
+        func attach() {
+            guard let next = model.incoming, layer.player !== next else { return }
+            layer.player = next
+            model.incomingLayer = layer
+        }
         let first = model.player
         let lease = model.tune.leaseId
         model.showHUD()
@@ -344,9 +352,11 @@ struct E2ETests {
         #expect(model.better == .loading)
         while model.player === first, model.better.isLoading {
             #expect(first.timeControlStatus == .playing, "the first picture never stops while the next loads")
+            attach()
             try await Task.sleep(for: .milliseconds(20))
         }
         #expect(model.better == .on("1080p60"))
+        #expect(layer.isReadyForDisplay)
         #expect(model.player !== first && model.player.timeControlStatus == .playing)
         #expect(model.tune.leaseId != lease)
         try await wait("fade") { model.outgoing == nil }
@@ -357,7 +367,10 @@ struct E2ETests {
         model.showHUD()
         await model.select()
         #expect(model.better == .returning)
-        try await wait("way back") { model.player !== sharp && model.better == .ready("1080p60") }
+        try await wait("way back") {
+            attach()
+            return model.player !== sharp && model.better == .ready("1080p60")
+        }
         #expect(model.error == nil)
         await model.stop()
         for _ in 0..<40 where try await liveStatus()["Used"] as? Int != 0 { try await Task.sleep(for: .milliseconds(50)) }

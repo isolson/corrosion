@@ -1376,8 +1376,19 @@ async fn better_picture_opens_beside_the_channel_and_never_ends_it() {
     expect(s.public("GET", path), 401).await;
     expect(s.public("GET", sharp), 200).await;
     // Going back opens the ordinary feed beside it.
-    let back = value(tune(&s, "twofeeds")).await["MediaSources"][0].clone();
+    let lease = better["LiveStreamId"].as_str().unwrap();
+    let standard = json!({"OpenToken": format!("standard.{lease}")});
+    let back = s.post("/LiveStreams/Open", standard.clone()).await["MediaSource"].clone();
     expect(s.public("GET", sharp), 200).await;
+    // Both leases are in use now, so another request ends neither.
+    expect(s.req("POST", "/LiveStreams/Open").json(&standard), 429).await;
+    for url in [sharp, back["Path"].as_str().unwrap()] {
+        expect(s.public("GET", url), 200).await;
+    }
+    // A late request to go back, after a channel change, opens nothing.
+    let close = format!("/LiveStreams/Close?LiveStreamId={lease}");
+    expect(s.req("POST", &close), 204).await;
+    expect(s.req("POST", "/LiveStreams/Open").json(&standard), 401).await;
     m.bare.store(true, Ordering::SeqCst);
     assert_eq!(ask(&back).await["Name"], V::Null);
     let token = json!({"OpenToken": format!("better.{}", back["LiveStreamId"].as_str().unwrap())});

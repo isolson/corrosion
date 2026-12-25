@@ -125,6 +125,9 @@ final class LivePlayerModel {
         return item.status == .readyToPlay && player.timeControlStatus == .playing
     }
 
+    /// Tests without a window replace the layer check.
+    var frameReady: (@MainActor () -> Bool)?
+
     init(tune: LiveTune, channels: [Item], account: SessionModel.Account) {
         self.tune = tune
         self.channels = channels
@@ -632,6 +635,12 @@ final class LivePlayerModel {
         offer.map { onBetter ? .on($0.name) : .ready($0.name) } ?? .none
     }
 
+    /// The layer may not be attached yet, or may still belong to an earlier picture.
+    private func showsFrame(_ next: AVPlayer) -> Bool {
+        guard let layer = incomingLayer, layer.player === next else { return false }
+        return layer.isReadyForDisplay
+    }
+
     private func resumeBetter() {
         incoming?.play()
         if let silent = heldChange {
@@ -689,7 +698,7 @@ final class LivePlayerModel {
             await closes?.value
             guard self?.betterGeneration == mine else { return }
             do {
-                let fresh = up ? try await client.open(offer, channel: current.channel) : try await client.tune(current.channel)
+                let fresh = up ? try await client.open(offer, channel: current.channel) : try await client.openStandard(beside: current)
                 guard let self, self.betterGeneration == mine else {
                     try? await client.closeLiveStream(fresh.leaseId)
                     return
@@ -703,7 +712,7 @@ final class LivePlayerModel {
                 if !self.paused { next.play() }
                 while true {
                     guard let ready = self.pictureReady(next) else { throw CorrosionError.channelUnavailable }
-                    if ready, self.incomingLayer?.isReadyForDisplay ?? true, !self.paused { break }
+                    if ready, self.frameReady?() ?? self.showsFrame(next), !self.paused { break }
                     try await Task.sleep(for: .milliseconds(50))
                     guard self.betterGeneration == mine else { return }
                 }

@@ -18,7 +18,7 @@ import Testing
 
         deinit { close(silent) }
 
-        init(open: Int = 200) throws {
+        init(open: Int = 200, back: Int = 200) throws {
             let socket = socket(AF_INET, SOCK_STREAM, 0)
             silent = socket
             var address = sockaddr_in()
@@ -39,6 +39,9 @@ import Testing
             t.respond("GET", "/LiveStreams/Better", body: #"{"Name":"1080p60","OpenToken":"better.lease-1"}"#)
             t.respond("POST", "/LiveStreams/Open", status: open, body: """
             {"MediaSource":{"Id":"c1","LiveStreamId":"lease-hd","Path":"/Videos/c1/live.m3u8?LiveStreamId=lease-hd"}}
+            """)
+            t.respond("POST", "/LiveStreams/Open", status: back, body: """
+            {"MediaSource":{"Id":"c1","LiveStreamId":"lease-std","Path":"/Videos/c1/live.m3u8?LiveStreamId=lease-std"}}
             """)
             for id in ["c1", "c2"] {
                 t.respond("POST", "/Items/\(id)/PlaybackInfo", body: """
@@ -61,6 +64,7 @@ import Testing
             model.betterTiming = BetterPictureTiming(settle: .milliseconds(10), slow: .milliseconds(150), limit: .milliseconds(400),
                                                      confirm: .milliseconds(100), notice: .milliseconds(100), fade: .milliseconds(10))
             model.pictureReady = { [weak self] _ in self?.ready }
+            model.frameReady = { true }
         }
 
         var closes: [String] { t.snapshotCalls().filter { $0.hasPrefix("POST /LiveStreams/Close") }.map { String($0.suffix(from: $0.index(after: $0.lastIndex(of: "=")!))) } }
@@ -199,22 +203,23 @@ import Testing
         await model.select()
         #expect(model.better == .returning && !model.betterMemory.contains("c1"))
         try await rig.wait { model.player !== sharp }
-        #expect(model.tune.leaseId == "new-c1")
+        #expect(model.tune.leaseId == "lease-std")
         await model.stop()
     }
 
     @Test func theSwapWaitsForAFrameToShow() async throws {
         let rig = try Rig()
         let model = rig.model
-        let layer = AVPlayerLayer()
+        let stale = AVPlayerLayer(player: model.player)
+        model.frameReady = nil
         try await rig.offered()
         let first = model.player
         await model.select()
         try await rig.wait { model.incoming != nil }
-        model.incomingLayer = layer
+        model.incomingLayer = stale
         rig.ready = true
         try await rig.wait { model.better == .failed }
-        #expect(model.player === first, "an empty layer never replaces the picture")
+        #expect(model.player === first, "neither no layer nor an earlier one counts as a frame")
         await model.stop()
     }
 
@@ -232,6 +237,20 @@ import Testing
         try await rig.wait { model.better == .stuck }
         #expect(model.player === sharp && model.tune.leaseId == "lease-hd" && model.error == nil)
         try await rig.wait { model.better == .on("1080p60") }
+        await model.stop()
+    }
+
+    @Test func theWayBackWithoutASpareStreamFreesItsOwn() async throws {
+        let rig = try Rig(back: 429)
+        let model = rig.model
+        rig.ready = true
+        try await rig.offered()
+        await model.select()
+        try await rig.wait { model.better == .on("1080p60") && model.outgoing == nil }
+        model.showHUD()
+        await model.select()
+        try await rig.wait { model.tune.leaseId == "new-c1" }
+        #expect(model.error == nil && rig.closes == ["lease-1", "lease-hd"])
         await model.stop()
     }
 

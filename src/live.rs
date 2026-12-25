@@ -867,6 +867,15 @@ fn make_room(leases: &mut Map<String, Lease>, owner: &str) {
         leases.remove(&oldest.unwrap());
     }
 }
+// How a stream opens. `Beside` runs next to the device's current lease and never ends a stream,
+// so it needs room that is already there. It carries the sharper feed, or none for the channel's own.
+enum Open {
+    Tune,
+    Beside(Option<Url>),
+}
+fn has_room(leases: &Map<String, Lease>, owner: &str) -> bool {
+    leases.values().filter(|l| l.owner == owner).count() < PER_OWNER
+}
 // A direct-TS response. It holds no ring between polls, so a client that
 // stops reading pins no segments, and the reaper frees its slot.
 struct Direct {
@@ -1060,8 +1069,12 @@ impl Live {
         k: &str,
         user: &str,
         play_session: Option<&str>,
-        better: Option<Url>,
+        open: Open,
     ) -> Result<String> {
+        let (evict, better) = match open {
+            Open::Tune => (true, None),
+            Open::Beside(url) => (false, url),
+        };
         let owner = hash(r.token());
         // The better picture runs beside the channel's own stream, on its own hub.
         let name = if better.is_some() {
@@ -1075,7 +1088,14 @@ impl Live {
         }
         // Hold a hub this device shares, so its own eviction cannot end it.
         let existing = self.hub(&name);
-        make_room(&mut self.leases.lock().unwrap(), &owner);
+        {
+            let mut leases = self.leases.lock().unwrap();
+            if evict {
+                make_room(&mut leases, &owner);
+            } else if !has_room(&leases, &owner) {
+                return Err(Code::TOO_MANY_REQUESTS);
+            }
+        }
         let hub = match existing {
             Some(hub) => hub,
             None => {
@@ -1089,8 +1109,7 @@ impl Live {
                 };
                 let permit = match self.slots.try_take() {
                     Some(permit) => permit,
-                    // An upgrade never ends a stream, its own viewer's included.
-                    None if better.is_some() => return Err(Code::TOO_MANY_REQUESTS),
+                    None if !evict => return Err(Code::TOO_MANY_REQUESTS),
                     None => {
                         // A device that changes channel frees its own slot first.
                         // The old pump releases its permit a moment after abort.
@@ -1157,7 +1176,11 @@ impl Live {
             return Err(e);
         }
         // Concurrent tunes may all have passed the first check.
-        make_room(&mut active, &owner);
+        if evict {
+            make_room(&mut active, &owner);
+        } else if !has_room(&active, &owner) {
+            return Err(Code::TOO_MANY_REQUESTS);
+        }
         let (closed, mut ended) = watch::channel(false);
         active.insert(
             key.clone(),
@@ -1573,7 +1596,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 deferred["OpenToken"] = json!(format!("channel.{k}.{session}"));
                 return ok(json!({"PlaySessionId":session,"MediaSources":[deferred]}));
             }
-            let lease = l.join(a, r, k, uid, None, None).await?;
+            let lease = l.join(a, r, k, uid, None, Open::Tune).await?;
             ok(json!({"PlaySessionId":lease,"MediaSources":[l.opened(&owner,&lease)?]}))
         }
         // What an upgrade of this lease would open. `Name` is null when nothing sharper exists.
@@ -1607,14 +1630,28 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                                 .map_err(|_| BAD)
                         })
                         .transpose()?;
-                    l.join(a, r, &guid(channel), uid, session.as_deref(), None)
+                    l.join(a, r, &guid(channel), uid, session.as_deref(), Open::Tune)
                         .await?
                 }
                 "lease" => guid(value),
                 "better" => {
                     let current = guid(value);
                     let (channel, url, _) = l.better(&owner, &current).await?.ok_or(MISS)?;
-                    l.join(a, r, &channel, uid, None, Some(url)).await?
+                    l.join(a, r, &channel, uid, None, Open::Beside(Some(url)))
+                        .await?
+                }
+                // The channel's own feed again, beside its better picture.
+                "standard" => {
+                    let channel = {
+                        let leases = l.leases.lock().unwrap();
+                        let lease = leases
+                            .get(&guid(value))
+                            .filter(|x| x.owner == owner && x.available(&l.cfg))
+                            .ok_or(NO)?;
+                        lease.channel.clone()
+                    };
+                    l.join(a, r, &channel, uid, None, Open::Beside(None))
+                        .await?
                 }
                 _ => return Err(BAD),
             };
@@ -1654,7 +1691,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             ],
         ) => {
             let token = if key.is_empty() {
-                l.join(a, r, k, uid, None, None).await?
+                l.join(a, r, k, uid, None, Open::Tune).await?
             } else {
                 key.into()
             };

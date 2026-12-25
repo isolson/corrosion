@@ -411,9 +411,11 @@ fn sync(buf: &[u8]) -> Option<usize> {
 // Follow it only on the origin that served the stream.
 fn alternate(headers: &reqwest::header::HeaderMap, base: &Url) -> Option<Url> {
     let link = headers.get("link")?.to_str().ok()?;
-    let (target, rest) = link.strip_prefix('<')?.split_once('>')?;
-    let url = base.join(target).ok()?;
-    (rest.contains("rel=\"alternate\"") && url.origin() == base.origin()).then_some(url)
+    link.split(',').find_map(|entry| {
+        let (target, rest) = entry.trim().strip_prefix('<')?.split_once('>')?;
+        let url = base.join(target).ok()?;
+        (rest.contains("rel=\"alternate\"") && url.origin() == base.origin()).then_some(url)
+    })
 }
 async fn once(provider: &Provider, url: Url, out: &mut Output) -> Result<()> {
     let mut res = provider.open(url.clone()).await?;
@@ -554,6 +556,10 @@ mod tests {
         };
         assert_eq!(
             find("<4/better>; rel=\"alternate\"").as_deref(),
+            Some("http://127.0.0.1:8987/key/stream/4/better")
+        );
+        assert_eq!(
+            find("<x>; rel=\"next\", <4/better>; rel=\"alternate\"").as_deref(),
             Some("http://127.0.0.1:8987/key/stream/4/better")
         );
         for bad in [

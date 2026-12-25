@@ -95,6 +95,12 @@ final class LivePlayerModel {
     private(set) var incoming: AVPlayer?
     private(set) var outgoing: AVPlayer?
     private var incomingTune: LiveTune?
+    /// The hidden picture's layer. The swap waits until it has a frame to show.
+    @ObservationIgnored weak var incomingLayer: AVPlayerLayer?
+    /// Closes the leases an upgrade or a cancel left behind.
+    private var betterCloses: Task<Void, Never>?
+    /// A pause outlasted the wait, so Play starts the change again. Holds its `silent`.
+    private var heldChange: Bool?
     private var offer: LiveUpgrade?
     private var onBetter = false
     /// A remembered channel upgrades without the loading pill.
@@ -118,6 +124,9 @@ final class LivePlayerModel {
         guard let item = player.currentItem, item.status != .failed else { return nil }
         return item.status == .readyToPlay && player.timeControlStatus == .playing
     }
+
+    /// Tests without a window replace the layer check.
+    var frameReady: (@MainActor () -> Bool)?
 
     init(tune: LiveTune, channels: [Item], account: SessionModel.Account) {
         self.tune = tune
@@ -324,8 +333,8 @@ final class LivePlayerModel {
 
     func resumePlayback() {
         player.play()
-        incoming?.play()
         paused = false
+        resumeBetter()
         refreshNowPlaying()
     }
 
@@ -433,6 +442,7 @@ final class LivePlayerModel {
         }
         player.play()
         paused = false
+        resumeBetter()
         refreshNowPlaying()
     }
 
@@ -611,12 +621,31 @@ final class LivePlayerModel {
             // Canceling an upgrade forgets the channel; canceling the way back keeps the sharp feed.
             betterMemory.set(channel.id, onBetter)
             cancelIncoming()
-            better = offer.map { onBetter ? .on($0.name) : .ready($0.name) } ?? .none
+            better = restingBetter
         case .on:
             betterMemory.set(channel.id, false)
             changePicture(silent: false)
         case .none, .notice:
             break
+        }
+    }
+
+    /// The pill's state when nothing loads and nothing is announced.
+    private var restingBetter: BetterPicture {
+        offer.map { onBetter ? .on($0.name) : .ready($0.name) } ?? .none
+    }
+
+    /// The layer may not be attached yet, or may still belong to an earlier picture.
+    private func showsFrame(_ next: AVPlayer) -> Bool {
+        guard let layer = incomingLayer, layer.player === next else { return false }
+        return layer.isReadyForDisplay
+    }
+
+    private func resumeBetter() {
+        incoming?.play()
+        if let silent = heldChange {
+            heldChange = nil
+            changePicture(silent: silent)
         }
     }
 
@@ -644,6 +673,7 @@ final class LivePlayerModel {
         betterGeneration += 1
         let mine = betterGeneration
         let up = !onBetter
+        heldChange = nil
         let current = tune
         let client = account.client
         betterSilent = silent
@@ -653,14 +683,22 @@ final class LivePlayerModel {
             guard let self, !Task.isCancelled, self.betterGeneration == mine else { return }
             if self.better == .loading { self.better = .slow }
             try? await Task.sleep(for: timing.limit - timing.slow)
-            // A paused viewer keeps the loaded picture waiting; the swap follows Play.
-            while self.paused, !Task.isCancelled { try? await Task.sleep(for: .milliseconds(200)) }
             guard !Task.isCancelled, self.betterGeneration == mine else { return }
-            await self.changeFailed(.failed, up: up)
+            if self.paused {
+                // Free the second stream during a long pause.
+                self.cancelIncoming()
+                self.heldChange = silent
+                return
+            }
+            self.changeFailed(.failed, up: up)
         }
+        let closes = betterCloses
         Task { [weak self] in
+            // A device may hold two leases, so an earlier attempt's lease goes first.
+            await closes?.value
+            guard self?.betterGeneration == mine else { return }
             do {
-                let fresh = up ? try await client.open(offer, channel: current.channel) : try await client.tune(current.channel)
+                let fresh = up ? try await client.open(offer, channel: current.channel) : try await client.openStandard(beside: current)
                 guard let self, self.betterGeneration == mine else {
                     try? await client.closeLiveStream(fresh.leaseId)
                     return
@@ -674,7 +712,7 @@ final class LivePlayerModel {
                 if !self.paused { next.play() }
                 while true {
                     guard let ready = self.pictureReady(next) else { throw CorrosionError.channelUnavailable }
-                    if ready, !self.paused { break }
+                    if ready, self.frameReady?() ?? self.showsFrame(next), !self.paused { break }
                     try await Task.sleep(for: .milliseconds(50))
                     guard self.betterGeneration == mine else { return }
                 }
@@ -683,7 +721,7 @@ final class LivePlayerModel {
                 guard let self, self.betterGeneration == mine else { return }
                 var why = BetterPicture.failed
                 if case CorrosionError.rateLimited = error { why = .busy }
-                await self.changeFailed(why, up: up)
+                self.changeFailed(why, up: up)
             }
         }
     }
@@ -712,7 +750,7 @@ final class LivePlayerModel {
             better = .none
             lookForBetter(after: .zero)
         }
-        Task { [client = account.client, fade = betterTiming.fade] in
+        closeLater { [self, client = account.client, fade = betterTiming.fade] in
             try? await Task.sleep(for: fade)
             old.pause()
             old.replaceCurrentItem(with: nil)
@@ -723,16 +761,16 @@ final class LivePlayerModel {
         }
     }
 
-    private func changeFailed(_ why: BetterPicture, up: Bool) async {
+    private func changeFailed(_ why: BetterPicture, up: Bool) {
         let silent = betterSilent
         cancelIncoming()
         guard up else {
-            // The person asked for the standard picture: take it the ordinary way.
-            await tune(to: channel, force: true)
+            // Keep the sharp picture. Giving up its lease may free no slot, if others watch it too.
+            flash(why == .busy ? .busy : .stuck, for: betterTiming.notice)
             return
         }
         betterFailed.insert(channel.id)
-        better = offer.map { .ready($0.name) } ?? .none
+        better = restingBetter
         if !silent { flash(why, for: betterTiming.notice) }
     }
 
@@ -746,25 +784,35 @@ final class LivePlayerModel {
             try? await Task.sleep(for: time)
             guard let self, !Task.isCancelled else { return }
             self.betterFlash = false
-            if case .notice = self.better { self.better = self.offer.map { .ready($0.name) } ?? .none }
+            if case .notice = self.better { self.better = self.restingBetter }
         }
     }
 
     /// Drops a picture still loading and closes its lease. A lease still being opened closes on arrival.
-    @discardableResult
-    private func cancelIncoming() -> Task<Void, Never>? {
+    private func cancelIncoming() {
         betterGeneration += 1
+        heldChange = nil
         betterTimer?.cancel()
         betterTimer = nil
         incoming?.pause()
         incoming?.replaceCurrentItem(with: nil)
         incoming = nil
-        guard let lease = incomingTune?.leaseId else { return nil }
+        guard let lease = incomingTune?.leaseId else { return }
         incomingTune = nil
-        return Task { [client = account.client] in try? await client.closeLiveStream(lease) }
+        closeLater { [client = account.client] in try? await client.closeLiveStream(lease) }
+    }
+
+    private func closeLater(_ close: @escaping @MainActor () async -> Void) {
+        let prior = betterCloses
+        betterCloses = Task {
+            await close()
+            await prior?.value
+        }
     }
 
     /// The channel changes or playback ends: forget everything about its better picture.
+    /// Returns the closes still under way. It leaves out a lease still being opened, which can take
+    /// ten seconds and closes on arrival, so the next channel never waits for it.
     @discardableResult
     private func endBetter() -> Task<Void, Never>? {
         offerTask?.cancel()
@@ -773,7 +821,8 @@ final class LivePlayerModel {
         better = .none
         offer = nil
         onBetter = false
-        return cancelIncoming()
+        cancelIncoming()
+        return betterCloses
     }
 }
 
@@ -787,8 +836,10 @@ struct LivePlayerView: View {
     @Environment(NetworkMonitor.self) private var network
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    #if os(iOS)
+    #if !os(macOS)
     @Environment(\.scenePhase) private var scenePhase
+    #endif
+    #if os(iOS)
     @Environment(\.horizontalSizeClass) private var horizontalSizeClass
     #endif
 
@@ -824,7 +875,9 @@ struct LivePlayerView: View {
                     // Each player keeps its own layer, so a swap never shows an empty frame.
                     ForEach(model.pictures, id: \.self) { player in
                         let leaving = player === model.outgoing
-                        PlayerLayerView(player: player)
+                        PlayerLayerView(player: player) { layer in
+                            if player === model.incoming { model.incomingLayer = layer }
+                        }
                             .opacity(leaving ? 0 : 1)
                             .animation(reduceMotion ? nil : .easeInOut(duration: 0.25), value: leaving)
                     }
@@ -902,11 +955,13 @@ struct LivePlayerView: View {
         .onChange(of: clamshell) { _, folded in
             if folded != nil { model.guideOpen = false }
         }
-        .onChange(of: scenePhase) { _, phase in
-            model.handleBackgroundState(isBackgrounded: phase == .background)
-        }
         .onChange(of: model.pip.isActive) { _, _ in
             model.handleBackgroundState(isBackgrounded: scenePhase == .background)
+        }
+        #endif
+        #if !os(macOS)
+        .onChange(of: scenePhase) { _, phase in
+            model.handleBackgroundState(isBackgrounded: phase == .background)
         }
         #endif
         #if os(macOS)
@@ -1698,10 +1753,12 @@ struct StageInput: ViewModifier {
 #if os(macOS)
 struct PlayerLayerView: NSViewRepresentable {
     var player: AVPlayer
+    var onLayer: ((AVPlayerLayer) -> Void)? = nil
 
     func makeNSView(context: Context) -> PlayerHostView {
         let view = PlayerHostView()
         view.playerLayer.player = player
+        onLayer?(view.playerLayer)
         return view
     }
 

@@ -320,7 +320,16 @@ public final class CorrosionClient: Sendable {
     /// Opens the sharper feed on its own lease. The first lease keeps playing.
     /// Throws `rateLimited` when every provider slot is busy.
     public func open(_ upgrade: LiveUpgrade, channel: Item) async throws -> LiveTune {
-        let reply: LiveOpenResponse = try await send("LiveStreams/Open", method: "POST", body: LiveOpenRequest(openToken: upgrade.openToken))
+        try await open(token: upgrade.openToken, channel: channel)
+    }
+
+    /// Opens the channel's standard feed again beside its sharper one, under the same rules as `open`.
+    public func openStandard(beside better: LiveTune) async throws -> LiveTune {
+        try await open(token: "standard.\(better.leaseId)", channel: better.channel)
+    }
+
+    private func open(token: String, channel: Item) async throws -> LiveTune {
+        let reply: LiveOpenResponse = try await send("LiveStreams/Open", method: "POST", body: LiveOpenRequest(openToken: token))
         return try await liveTune(channel, source: reply.mediaSource, playSessionId: nil)
     }
 

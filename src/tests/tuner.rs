@@ -1376,8 +1376,19 @@ async fn better_picture_opens_beside_the_channel_and_never_ends_it() {
     expect(s.public("GET", path), 401).await;
     expect(s.public("GET", sharp), 200).await;
     // Going back opens the ordinary feed beside it.
-    let back = value(tune(&s, "twofeeds")).await["MediaSources"][0].clone();
+    let lease = better["LiveStreamId"].as_str().unwrap();
+    let standard = json!({"OpenToken": format!("standard.{lease}")});
+    let back = s.post("/LiveStreams/Open", standard.clone()).await["MediaSource"].clone();
     expect(s.public("GET", sharp), 200).await;
+    // Both leases are in use now, so another request ends neither.
+    expect(s.req("POST", "/LiveStreams/Open").json(&standard), 429).await;
+    for url in [sharp, back["Path"].as_str().unwrap()] {
+        expect(s.public("GET", url), 200).await;
+    }
+    // A late request to go back, after a channel change, opens nothing.
+    let close = format!("/LiveStreams/Close?LiveStreamId={lease}");
+    expect(s.req("POST", &close), 204).await;
+    expect(s.req("POST", "/LiveStreams/Open").json(&standard), 401).await;
     m.bare.store(true, Ordering::SeqCst);
     assert_eq!(ask(&back).await["Name"], V::Null);
     let token = json!({"OpenToken": format!("better.{}", back["LiveStreamId"].as_str().unwrap())});
@@ -1392,6 +1403,16 @@ async fn better_picture_needs_a_spare_slot_and_its_own_device() {
     let open = json!({"OpenToken": format!("better.{key}")});
     expect(s.req("POST", "/LiveStreams/Open").json(&open), 429).await;
     expect(s.public("GET", first["Path"].as_str().unwrap()), 200).await;
+    // A device at its lease limit keeps both streams, free slots or not.
+    let (busy, _) = site(4).await;
+    let first = value(tune(&busy, "twofeeds")).await["MediaSources"][0].clone();
+    let other = value(tune(&busy, "loop")).await["MediaSources"][0].clone();
+    let key4 = first["LiveStreamId"].as_str().unwrap();
+    let open4 = json!({"OpenToken": format!("better.{key4}")});
+    expect(busy.req("POST", "/LiveStreams/Open").json(&open4), 429).await;
+    for kept in [&first, &other] {
+        expect(busy.public("GET", kept["Path"].as_str().unwrap()), 200).await;
+    }
     let token = device(&s).await;
     for req in [
         s.public("POST", "/LiveStreams/Open").json(&open),

@@ -690,7 +690,7 @@ final class LivePlayerModel {
                 self.heldChange = silent
                 return
             }
-            await self.changeFailed(.failed, up: up)
+            self.changeFailed(.failed, up: up)
         }
         let closes = betterCloses
         Task { [weak self] in
@@ -721,7 +721,7 @@ final class LivePlayerModel {
                 guard let self, self.betterGeneration == mine else { return }
                 var why = BetterPicture.failed
                 if case CorrosionError.rateLimited = error { why = .busy }
-                await self.changeFailed(why, up: up)
+                self.changeFailed(why, up: up)
             }
         }
     }
@@ -761,16 +761,12 @@ final class LivePlayerModel {
         }
     }
 
-    private func changeFailed(_ why: BetterPicture, up: Bool) async {
+    private func changeFailed(_ why: BetterPicture, up: Bool) {
         let silent = betterSilent
         cancelIncoming()
         guard up else {
-            if why == .busy {
-                // No second stream is free. The ordinary way back frees this one first.
-                await tune(to: channel, force: true)
-            } else {
-                flash(.stuck, for: betterTiming.notice)
-            }
+            // Keep the sharp picture. Giving up its lease may free no slot, if others watch it too.
+            flash(why == .busy ? .busy : .stuck, for: betterTiming.notice)
             return
         }
         betterFailed.insert(channel.id)

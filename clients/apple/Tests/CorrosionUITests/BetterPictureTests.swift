@@ -240,7 +240,7 @@ import Testing
         await model.stop()
     }
 
-    @Test func theWayBackWithoutASpareStreamFreesItsOwn() async throws {
+    @Test func theWayBackWithoutASpareStreamKeepsTheSharpPicture() async throws {
         let rig = try Rig(back: 429)
         let model = rig.model
         rig.ready = true
@@ -249,8 +249,9 @@ import Testing
         try await rig.wait { model.better == .on("1080p60") && model.outgoing == nil }
         model.showHUD()
         await model.select()
-        try await rig.wait { model.tune.leaseId == "new-c1" }
-        #expect(model.error == nil && rig.closes == ["lease-1", "lease-hd"])
+        try await rig.wait { model.better == .busy }
+        try await rig.wait { model.better == .on("1080p60") }
+        #expect(model.tune.leaseId == "lease-hd" && model.error == nil && rig.closes == ["lease-1"])
         await model.stop()
     }
 

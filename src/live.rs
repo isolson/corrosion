@@ -31,6 +31,8 @@ const ZAP: Duration = Duration::from_secs(1);
 // Leases one device may hold at once: enough for picture-in-picture, never
 // every household slot.
 const PER_OWNER: usize = 2;
+// Sharp feeds can stay silent for five seconds before their first frame.
+const BETTER_START: u32 = 2;
 #[derive(Deserialize, Clone)]
 #[serde(default, deny_unknown_fields)]
 pub struct Config {
@@ -129,6 +131,8 @@ struct Provider {
     http: Client,
     catalog: Client,
     deadline: Duration,
+    // Wait for the first keyframe. Longer for a better picture: another stream plays meanwhile.
+    start: Duration,
 }
 // Follow at most five redirects, only to HTTP(S), and from HTTPS to HTTP only
 // when `downgrade` is set. Providers often send streams to an edge host.
@@ -816,6 +820,8 @@ struct Ring {
     segments: VecDeque<Segment>,
     retained: VecDeque<Segment>,
     error: Option<Code>,
+    // Where the tuner offers a sharper feed of this channel.
+    better: Option<Url>,
 }
 struct Hub {
     rx: watch::Receiver<Ring>,
@@ -929,6 +935,7 @@ impl Live {
                 http,
                 catalog,
                 deadline,
+                start: deadline,
             },
             logos: logo::Logos::new(cfg),
             cat: Default::default(),
@@ -1053,29 +1060,37 @@ impl Live {
         k: &str,
         user: &str,
         play_session: Option<&str>,
+        better: Option<Url>,
     ) -> Result<String> {
         let owner = hash(r.token());
+        // The better picture runs beside the channel's own stream, on its own hub.
+        let name = if better.is_some() {
+            format!("{k}+better")
+        } else {
+            k.to_owned()
+        };
         // An unknown channel never evicts a working stream.
         if !self.cat.read().unwrap().channels.contains_key(k) {
             return Err(MISS);
         }
         // Hold a hub this device shares, so its own eviction cannot end it.
-        let existing = self.hub(k);
+        let existing = self.hub(&name);
         make_room(&mut self.leases.lock().unwrap(), &owner);
         let hub = match existing {
             Some(hub) => hub,
             None => {
-                let url = self
-                    .cat
-                    .read()
-                    .unwrap()
-                    .channels
-                    .get(k)
-                    .ok_or(MISS)?
-                    .url
-                    .clone();
+                let mut provider = self.provider.clone();
+                let url = if let Some(url) = &better {
+                    provider.start *= BETTER_START;
+                    url.clone()
+                } else {
+                    let cat = self.cat.read().unwrap();
+                    cat.channels.get(k).ok_or(MISS)?.url.clone()
+                };
                 let permit = match self.slots.try_take() {
                     Some(permit) => permit,
+                    // An upgrade never ends a stream, its own viewer's included.
+                    None if better.is_some() => return Err(Code::TOO_MANY_REQUESTS),
                     None => {
                         // A device that changes channel frees its own slot first.
                         // The old pump releases its permit a moment after abort.
@@ -1091,11 +1106,10 @@ impl Live {
                 };
                 let mut hubs = self.hubs.lock().unwrap();
                 // Another viewer may have tuned this channel while we waited.
-                if let Some(hub) = hubs.get(k).and_then(Weak::upgrade) {
+                if let Some(hub) = hubs.get(&name).and_then(Weak::upgrade) {
                     hub
                 } else {
                     let (tx, rx) = watch::channel(Ring::default());
-                    let provider = self.provider.clone();
                     let viewers = Arc::downgrade(&self.leases);
                     let stream = rx.clone();
                     let task = tokio::spawn(async move {
@@ -1110,7 +1124,7 @@ impl Live {
                         }
                     });
                     let hub = Arc::new(Hub { task, rx });
-                    hubs.insert(k.into(), Arc::downgrade(&hub));
+                    hubs.insert(name, Arc::downgrade(&hub));
                     hub
                 }
             }
@@ -1245,6 +1259,28 @@ impl Live {
             Some(key),
             &lease.hub.rx.borrow().streams,
         ))
+    }
+    // The sharper feed the tuner offers beside this lease's stream, and its name.
+    async fn better(&self, owner: &str, key: &str) -> Result<Option<(String, Url, String)>> {
+        let (channel, url) = {
+            let leases = self.leases.lock().unwrap();
+            let lease = leases
+                .get(key)
+                .filter(|l| l.owner == owner && l.available(&self.cfg))
+                .ok_or(NO)?;
+            let url = lease.hub.rx.borrow().better.clone();
+            (lease.channel.clone(), url)
+        };
+        let Some(url) = url else { return Ok(None) };
+        let ask = self.provider.http.head(url.clone());
+        let Ok(res) = self.provider.send(ask, self.provider.deadline).await else {
+            return Ok(None);
+        };
+        let name = res.headers().get("x-quality").and_then(|v| v.to_str().ok());
+        Ok(name
+            .and_then(|n| label(n).ok())
+            .filter(|n| n.len() <= 16)
+            .map(|n| (channel, url, n)))
     }
     fn segment(&self, owner: &str, k: &str, key: &str, file: &str) -> Result {
         let n = file
@@ -1537,8 +1573,16 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 deferred["OpenToken"] = json!(format!("channel.{k}.{session}"));
                 return ok(json!({"PlaySessionId":session,"MediaSources":[deferred]}));
             }
-            let lease = l.join(a, r, k, uid, None).await?;
+            let lease = l.join(a, r, k, uid, None, None).await?;
             ok(json!({"PlaySessionId":lease,"MediaSources":[l.opened(&owner,&lease)?]}))
+        }
+        // What an upgrade of this lease would open. `Name` is null when nothing sharper exists.
+        ("GET", ["LiveStreams", "Better"]) => {
+            let better = l.better(&owner, key).await?;
+            ok(json!({
+                "Name": better.map(|b| b.2),
+                "OpenToken": format!("better.{key}"),
+            }))
         }
         ("POST", ["LiveStreams", "Open"]) => {
             let token = r.body["OpenToken"]
@@ -1563,10 +1607,15 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                                 .map_err(|_| BAD)
                         })
                         .transpose()?;
-                    l.join(a, r, &guid(channel), uid, session.as_deref())
+                    l.join(a, r, &guid(channel), uid, session.as_deref(), None)
                         .await?
                 }
                 "lease" => guid(value),
+                "better" => {
+                    let current = guid(value);
+                    let (channel, url, _) = l.better(&owner, &current).await?.ok_or(MISS)?;
+                    l.join(a, r, &channel, uid, None, Some(url)).await?
+                }
                 _ => return Err(BAD),
             };
             ok(json!({"MediaSource":l.opened(&owner,&key)?}))
@@ -1605,7 +1654,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             ],
         ) => {
             let token = if key.is_empty() {
-                l.join(a, r, k, uid, None).await?
+                l.join(a, r, k, uid, None, None).await?
             } else {
                 key.into()
             };

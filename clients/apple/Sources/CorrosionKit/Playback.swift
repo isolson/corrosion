@@ -281,6 +281,31 @@ public struct LiveTune: Hashable, Sendable {
     }
 }
 
+/// A sharper feed of the channel a lease plays, named for example `1080p60`.
+public struct LiveUpgrade: Hashable, Sendable {
+    public var name: String
+    public var openToken: String
+}
+
+struct LiveUpgradeResponse: Decodable {
+    var name: String?
+    var openToken: String?
+
+    enum CodingKeys: String, CodingKey { case name = "Name", openToken = "OpenToken" }
+}
+
+struct LiveOpenRequest: Encodable {
+    var openToken: String
+
+    enum CodingKeys: String, CodingKey { case openToken = "OpenToken" }
+}
+
+struct LiveOpenResponse: Decodable {
+    var mediaSource: MediaSource
+
+    enum CodingKeys: String, CodingKey { case mediaSource = "MediaSource" }
+}
+
 public struct PlaybackReport: Encodable, Hashable, Sendable {
     public var itemId: String
     public var positionTicks: Ticks

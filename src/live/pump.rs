@@ -126,6 +126,7 @@ async fn ts(
     mut chunk: Bytes,
     out: &mut Output,
     deadline: Duration,
+    start: Duration,
 ) -> Result<()> {
     let target = deadline.as_secs_f64().ceil() as u64;
     // A cut must still come before the deadline.
@@ -189,7 +190,7 @@ async fn ts(
         let keyframe_limit = if open.is_some() {
             deadline + deadline / 2
         } else {
-            deadline
+            start
         };
         let remaining = keyframe_limit.saturating_sub(started.elapsed());
         if remaining.is_zero() {
@@ -406,9 +407,23 @@ fn sync(buf: &[u8]) -> Option<usize> {
         buf.len() > off + 2 * SIZE && [0, SIZE, 2 * SIZE].iter().all(|i| buf[off + i] == 0x47)
     })
 }
+// A tuner may offer a sharper feed of the same channel: `Link: <url>; rel="alternate"`.
+// Follow it only on the origin that served the stream.
+fn alternate(headers: &reqwest::header::HeaderMap, base: &Url) -> Option<Url> {
+    let link = headers.get("link")?.to_str().ok()?;
+    let (target, rest) = link.strip_prefix('<')?.split_once('>')?;
+    let url = base.join(target).ok()?;
+    (rest.contains("rel=\"alternate\"") && url.origin() == base.origin()).then_some(url)
+}
 async fn once(provider: &Provider, url: Url, out: &mut Output) -> Result<()> {
     let mut res = provider.open(url.clone()).await?;
     let base = res.url().clone();
+    let better = alternate(res.headers(), &base);
+    out.tx.send_if_modified(|r| {
+        let changed = r.better != better;
+        r.better = better;
+        changed
+    });
     let mut next = async || {
         tokio::time::timeout(provider.deadline, res.chunk())
             .await
@@ -448,7 +463,7 @@ async fn once(provider: &Provider, url: Url, out: &mut Output) -> Result<()> {
                 buf.extend_from_slice(&next().await?.ok_or(UP)?);
             };
             buf.drain(..off);
-            ts(res, buf.into(), out, provider.deadline).await
+            ts(res, buf.into(), out, provider.deadline, provider.start).await
         }
     }
 }
@@ -528,6 +543,27 @@ mod tests {
                 .unwrap();
         }
         assert_eq!(rx.borrow().segments.len(), MAX_SEGMENTS);
+    }
+    #[test]
+    fn alternates_stay_on_the_stream_origin() {
+        let base = Url::parse("http://127.0.0.1:8987/key/stream/4").unwrap();
+        let find = |link: &'static str| {
+            let mut h = reqwest::header::HeaderMap::new();
+            h.insert("link", link.parse().unwrap());
+            alternate(&h, &base).map(String::from)
+        };
+        assert_eq!(
+            find("<4/better>; rel=\"alternate\"").as_deref(),
+            Some("http://127.0.0.1:8987/key/stream/4/better")
+        );
+        for bad in [
+            "<4/better>; rel=\"next\"",
+            "<http://127.0.0.1:8096/x>; rel=\"alternate\"",
+            "<//example.com/x>; rel=\"alternate\"",
+            "4/better; rel=\"alternate\"",
+        ] {
+            assert_eq!(find(bad), None, "{bad}");
+        }
     }
     #[test]
     fn segment_length_falls_back_on_pts_jumps() {

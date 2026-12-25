@@ -315,6 +315,55 @@ struct E2ETests {
         #expect(try await liveStatus()["Used"] as? Int == 0, "stop releases the lease")
     }
 
+    /// The real player: the sharper feed loads beside the first, replaces it without a stop, and goes back.
+    @Test @MainActor func betterPictureSwapsWithoutStoppingPlayback() async throws {
+        let client = try await server.admin()
+        let channels = try await client.channels()
+        let sports = try #require(channels.first { $0.name == "Sports Net" })
+        let account = SessionModel.Account(client: client, user: try await client.me(),
+                                           stored: StoredSession(serverURL: server.info.baseURL, token: client.token!, userId: server.info.adminId, userName: "admin"))
+        let model = LivePlayerModel(tune: try await client.tune(sports), channels: channels, account: account)
+        model.player.isMuted = true
+        model.betterEnabled = true
+        model.betterTiming.settle = .milliseconds(200)
+        let defaults = try #require(UserDefaults(suiteName: "better-e2e"))
+        defaults.removePersistentDomain(forName: "better-e2e")
+        model.betterMemory.defaults = defaults
+        func wait(_ what: String, _ done: () -> Bool) async throws {
+            for _ in 0..<300 where !done() { try await Task.sleep(for: .milliseconds(50)) }
+            #expect(done(), "\(what): \(model.better), error \(model.error ?? "none")")
+        }
+        model.start()
+        try await wait("first picture") { model.player.timeControlStatus == .playing }
+        try await wait("offer") { model.better == .ready("1080p60") }
+
+        let first = model.player
+        let lease = model.tune.leaseId
+        model.showHUD()
+        await model.select()
+        #expect(model.better == .loading)
+        while model.player === first, model.better.isLoading {
+            #expect(first.timeControlStatus == .playing, "the first picture never stops while the next loads")
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(model.better == .on("1080p60"))
+        #expect(model.player !== first && model.player.timeControlStatus == .playing)
+        #expect(model.tune.leaseId != lease)
+        try await wait("fade") { model.outgoing == nil }
+        for _ in 0..<40 where try await liveStatus()["Used"] as? Int != 1 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(try await liveStatus()["Used"] as? Int == 1, "the first feed is released")
+
+        let sharp = model.player
+        model.showHUD()
+        await model.select()
+        #expect(model.better == .returning)
+        try await wait("way back") { model.player !== sharp && model.better == .ready("1080p60") }
+        #expect(model.error == nil)
+        await model.stop()
+        for _ in 0..<40 where try await liveStatus()["Used"] as? Int != 0 { try await Task.sleep(for: .milliseconds(50)) }
+        #expect(try await liveStatus()["Used"] as? Int == 0)
+    }
+
     func liveStatus() async throws -> [String: Any] {
         let (_, data) = try await server.web("GET", "LiveTv/Status")
         return try #require(try JSONSerialization.jsonObject(with: data) as? [String: Any])

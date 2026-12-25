@@ -20,10 +20,20 @@ Entrypoint for coding agent sessions (`CLAUDE.md` symlinks here).
 
 ## Documentation
 
-- Update `README.md`, `EVALUATION.md`, `FEATURES.md`, `OUTCOMES.md`, and `docs/**` in the same change when code, config, or behavior changes.
+- Update affected user instructions, accepted outcomes and contracts when behavior changes.
 - Keep `README.md` human-facing. Keep all other documentation terse without generic boilerplate code blocks (include only minimal project-specific config, CLI, and proxy contracts).
 
 ## Outcomes and security
 
 - Implement against [OUTCOMES.md](OUTCOMES.md) (outcomes, hard constraints, acceptance criteria). Keep internal design flexible; prove every outcome with automated tests.
 - Follow [SECURITY.md](SECURITY.md) for vulnerabilities; never open a public issue.
+
+## Internal documentation
+
+Default to no new prose. Read code, callers and tests. Encode rules in code, tests or config. Keep goals, plans and progress in issues or epics. Preserve deliverables, safety, recovery and consumer contracts for readers without source access.
+
+Check authorized live sources. Label older evidence “last known” with source and time. Stop dependent steps on gaps or conflicts. Never infer plans from observations.
+
+Keep SOPs only for decisions or manual steps automation leaves open. Check goals and overlap. Lead with the decision without a label. Include trigger, approval, action, stop conditions, verification and fallback. Aim below 150 words. Justify over 250 in the PR. Ask Neon when long or over 400.
+
+Reduce one SOP per issue and independent PR, including its index entry. Record keeps with evidence, without a PR. Test each new or changed SOP with two independent agents on the same offline case. Record failure prevented, misses, fixes and retests before review.

@@ -20,8 +20,9 @@ Entrypoint for coding agent sessions (`CLAUDE.md` symlinks here).
 
 ## Documentation
 
-- Update `README.md`, `EVALUATION.md`, `FEATURES.md`, `OUTCOMES.md`, and `docs/**` in the same change when code, config, or behavior changes.
+- Update affected user instructions, accepted outcomes, and contracts when behavior changes.
 - Keep `README.md` human-facing. Keep all other documentation terse without generic boilerplate code blocks (include only minimal project-specific config, CLI, and proxy contracts).
+- Default to no new internal prose: read code, callers, and tests; encode rules in code, tests, or config; keep goals, plans, and progress in GitHub issues or discussions; preserve user-facing safety, recovery, and consumer contracts for readers without source access.
 
 ## Outcomes and security
 

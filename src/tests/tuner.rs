@@ -2114,3 +2114,92 @@ async fn recently_evicted_hls_segment_remains_fetchable_after_leaving_playlist()
         .unwrap();
     assert_eq!(bytes[0], 0x47);
 }
+
+#[tokio::test]
+async fn graceful_shutdown_closes_live_direct_stream_promptly() {
+    let m = Arc::new(Mock::default());
+    let up = serve(Router::new().fallback(upstream).with_state(m.clone())).await;
+    *m.base.lock().unwrap() = up.clone();
+
+    let dir = tempfile::tempdir().unwrap();
+    let api_key = id();
+    let cfg: Config = serde_json::from_value(json!({
+        "movies": [],
+        "shows": [],
+        "state": dir.path().join("state.json"),
+        "api_key": api_key,
+        "tuner": {
+            "playlists": [format!("{up}/list")],
+            "guides": [],
+            "slots": 1,
+            "user_agent": "Test Tuner",
+            "deadline_ms": 1500,
+            "idle_ms": 5000,
+        }
+    }))
+    .unwrap();
+    let app = Server::new(cfg);
+    app.live.refresh().await.unwrap();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::serve(
+        app.clone(),
+        listener,
+        async move {
+            let _ = stop_rx.await;
+        },
+        Duration::from_secs(5),
+    ));
+
+    let http = Client::builder().no_proxy().build().unwrap();
+    let auth_header = format!(
+        "MediaBrowser Client=\"Roku\", Device=\"Roku\", Version=\"1.2\", Token=\"{api_key}\""
+    );
+    let list: V = http
+        .get(format!("{base}/LiveTv/Channels"))
+        .header("authorization", &auth_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let ch = list["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .find(|c| c["Name"] == "paced")
+        .unwrap()["Id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+
+    let mut res = http
+        .get(format!("{base}/Videos/{ch}/stream.ts"))
+        .header("authorization", &auth_header)
+        .send()
+        .await
+        .unwrap();
+    assert_eq!(res.status(), 200);
+    let first = res.chunk().await.unwrap().unwrap();
+    assert_eq!(first[0], 0x47);
+    assert_eq!(app.live.sessions().len(), 1);
+
+    let started = Instant::now();
+    let _ = stop_tx.send(());
+    timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+    // Shutdown closes the live lease immediately instead of waiting for the 5 s drain timeout.
+    assert!(started.elapsed() < Duration::from_secs(2));
+    assert!(app.live.sessions().is_empty());
+    // The direct stream body ends cleanly without hanging.
+    timeout(Duration::from_secs(1), async {
+        while let Ok(Some(_)) = res.chunk().await {}
+    })
+    .await
+    .unwrap();
+}

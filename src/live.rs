@@ -1223,6 +1223,9 @@ impl Live {
     pub fn retain_sessions(&self, valid: impl Fn(&str) -> bool) {
         self.leases.lock().unwrap().retain(|_, l| valid(&l.owner));
     }
+    pub fn close_all(&self) {
+        self.leases.lock().unwrap().clear();
+    }
     pub fn sessions(&self) -> Vec<V> {
         let cat = self.cat.read().unwrap();
         self.leases

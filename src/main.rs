@@ -412,8 +412,7 @@ impl Server {
         Router::new().fallback(handle).with_state(self)
     }
 }
-#[tokio::main]
-async fn main() {
+fn main() {
     let mut args = std::env::args().skip(1);
     let raw = fs::read(args.next().expect(
         "usage: corrosion CONFIG [setup-code|import|import-metadata jellyfin.db [METADATA_DIR]]",
@@ -455,10 +454,22 @@ async fn main() {
         println!("{}", json!(report));
         return;
     }
-    let listener = tokio::net::TcpListener::bind(app.listen_addr())
-        .await
-        .expect("bind");
-    start(app, listener).await
+    run_runtime(async move {
+        let listener = tokio::net::TcpListener::bind(app.listen_addr())
+            .await
+            .expect("bind");
+        start(app, listener).await;
+    });
+}
+fn run_runtime(fut: impl std::future::Future<Output = ()>) {
+    let runtime = tokio::runtime::Builder::new_multi_thread()
+        .enable_all()
+        .build()
+        .expect("build runtime");
+    runtime.block_on(fut);
+    // Abandon in-flight spawn_blocking work (scans, EPG parsing, media/image I/O)
+    // instead of blocking indefinitely in Runtime::drop after drain and state flush.
+    runtime.shutdown_background();
 }
 // A running server never rereads state, and its next write would drop the code.
 fn setup_code(app: App) -> i32 {
@@ -496,34 +507,69 @@ async fn periodic_scan(server: std::sync::Weak<Server>, interval: Duration) {
     }
 }
 
+const SHUTDOWN_DRAIN: Duration = Duration::from_secs(5);
+
+async fn shutdown_signal() {
+    let ctrl_c = async {
+        let _ = tokio::signal::ctrl_c().await;
+    };
+    #[cfg(unix)]
+    let terminate = async {
+        match tokio::signal::unix::signal(tokio::signal::unix::SignalKind::terminate()) {
+            Ok(mut sig) => {
+                sig.recv().await;
+            }
+            Err(_) => std::future::pending::<()>().await,
+        }
+    };
+    #[cfg(not(unix))]
+    let terminate = std::future::pending::<()>();
+    tokio::select! {
+        _ = ctrl_c => {}
+        _ = terminate => {}
+    }
+}
+
 // Serve at once from the persisted index. The first scan runs in the
 // background and holds the refresh lock, so /Library/Refresh waits for it.
 async fn start(app: App, listener: tokio::net::TcpListener) {
+    serve(app, listener, shutdown_signal(), SHUTDOWN_DRAIN).await;
+}
+
+async fn serve(
+    app: App,
+    listener: tokio::net::TcpListener,
+    shutdown: impl std::future::Future<Output = ()> + Send + 'static,
+    drain: Duration,
+) {
     let guard = app.refresh.clone().lock_owned().await;
     app.spawn_scan(guard);
     let seconds = app.cfg.scan_interval_seconds;
-    if seconds > 0 {
+    let periodic = (seconds > 0).then(|| {
         tokio::spawn(periodic_scan(
             Arc::downgrade(&app),
             Duration::from_secs(seconds.into()),
-        ));
-    }
+        ))
+    });
     #[cfg(feature = "live-tv")]
-    if app.live_enabled() {
-        let bg = app.clone();
+    let live_refresh = app.live_enabled().then(|| {
+        let bg = Arc::downgrade(&app);
         tokio::spawn(async move {
             let mut failures = 0;
             loop {
+                let Some(bg) = bg.upgrade() else { break };
                 failures = if bg.live.refresh().await.is_ok() {
                     0
                 } else {
                     failures + 1
                 };
+                drop(bg);
                 tokio::time::sleep(live::retry_after(failures)).await;
             }
-        });
-    }
+        })
+    });
     use axum::serve::ListenerExt;
+    use std::future::IntoFuture;
     // Probe idle connections, so a client that vanished without FIN or RST
     // (sleep, lost Wi-Fi) is closed in about a minute, not two hours.
     let probes = socket2::TcpKeepalive::new()
@@ -533,13 +579,44 @@ async fn start(app: App, listener: tokio::net::TcpListener) {
     let listener = listener.tap_io(move |tcp| {
         let _ = socket2::SockRef::from(&*tcp).set_tcp_keepalive(&probes);
     });
-    axum::serve(
-        listener,
-        app.router()
-            .into_make_service_with_connect_info::<SocketAddr>(),
-    )
-    .await
-    .unwrap();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let signal = async move {
+        shutdown.await;
+        let _ = stop_tx.send(());
+    };
+    let mut server = std::pin::pin!(
+        axum::serve(
+            listener,
+            app.clone()
+                .router()
+                .into_make_service_with_connect_info::<SocketAddr>(),
+        )
+        .with_graceful_shutdown(signal)
+        .into_future()
+    );
+    tokio::select! {
+        res = &mut server => {
+            res.unwrap();
+        }
+        _ = stop_rx => {
+            #[cfg(feature = "live-tv")]
+            app.live.close_all();
+            match tokio::time::timeout(drain, &mut server).await {
+                Ok(res) => res.unwrap(),
+                Err(_) => eprintln!("shutdown drain timed out; forcing exit"),
+            }
+        }
+    }
+    if let Some(task) = periodic {
+        task.abort();
+    }
+    #[cfg(feature = "live-tv")]
+    if let Some(task) = live_refresh {
+        task.abort();
+    }
+    if auth::flush(&app).is_err() {
+        eprintln!("cannot flush state on shutdown");
+    }
 }
 const ADMIN: &str = "fe33aa1c45244eff8b212fe6dbd319cb";
 

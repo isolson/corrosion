@@ -18,12 +18,12 @@ App Store Connect text, review notes and screenshot list: [app-store.md](app-sto
 ```sh
 swift build                          # kit, UI and the macOS app
 ./scripts/test.sh                    # swift test; adds the Command Line Tools' Swift Testing paths when Xcode is absent
-./scripts/test.sh --filter E2ETests  # real-server journeys; needs `cargo build` first (see ../e2e/README.md)
+./scripts/test.sh --filter E2ETests  # real-server journeys; needs one `cargo build`; the harness rebuilds on each run (see ../e2e/README.md)
 ./scripts/check-mac-sandbox.sh       # XcodeGen, sandbox, privacy strings and linked APIs
 swift run CorrosionMac               # the Mac app from the package, unsigned
 ```
 
-Xcode targets:
+Xcode targets (`Corrosion.xcodeproj` is generated and untracked):
 
 ```sh
 brew install xcodegen
@@ -31,11 +31,13 @@ xcodegen generate
 open Corrosion.xcodeproj   # set the team on each target, then run
 ```
 
+`scripts/xcodebuild.sh` regenerates the project from `project.yml`, then runs `xcodebuild -project Corrosion.xcodeproj` with your arguments. Use it from the command line so a stale project never builds.
+
 Build the Apple TV app and run the kit and UI tests on the Apple TV Simulator. The `Corrosion TV` scheme includes both test targets, so ⌘U in Xcode runs the same tests:
 
 ```sh
-xcodebuild build -project Corrosion.xcodeproj -scheme "Corrosion TV" -destination 'generic/platform=tvOS' CODE_SIGNING_ALLOWED=NO
-xcodebuild test -project Corrosion.xcodeproj -scheme "Corrosion TV" -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation)'
+./scripts/xcodebuild.sh build -scheme "Corrosion TV" -destination 'generic/platform=tvOS' CODE_SIGNING_ALLOWED=NO
+./scripts/xcodebuild.sh test -scheme "Corrosion TV" -destination 'platform=tvOS Simulator,name=Apple TV 4K (4th generation)'
 ```
 
 On Xcode 26.3 (tvOS 26.2 Simulator), use `name=Apple TV 4K (3rd generation),OS=26.2`.

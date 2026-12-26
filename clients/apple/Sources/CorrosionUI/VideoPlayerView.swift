@@ -38,15 +38,21 @@ final class PlayerModel {
     private var watchers: [Task<Void, Never>] = []
     private var failedVariants: Set<String> = []
     private var decodeCheckTask: Task<Void, Never>?
+    private var resumeFallbackTask: Task<Void, Never>?
     private var pendingResumeTicks: Ticks = 0
     private var stopped = false
     private var resumeApplied = false
+    private var resumeSeeking = false
+    private var resumeAttempts = 0
+    private var playAfterResume = false
     private var startReport: Task<Void, Never>?
     private var subtitleTask: Task<Void, Never>?
     private var nextEpisodeTask: Task<Void, Never>?
     private var artworkTask: Task<Void, Never>?
     private var statusObservation: NSKeyValueObservation?
     private var rateObservation: NSKeyValueObservation?
+    private var itemStatusObservation: NSKeyValueObservation?
+    private var seekableRangesObservation: NSKeyValueObservation?
     private var stopTask: Task<Void, Never>?
     private var dismissed = false
     private let nowPlaying = NowPlayingController()
@@ -131,6 +137,12 @@ final class PlayerModel {
                              resumeTicks: Ticks, initial: Bool) {
         decodeCheckTask?.cancel()
         decodeCheckTask = nil
+        resumeFallbackTask?.cancel()
+        resumeFallbackTask = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        seekableRangesObservation?.invalidate()
+        seekableRangesObservation = nil
         watchers.forEach { $0.cancel() }
         watchers = []
         activeVariantId = initial ? (presentation.variants.first?.id ?? mediaSourceId) : mediaSourceId
@@ -139,6 +151,9 @@ final class PlayerModel {
         presentation.subtitles = subtitles
         pendingResumeTicks = resumeTicks
         resumeApplied = resumeTicks == 0
+        resumeSeeking = false
+        resumeAttempts = 0
+        playAfterResume = resumeTicks > 0 && (initial || playing || playAfterResume)
         error = nil
         audioGroup = nil
         audioOption = nil
@@ -154,7 +169,13 @@ final class PlayerModel {
         item.externalMetadata = PlayerMetadata.items(for: PlayerInfo(item: presentation.item))
         #endif
         player.replaceCurrentItem(with: item)
-        player.play()
+        if resumeTicks == 0 {
+            player.play()
+        } else {
+            // Hold playback until the resume seek lands so AVPlayer never flashes 0:00, drops the seek,
+            // or reports 0:00 progress back to the server.
+            player.pause()
+        }
         refreshNowPlaying()
         loadArtwork(for: item)
         if !initial {
@@ -162,13 +183,18 @@ final class PlayerModel {
             lastSubtitle = nil
             select(subtitles.first { $0.label == prevLabel })
         }
-        watchers.append(Task { [weak self] in
-            for await status in item.publisher(for: \.status).values {
-                guard let self, !self.stopped, self.player.currentItem === item else { return }
-                switch status {
+        // Plain KVO: Combine's `publisher(for:).values` drops transitions (like `.readyToPlay`)
+        // that arrive while demand is 0, which previously left resumed playback stuck at 0:00.
+        itemStatusObservation = item.observe(\.status, options: [.initial, .new]) { [weak self, weak item] _, _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, !self.stopped, self.player.currentItem === item else { return }
+                switch item.status {
                 case .readyToPlay:
-                    self.applyResumeIfNeeded()
                     if item.duration.seconds.isFinite, item.duration.seconds > 0 { self.duration = item.duration.seconds }
+                    self.applyResumeIfNeeded(for: item)
+                    if !self.resumeApplied && !self.resumeSeeking {
+                        self.scheduleResumeFallback(for: item)
+                    }
                     self.refreshNowPlaying()
                     #if os(tvOS)
                     await self.deselectEmbeddedSubtitles(item)
@@ -180,7 +206,15 @@ final class PlayerModel {
                 default: break
                 }
             }
-        })
+        }
+        seekableRangesObservation = item.observe(\.seekableTimeRanges, options: [.initial, .new]) { [weak self, weak item] _, _ in
+            Task { @MainActor [weak self, weak item] in
+                guard let self, let item, !self.stopped, self.player.currentItem === item else { return }
+                if !self.resumeApplied, item.status == .readyToPlay {
+                    self.applyResumeIfNeeded(for: item)
+                }
+            }
+        }
         watchers.append(Task { [weak self] in
             for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.didPlayToEndTimeNotification, object: item) {
                 guard let self, !self.stopped, self.player.currentItem === item else { return }
@@ -206,11 +240,19 @@ final class PlayerModel {
         statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
             DispatchQueue.main.async {
                 guard let self, !self.stopped else { return }
-                self.playing = player.timeControlStatus != .paused
+                let wasPlaying = self.playing
+                let nowPlaying = player.timeControlStatus != .paused
+                self.playing = nowPlaying
                 #if os(tvOS)
                 self.clearEmbeddedSubtitlesIfNeeded()
                 #endif
                 self.refreshNowPlaying()
+                if wasPlaying, !nowPlaying, self.resumeApplied {
+                    Task { @MainActor [weak self] in
+                        guard let self, !self.stopped, self.resumeApplied else { return }
+                        await self.report(.progress, force: true)
+                    }
+                }
             }
         }
         // Observe native AVPlayerViewController speed changes so Now Playing and the deck stay accurate.
@@ -223,13 +265,6 @@ final class PlayerModel {
                 self.refreshNowPlaying()
             }
         }
-        watchers.append(Task { [weak self] in
-            guard let player = self?.player else { return }
-            for await status in player.publisher(for: \.timeControlStatus).values where status == .paused {
-                guard let self, !self.stopped, self.resumeApplied else { continue }
-                await self.report(.progress, force: true)
-            }
-        })
     }
 
     /// Detects audio-only playback (zero presentationSize on a video stream) and falls back automatically.
@@ -286,11 +321,92 @@ final class PlayerModel {
         )
     }
 
-    /// Seeks once the item can seek; an early seek is dropped by some streams.
-    private func applyResumeIfNeeded() {
-        guard !resumeApplied else { return }
+    /// Resolves the clamped seek time for a pending resume position once the stream reports seekable
+    /// ranges (or falls back to item duration if a stream never publishes seekable ranges).
+    static func resumeSeekTarget(
+        pendingTicks: Ticks,
+        seekableRanges: [CMTimeRange],
+        duration: CMTime,
+        allowWithoutSeekableRanges: Bool = false
+    ) -> CMTime? {
+        guard pendingTicks > 0 else { return nil }
+        let requested = pendingTicks.seconds
+        let validRanges = seekableRanges.filter {
+            $0.start.isNumeric && $0.duration.isNumeric && $0.duration.seconds > 0
+        }
+        if let firstStart = validRanges.map({ $0.start.seconds }).min(),
+           let lastEnd = validRanges.map({ $0.end.seconds }).max(),
+           lastEnd > firstStart {
+            let ceiling = lastEnd > firstStart + 1 ? lastEnd - 0.5 : lastEnd
+            let clamped = min(max(requested, firstStart), ceiling)
+            return CMTime(seconds: clamped, preferredTimescale: 600)
+        }
+        guard allowWithoutSeekableRanges else { return nil }
+        if duration.isNumeric, duration.seconds.isFinite, duration.seconds > 0 {
+            let ceiling = duration.seconds > 1 ? duration.seconds - 0.5 : duration.seconds
+            let clamped = min(max(requested, 0), ceiling)
+            return CMTime(seconds: clamped, preferredTimescale: 600)
+        }
+        return CMTime(seconds: requested, preferredTimescale: 600)
+    }
+
+    private func scheduleResumeFallback(for item: AVPlayerItem) {
+        resumeFallbackTask?.cancel()
+        resumeFallbackTask = Task { [weak self] in
+            try? await Task.sleep(for: .seconds(2))
+            guard !Task.isCancelled, let self, !self.stopped, self.player.currentItem === item, !self.resumeApplied else { return }
+            self.applyResumeIfNeeded(for: item, allowWithoutSeekableRanges: true)
+            if !self.resumeApplied && !self.resumeSeeking {
+                self.finishResumeSeek()
+            }
+        }
+    }
+
+    /// Seeks once the item is ready and seekable, then starts playback after the seek completes.
+    private func applyResumeIfNeeded(for item: AVPlayerItem, allowWithoutSeekableRanges: Bool = false) {
+        guard !stopped, player.currentItem === item, !resumeApplied, !resumeSeeking, item.status == .readyToPlay else { return }
+        let ranges = item.seekableTimeRanges.map(\.timeRangeValue)
+        guard let target = Self.resumeSeekTarget(
+            pendingTicks: pendingResumeTicks,
+            seekableRanges: ranges,
+            duration: item.duration,
+            allowWithoutSeekableRanges: allowWithoutSeekableRanges
+        ) else { return }
+        resumeSeeking = true
+        resumeAttempts += 1
+        resumeFallbackTask?.cancel()
+        resumeFallbackTask = nil
+        player.seek(to: target, toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] finished in
+            Task { @MainActor in
+                guard let self, !self.stopped, self.player.currentItem === item else { return }
+                self.resumeSeeking = false
+                guard !self.resumeApplied else { return }
+                if finished || self.resumeAttempts >= 3 {
+                    self.finishResumeSeek()
+                } else {
+                    self.resumeFallbackTask?.cancel()
+                    self.resumeFallbackTask = Task { [weak self] in
+                        try? await Task.sleep(for: .milliseconds(150))
+                        guard !Task.isCancelled, let self, !self.stopped, self.player.currentItem === item, !self.resumeApplied else { return }
+                        self.applyResumeIfNeeded(for: item, allowWithoutSeekableRanges: true)
+                    }
+                }
+            }
+        }
+    }
+
+    private func finishResumeSeek() {
         resumeApplied = true
-        player.seek(to: CMTime(seconds: pendingResumeTicks.seconds, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .positiveInfinity)
+        resumeSeeking = false
+        resumeFallbackTask?.cancel()
+        resumeFallbackTask = nil
+        let landed = player.currentTime().seconds
+        if landed.isFinite { position = landed }
+        refreshNowPlaying()
+        if playAfterResume {
+            playAfterResume = false
+            player.play()
+        }
     }
 
     var positionTicks: Ticks {
@@ -386,10 +502,16 @@ final class PlayerModel {
 
     func pauseByUser() {
         audio.cancelPendingResume()
+        playAfterResume = false
         player.pause()
     }
 
     func togglePlay() {
+        if !resumeApplied {
+            playAfterResume.toggle()
+            if !playAfterResume { player.pause() }
+            return
+        }
         if playing {
             pauseByUser()
         } else {
@@ -404,7 +526,15 @@ final class PlayerModel {
     func seek(to seconds: Double) {
         let target = min(max(0, seconds), duration > 0 ? duration : seconds)
         position = target
+        resumeApplied = true
+        resumeSeeking = false
+        resumeFallbackTask?.cancel()
+        resumeFallbackTask = nil
         player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
+        if playAfterResume {
+            playAfterResume = false
+            player.play()
+        }
         refreshNowPlaying()
     }
 
@@ -464,6 +594,10 @@ final class PlayerModel {
         artworkTask = nil
         decodeCheckTask?.cancel()
         decodeCheckTask = nil
+        resumeFallbackTask?.cancel()
+        resumeFallbackTask = nil
+        resumeSeeking = false
+        playAfterResume = false
         watchers.forEach { $0.cancel() }
         watchers = []
         #if os(tvOS)
@@ -473,6 +607,10 @@ final class PlayerModel {
         statusObservation = nil
         rateObservation?.invalidate()
         rateObservation = nil
+        itemStatusObservation?.invalidate()
+        itemStatusObservation = nil
+        seekableRangesObservation?.invalidate()
+        seekableRangesObservation = nil
         playing = false
         nowPlaying.clear()
         audio.stop()
@@ -638,10 +776,11 @@ struct VideoPlayerView: View {
         .onDisappear {
             let model = model
             let playback = playback
-            Task {
+            let task = Task {
                 await model.stop()
                 playback.generation += 1
             }
+            playback.trackPendingVodTeardown(task)
         }
         #if os(macOS)
         .frame(minWidth: 960, minHeight: 540)

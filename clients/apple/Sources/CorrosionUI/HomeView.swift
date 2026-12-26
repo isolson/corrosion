@@ -6,7 +6,15 @@ import WidgetKit
 
 enum Route: Hashable {
     case item(Item)
+    case series(Item, seasonId: String? = nil, seasonNumber: Int? = nil)
     case library(LibraryTab)
+
+    /// Route to an episode's parent series, pre-selected to that episode's season.
+    static func series(for episode: Item) -> Route? {
+        guard episode.type == .episode, let seriesId = episode.seriesId, !seriesId.isEmpty else { return nil }
+        let show = Item(id: seriesId, name: episode.seriesName ?? episode.name, type: .series)
+        return .series(show, seasonId: episode.seasonId, seasonNumber: episode.parentIndexNumber)
+    }
 }
 
 @MainActor @Observable
@@ -131,6 +139,8 @@ struct HomeView: View {
             .navigationDestination(for: Route.self) { route in
                 switch route {
                 case .item(let item): DetailView(item: item, account: account)
+                case .series(let item, let seasonId, let seasonNumber):
+                    DetailView(item: item, account: account, preferredSeasonId: seasonId, preferredSeasonNumber: seasonNumber)
                 case .library(let tab): LibraryGridView(tab: tab, account: account)
                 }
             }
@@ -195,7 +205,6 @@ struct HomeView: View {
                     HeroView(slides: model.hero, client: account.client,
                              onPlay: { item in Task { await Navigation.play(item, account: account, session: session, playback: playback) } },
                              onInfo: { item in path.append(Route.item(item)) })
-                        .remotePriority(1)
                 }
                 if !model.upNext.isEmpty {
                     ShelfView(title: "Up Next", items: model.upNext) { item in
@@ -203,11 +212,17 @@ struct HomeView: View {
                             item: item,
                             client: account.client,
                             onInfo: { path.append(Route.item(item)) },
-                            onGoToSeries: item.seriesId.map { sid in
-                                { _ in path.append(Route.item(Item(id: sid, name: item.seriesName ?? item.name, type: .series))) }
+                            onGoToSeries: Route.series(for: item).map { route in
+                                { _ in path.append(route) }
                             }
                         ) {
-                            Task { await Navigation.play(item, account: account, session: session, playback: playback) }
+                            Task {
+                                if await Navigation.play(item, account: account, session: session, playback: playback),
+                                   let route = Route.series(for: item),
+                                   path.isEmpty {
+                                    path.append(route)
+                                }
+                            }
                         }
                     }
                 }

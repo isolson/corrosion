@@ -264,9 +264,11 @@ struct HeroView: View {
     var onPlay: (Item) -> Void
     var onInfo: (Item) -> Void
 
+    private enum Action: Hashable { case play, info }
+
     @State private var index = 0
     @State private var hovered = false
-    @FocusState private var focused: Bool
+    @FocusState private var focusedAction: Action?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.isTabActive) private var isTabActive
     @Environment(PlaybackCoordinator.self) private var playback
@@ -275,7 +277,7 @@ struct HeroView: View {
     @Environment(\.verticalSizeClass) private var verticalSizeClass
     #endif
 
-    private var paused: Bool { !isTabActive || hovered || focused || playback.screen != nil }
+    private var paused: Bool { !isTabActive || hovered || focusedAction != nil || playback.screen != nil }
 
     private var current: Item? { slides.indices.contains(index) ? slides[index] : nil }
 
@@ -285,10 +287,10 @@ struct HeroView: View {
             Color.clear.heroAspect().frame(maxWidth: .infinity)
             // Every slide's lockup, hidden, so the hero takes the tallest one's height and Play never moves.
             ForEach(slides) { item in
-                lockup(item).hidden().disabled(true).accessibilityHidden(true)
+                lockup(item, interactive: false).hidden().disabled(true).accessibilityHidden(true)
             }
             if let current {
-                lockup(current)
+                lockup(current, interactive: true)
                     .id(current.id)
                     .transition(.asymmetric(insertion: .offset(y: 12).combined(with: .opacity), removal: .opacity))
             }
@@ -309,9 +311,12 @@ struct HeroView: View {
         .frame(maxWidth: .infinity)
         .background { backdrop }
         .clipped()
-        .focused($focused)
-        // The full-width hero takes focus moving up from any card below, not only the cards under Play.
+        // The full-width hero takes focus moving down from the centered tab bar or up from any card
+        // below, and lands on Play rather than the closer-to-center More Info icon.
         .focusSectionIfAvailable()
+        #if os(tvOS)
+        .defaultFocus($focusedAction, .play, priority: .userInitiated)
+        #endif
         .onChange(of: slides.map(\.id)) { _, _ in
             index = 0
         }
@@ -364,7 +369,7 @@ struct HeroView: View {
         .allowsHitTesting(false)
     }
 
-    private func lockup(_ item: Item) -> some View {
+    private func lockup(_ item: Item, interactive: Bool) -> some View {
         VStack(alignment: .leading, spacing: 14) {
             if let logo = client.logoURL(item) {
                 RemoteLogoImage(url: logo) {
@@ -383,11 +388,24 @@ struct HeroView: View {
                 Text(overview).themeFont(Theme.body, relativeTo: .body).foregroundStyle(Theme.text2).lineLimit(3)
             }
             HStack(spacing: 12) {
-                Button { onPlay(item) } label: {
-                    Label(item.isInProgress ? "Resume" : "Play", systemImage: "play.fill")
+                if interactive {
+                    Button { onPlay(item) } label: {
+                        Label(item.isInProgress ? "Resume" : "Play", systemImage: "play.fill")
+                    }
+                    .playPillStyle()
+                    .focused($focusedAction, equals: .play)
+                    .remotePriority(1)
+                    Button { onInfo(item) } label: { Label("More Info", systemImage: "info") }
+                        .glassIconStyle()
+                        .focused($focusedAction, equals: .info)
+                } else {
+                    Button {} label: {
+                        Label(item.isInProgress ? "Resume" : "Play", systemImage: "play.fill")
+                    }
+                    .playPillStyle()
+                    Button {} label: { Label("More Info", systemImage: "info") }
+                        .glassIconStyle()
                 }
-                .playPillStyle()
-                Button { onInfo(item) } label: { Label("More Info", systemImage: "info") }.glassIconStyle()
             }
             .padding(.top, 4)
         }

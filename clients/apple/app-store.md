@@ -17,9 +17,9 @@ The command prints the character count of each `text` block in order. The last c
 | Subtitle | 30 | 26 |
 | Promotional text | 170 | 139 |
 | Keywords | 100 | 93 |
-| Description | 4000 | 1961 |
+| Description | 4000 | 2437 |
 | What's New | 4000 | 44 |
-| Review notes | 4000 | 2351 |
+| Review notes | 4000 | 2703 |
 
 Name:
 
@@ -83,11 +83,18 @@ LIVE TV
 • iPhone and iPad change channels with a swipe.
 
 PRIVACY
-• The app talks only to the server you choose.
-• The developer runs no servers and receives no data.
+• You choose your media server. Its administrator manages your account and playback history.
 • No advertising, no tracking and no purchases.
 
 A title plays only if your device supports the file's format. Ask your server administrator for help with your account or the server address.
+
+SCREENSHOT CREDITS
+Screenshots show cropped images from these open films:
+Big Buck Bunny © 2008 Blender Foundation / www.bigbuckbunny.org
+Sintel © Blender Foundation / www.sintel.org
+Tears of Steel © Blender Foundation / mango.blender.org
+These three films use CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/).
+Elephants Dream © 2006 Blender Foundation / Netherlands Media Art Institute / www.elephantsdream.org uses CC BY 2.5 (https://creativecommons.org/licenses/by/2.5/).
 ```
 
 What's New (1.0.0):
@@ -99,7 +106,7 @@ First release for iPhone, iPad and Apple TV.
 | Field | Value |
 |---|---|
 | Primary category | Entertainment |
-| Copyright | `<YEAR> <COPYRIGHT_HOLDER>` |
+| Copyright | `2026 Isaac Olson` |
 | Support URL | https://github.com/isolson/corrosion/blob/main/SUPPORT.md |
 | Privacy Policy URL | https://github.com/isolson/corrosion/blob/main/PRIVACY.md |
 
@@ -107,24 +114,29 @@ tvOS: App Store Connect needs the privacy policy as pasted text for the Apple TV
 
 ## App Privacy
 
-Answer: **Data Not Collected**.
+Answer (accepted with 1.0.0): **Data Not Collected**.
 
-Reason: the developer runs no servers and receives no data. The app sends data only to the server that the user chooses. The app has no analytics, advertising or tracking SDK. `Apps/Shared/PrivacyInfo.xcprivacy` declares no tracking and no collected data types.
+Before each release, recheck that neither the developer nor partners collect data from public users. The separate demo server is for App Review. The app sends data only to the server that the user chooses. The app has no analytics, advertising or tracking SDK. `Apps/Shared/PrivacyInfo.xcprivacy` declares no tracking and no collected data types.
 
-## Age rating (operator must confirm)
+## Other declarations (accepted with 1.0.0; recheck each release)
 
-Suggested stance: answer each content question for what the app ships. The app ships no media, so each content answer is **None**.
+- Encryption: No non-exempt encryption. The app uses Apple's system networking and Keychain.
+- Content rights: The app accesses third-party content on servers selected by users. It provides no public catalog. The private review library uses licensed films. Recheck the rights below before each submission.
+- Digital goods and services: Free playback of media from the user's server. No purchases, subscriptions, checkout or offers in the app.
+- EU trader status: The owner selected non-trader for Corrosion. Verify the filing in [App Store Connect](https://developer.apple.com/help/app-store-connect/manage-compliance-information/manage-european-union-digital-services-act-trader-requirements/) under General → App Compliance. The account-wide choice under Business → Agreements affects other apps.
 
-- The app displays whatever the user's server holds. The developer does not supply, select or see that content.
+## Age rating (accepted with 1.0.0; recheck each release)
+
+Review the content accessible through the app, including the demo library, before accepting Apple's calculated rating. No Kids category.
+
+- The app displays media from the selected server. The developer supplies a separate demo library for review.
 - Unrestricted web access: **No**. The app opens only the chosen server's sign-in page, and the Privacy Policy and Support links in the system browser.
 - User-generated content, messaging, gambling, contests, purchases: **No**. The app has none.
 - Parental controls: the server administrator sets a rating cap for each account. The app has no control of its own.
 
-Risk: App Review can ask for a higher rating because a server can hold mature titles. If it does, raise the rating. Do not dispute it.
-
 ## Review notes
 
-Fill in `<REVIEW_HOST>` and `<APP_PASSWORD>` in App Store Connect only. Never write the password in this repository, an issue or a pull request.
+Replace `<REVIEW_HOST>` in App Store Connect only. Use the private sign-in fields for credentials. Never write the password in this repository, an issue or a pull request.
 
 ```text
 Corrosion is a client for a self-hosted media server. The app ships no media, no channels and no playlists. It sells nothing and has no in-app purchase.
@@ -135,15 +147,14 @@ The app has no in-app account creation. The server administrator makes each acco
 REVIEW SERVER
 We run a review server with a review account.
 Server: <REVIEW_HOST>
-User name: reviewer
-App password: <APP_PASSWORD>
+Use the App Review sign-in credentials.
 
 SIGN IN (iPhone, iPad and Apple TV)
 1. Open the app. In the field "Server, like tv.example.com", enter <REVIEW_HOST>.
 2. Select "Continue".
 3. Select "Use an app password".
-4. In "User name", enter reviewer.
-5. In the "App password" field, enter <APP_PASSWORD>. Include the hyphens. All letters are lowercase.
+4. In "User name", enter the supplied user name.
+5. In the "App password" field, enter the supplied password. Include the hyphens. All letters are lowercase.
 6. Select "Sign in".
 
 WHAT TO TEST
@@ -152,10 +163,15 @@ WHAT TO TEST
 3. Search: enter part of a title.
 4. Live TV: select a channel. On Apple TV, press up or down for the channel picker and left or right for the Guide. On iPhone and iPad, swipe up or down to change the channel and swipe left for the Guide.
 5. iPhone and iPad: start Picture in Picture or AirPlay from the player.
-6. Settings: Privacy Policy, Support, then Sign out.
+6. Settings: check Privacy Policy and Support (addresses on Apple TV), then Sign out.
 
 REVIEW CONTENT
-All titles on the review server are Blender open films, used under the Creative Commons Attribution 3.0 license (CC BY 3.0), credit: Blender Foundation. The Live TV channels are loops of the same films. The server has no third-party broadcast channels.
+The demo library uses Blender open films. Episodes are excerpts and Live TV loops the films. There are no third-party broadcast channels.
+Elephants Dream (2006) © Blender Foundation / Netherlands Media Art Institute, www.elephantsdream.org (CC BY 2.5).
+Big Buck Bunny (2008) © Blender Foundation, www.bigbuckbunny.org (CC BY 3.0).
+Sintel © Blender Foundation, www.sintel.org (CC BY 3.0).
+Tears of Steel © Blender Foundation, mango.blender.org (CC BY 3.0).
+Licenses: https://creativecommons.org/licenses/by/2.5/ and https://creativecommons.org/licenses/by/3.0/
 
 LOCAL NETWORK ACCESS
 Most users run their server on the home network. The app connects to the address that the user enters, which can be a local address. The app does not scan the network. The review server is on the internet, so the local network prompt may not appear.
@@ -166,6 +182,8 @@ The audio background mode keeps Picture in Picture and AirPlay playback running 
 OTHER SERVERS
 The app also signs in to a server that uses the Jellyfin API, with that server's user name and password. Corrosion has no affiliation with Jellyfin.
 ```
+
+Before attesting to rights, verify end credits in full films and loops, attribution for excerpts, and artwork provenance. See [Elephants Dream](https://orange.blender.org/press/), [Big Buck Bunny](https://peach.blender.org/about/), [Sintel](https://durian.blender.org/sharing/) and [Tears of Steel](https://mango.blender.org/about/).
 
 ## Screenshots
 

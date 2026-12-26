@@ -15,7 +15,7 @@ after specific fixes, or not at all.
 
 ## What's inside
 
-- **Direct-play VOD & Jellyfin API subset.** Scans local folders for media, `.nfo` metadata, sidecar artwork and subtitles (`.srt`, `.vtt` and embedded text tracks), serves byte ranges for seeking, and tracks resume, favorites and Next Up across v10/v12 routes for Swiftfin, Infuse, Neptune and [preview Apple/Android apps](docs/native-clients.md). Native clients try the highest-bitrate playable version first and can fall back to other versions.
+- **Direct-play VOD & Jellyfin API subset.** Scans local folders for media, `.nfo` metadata, sidecar artwork and subtitles (`.srt`, `.vtt` and embedded text tracks), serves byte ranges for seeking, and tracks resume, favorites and Next Up across v10/v12 routes for Swiftfin, Infuse, Neptune and [preview Apple/Android apps](docs/native-clients.md). Native clients try the highest-bitrate playable version first and can fall back to other versions. On narrow iPhone screens, Play or Resume keeps its label while other title actions switch to icons.
 - **Apple apps.** The rusted play button appears in layers of Liquid Glass on iPhone, iPad and Mac. On Apple TV, it moves as you focus the app.
 - **Apple Home Screen.** Highlight Corrosion in the top row on Apple TV or add the Recently Added widget on iPhone or iPad to see new movies and shows. Select a title to open its details.
 - **Embedded Web UI.** Ships inside the binary with an Apple TV–style layout, typo-tolerant search, A–Z D-pad jump, BlurHash posters, a Live TV time-grid guide and foldable postures.

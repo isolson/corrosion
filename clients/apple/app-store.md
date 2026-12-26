@@ -18,7 +18,7 @@ The command prints the character count of each `text` block in order. The last c
 | Promotional text | 170 | 139 |
 | Keywords | 100 | 93 |
 | Description | 4000 | 2437 |
-| What's New | 4000 | 44 |
+| What's New | 4000 | 419 |
 | Review notes | 4000 | 2703 |
 
 Name:
@@ -97,10 +97,14 @@ These three films use CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/).
 Elephants Dream © 2006 Blender Foundation / Netherlands Media Art Institute / www.elephantsdream.org uses CC BY 2.5 (https://creativecommons.org/licenses/by/2.5/).
 ```
 
-What's New (1.0.0):
+What's New (1.0.1):
 
 ```text
-First release for iPhone, iPad and Apple TV.
+• Live TV on Apple TV switches to a sharper picture when your server offers one, without interrupting the channel.
+• Live TV reconnects after a dropped stream. If it can't, Apple TV highlights Retry.
+• Apple TV shows Recently Added in the top row when Corrosion is highlighted. iPhone and iPad can add a Recently Added widget.
+• On narrow iPhone screens, title buttons fit on one row.
+• A new layered Liquid Glass icon.
 ```
 
 | Field | Value |

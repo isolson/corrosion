@@ -97,6 +97,6 @@ The app handles events delivered to its active window. System gestures and accou
 
 | Target | Status |
 |---|---|
-| tvOS | Earlier builds compiled for device and Simulator with Xcode 26.3 (tvOS 26.2 SDK) and Xcode 27.3 (tvOS 27.3 SDK), passed kit and UI tests on Simulator, and launched on an Apple TV 4K (AppleTV6,2) on tvOS 27. The current code with Better Picture has not been compiled for tvOS or tested on a real Apple TV (macOS unit and E2E tests pass). |
+| tvOS | Earlier builds compiled for device and Simulator with Xcode 26.3 (tvOS 26.2 SDK) and Xcode 27.3 (tvOS 27.3 SDK), passed kit and UI tests on Simulator, and launched on an Apple TV 4K (AppleTV6,2) on tvOS 27. The current code with Better Picture compiles for generic tvOS with Xcode 27.3 (tvOS 27.3 SDK) but has not been tested on a real Apple TV (macOS unit and E2E tests pass). |
 | iOS | Compiles for device and Simulator with Xcode 27.3 (iOS 27.3 SDK). Verified on iPhone, iPad and iPhone Duo Simulators; not yet run on a physical iPhone. |
 | macOS | `swift build` and local tests, E2E included, pass on macOS 27.3. The E2E live-window test needs `ffmpeg` on the host. A macOS 15 host compiles the tests but cannot load them, because the deployment target is macOS 26. |

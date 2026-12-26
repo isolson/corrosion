@@ -4,6 +4,8 @@ import SwiftUI
 @MainActor @Observable
 final class DetailModel {
     let account: SessionModel.Account
+    let preferredSeasonId: String?
+    let preferredSeasonNumber: Int?
     var item: Item
     var seasons: [Item] = []
     var episodes: [Item] = []
@@ -19,9 +21,21 @@ final class DetailModel {
     var loaded = false
     var error: String?
 
-    init(item: Item, account: SessionModel.Account) {
+    init(item: Item, account: SessionModel.Account, preferredSeasonId: String? = nil, preferredSeasonNumber: Int? = nil) {
         self.item = item
         self.account = account
+        self.preferredSeasonId = preferredSeasonId
+        self.preferredSeasonNumber = preferredSeasonNumber
+    }
+
+    static func initialSeason(in seasons: [Item], seasonId: String?, seasonNumber: Int?) -> Item? {
+        if let seasonId, let match = seasons.first(where: { $0.id == seasonId }) {
+            return match
+        }
+        if let seasonNumber, let match = seasons.first(where: { $0.indexNumber == seasonNumber }) {
+            return match
+        }
+        return seasons.first
     }
 
     private func recomputeSeasonEpisodes() {
@@ -63,7 +77,9 @@ final class DetailModel {
                 }
                 if seasons != nextSeasons { seasons = nextSeasons }
                 if episodes != nextEpisodes { episodes = nextEpisodes }
-                if selectedSeason == nil { selectedSeason = seasons.first }
+                if selectedSeason == nil {
+                    selectedSeason = Self.initialSeason(in: seasons, seasonId: preferredSeasonId, seasonNumber: preferredSeasonNumber)
+                }
                 recomputeSeasonEpisodes()
             }
             let nextSimilar = await fetchedSimilar ?? []
@@ -115,9 +131,14 @@ struct DetailView: View {
     @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
 
-    init(item: Item, account: SessionModel.Account) {
+    init(item: Item, account: SessionModel.Account, preferredSeasonId: String? = nil, preferredSeasonNumber: Int? = nil) {
         self.account = account
-        _model = State(initialValue: DetailModel(item: item, account: account))
+        _model = State(initialValue: DetailModel(
+            item: item,
+            account: account,
+            preferredSeasonId: preferredSeasonId,
+            preferredSeasonNumber: preferredSeasonNumber
+        ))
     }
 
     var body: some View {

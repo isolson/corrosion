@@ -356,6 +356,21 @@ final class CouchRemote {
             if !vertical && (r.maxY < origin.minY || r.minY > origin.maxY) { return .infinity }
             return abs(forward) + cross * 0.65
         }
+        if vertical {
+            let candidates = choices.filter { score($0).isFinite }
+            func gap(_ target: FocusTarget) -> CGFloat {
+                let r = target.rect
+                return direction == .up ? r.minY - origin.maxY : origin.minY - r.maxY
+            }
+            if let nearest = candidates.min(by: { gap($0) < gap($1) }) {
+                let row = candidates.filter { $0.rect.maxY > nearest.rect.minY && $0.rect.minY < nearest.rect.maxY }
+                let bestPriority = row.map(\.priority).max() ?? nearest.priority
+                if let next = row.filter({ $0.priority == bestPriority }).min(by: { score($0) < score($1) }) {
+                    next.choose()
+                    return
+                }
+            }
+        }
         if let next = choices.min(by: { score($0) < score($1) }), score(next).isFinite {
             next.choose()
         } else if edge?(direction) == true {

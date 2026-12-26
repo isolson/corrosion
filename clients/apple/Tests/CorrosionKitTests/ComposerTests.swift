@@ -371,6 +371,22 @@ import Testing
         #expect(merged.first?.isInProgress == true, "the resume copy wins")
     }
 
+    @Test func upNextShowsAtMostOneEpisodePerSeries() {
+        let recent = Fixtures.decode(Fixtures.item("e3", name: "Three", type: "Episode", position: 50, season: 1, episode: 3, seriesId: "s1"))
+        let older = Fixtures.decode(Fixtures.item("e1", name: "One", type: "Episode", position: 20, season: 1, episode: 1, seriesId: "s1"))
+        let otherResume = Fixtures.decode(Fixtures.item("b2", name: "Other", type: "Episode", position: 10, season: 2, episode: 2, seriesId: "s2"))
+        let sameSeriesNextUp = Fixtures.decode(Fixtures.item("e4", name: "Four", type: "Episode", season: 1, episode: 4, seriesId: "s1"))
+        let newSeriesNextUp = Fixtures.decode(Fixtures.item("c2", name: "Next", type: "Episode", season: 1, episode: 2, seriesId: "s3"))
+        let dupNextUp = Fixtures.decode(Fixtures.item("c3", name: "Next 2", type: "Episode", season: 1, episode: 3, seriesId: "s3"))
+
+        let merged = HomeComposer.upNext(
+            tab: .shows,
+            resume: [recent, older, otherResume],
+            nextUp: [sameSeriesNextUp, newSeriesNextUp, dupNextUp]
+        )
+        #expect(merged.map(\.id) == ["e3", "b2", "c2"])
+    }
+
     @Test func searchHintsDecodeWithItemIdOnly() throws {
         let page = try JSONDecoder().decode(ItemPage.self, from: Data("{\"SearchHints\":[{\"ItemId\":\"x1\",\"Name\":\"Hint\",\"Type\":\"Movie\"}],\"TotalRecordCount\":1}".utf8))
         #expect(page.items.first?.id == "x1")

@@ -84,11 +84,16 @@ public enum HomeComposer {
     }
 
     /// Movies tab: resume movies. Shows tab: resume episodes, then Next Up
-    /// without the very first episode of a series. Deduplicated by id.
+    /// without the very first episode of a series. Deduplicated by id and series
+    /// so at most one episode per series appears (most recently played first).
     public static func upNext(tab: LibraryTab, resume: [Item], nextUp: [Item]) -> [Item] {
         var out: [Item] = []
         var seen = Set<String>()
+        var seenSeries = Set<String>()
         func push(_ item: Item) {
+            if let seriesId = item.seriesId, !seriesId.isEmpty {
+                guard seenSeries.insert(seriesId).inserted else { return }
+            }
             if seen.insert(item.id).inserted { out.append(item) }
         }
         switch tab {

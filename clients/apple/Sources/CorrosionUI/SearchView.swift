@@ -86,7 +86,14 @@ struct SearchView: View {
             .scrollIndicators(.hidden)
             .background(Theme.canvas.ignoresSafeArea())
             .navigationDestination(for: Route.self) { route in
-                if case .item(let item) = route { DetailView(item: item, account: account) }
+                switch route {
+                case .item(let item):
+                    DetailView(item: item, account: account)
+                case .series(let item, let seasonId, let seasonNumber):
+                    DetailView(item: item, account: account, preferredSeasonId: seasonId, preferredSeasonNumber: seasonNumber)
+                case .library:
+                    EmptyView()
+                }
             }
             .navigationTitle("Search")
         }

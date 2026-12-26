@@ -55,6 +55,8 @@ public final class PlaybackCoordinator {
     private var unmountedLiveLease: (leaseId: String, client: CorrosionClient)?
     /// Tracks an in-flight `onDisappear` teardown so a rapid re-tune awaits completion.
     private var pendingLiveTeardowns: [Task<Void, Never>] = []
+    /// Tracks an in-flight VOD `onDisappear` stop so immediate replay sees the saved resume position.
+    private var pendingVodTeardowns: [Task<Void, Never>] = []
 
     public init() {}
 
@@ -103,6 +105,23 @@ public final class PlaybackCoordinator {
         }
     }
 
+    /// Keeps an asynchronous VOD `onDisappear` stop awaitable so immediate replay waits for
+    /// `/Sessions/Playing/Stopped` to commit the latest position on the server.
+    public func trackPendingVodTeardown(_ task: Task<Void, Never>) {
+        pendingVodTeardowns.append(task)
+        Task { @MainActor in
+            await task.value
+            pendingVodTeardowns.removeAll { $0 == task }
+        }
+    }
+
+    public func awaitPendingVodTeardown() async {
+        let pending = pendingVodTeardowns
+        for task in pending {
+            await task.value
+        }
+    }
+
     /// Awaits teardown of any in-flight dismissal, active Live TV player, tvOS guide preview,
     /// or pre-mount negotiated lease before opening a new lease.
     public func teardownActiveLive() async {
@@ -130,6 +149,7 @@ public struct RootView: View {
     @State private var playback = PlaybackCoordinator()
     @State private var router: NavigationRouter
     @State private var network: NetworkMonitor
+    @State private var wasBackgrounded = false
     @Environment(\.scenePhase) private var scenePhase
     private let externalInbox: NavigationRouter?
 
@@ -217,9 +237,19 @@ public struct RootView: View {
             guard scenePhase == .active, let externalInbox else { return }
             router.drain(from: externalInbox)
         }
-        .onChange(of: scenePhase) { _, phase in
-            guard phase == .active, let externalInbox else { return }
-            router.drain(from: externalInbox)
+        .onChange(of: scenePhase) { oldPhase, phase in
+            let shouldRefresh = Self.shouldRefreshOnForeground(
+                wasBackgrounded: &wasBackgrounded,
+                oldPhase: oldPhase,
+                newPhase: phase,
+                isSignedIn: session.account != nil,
+                isPlaying: playback.screen != nil
+            )
+            guard phase == .active else { return }
+            if let externalInbox { router.drain(from: externalInbox) }
+            if shouldRefresh {
+                playback.generation += 1
+            }
         }
         .onChange(of: router.hasPendingDispatch) { _, pending in
             guard pending, let account = session.account else { return }
@@ -238,6 +268,22 @@ public struct RootView: View {
             if session.toast?.text == "You're offline." { session.toast = nil }
             playback.generation += 1
         }
+    }
+
+    static func shouldRefreshOnForeground(
+        wasBackgrounded: inout Bool,
+        oldPhase: ScenePhase,
+        newPhase: ScenePhase,
+        isSignedIn: Bool,
+        isPlaying: Bool
+    ) -> Bool {
+        if oldPhase == .background || newPhase == .background {
+            wasBackgrounded = true
+        }
+        guard newPhase == .active else { return false }
+        let returningFromBackground = wasBackgrounded
+        wasBackgrounded = false
+        return returningFromBackground && isSignedIn && !isPlaying
     }
 }
 
@@ -436,25 +482,36 @@ enum Navigation {
         }
     }
 
-    static func play(_ item: Item, account: SessionModel.Account, session: SessionModel, playback: PlaybackCoordinator, fromStart: Bool = false) async {
+    @discardableResult
+    static func play(_ item: Item, account: SessionModel.Account, session: SessionModel, playback: PlaybackCoordinator, fromStart: Bool = false) async -> Bool {
         #if os(macOS)
-        guard playback.beginPresentation() else { return }
+        guard playback.beginPresentation() else { return false }
         defer { playback.endPresentation() }
         #endif
+        await playback.awaitPendingVodTeardown()
         do {
-            guard let screen = try await negotiatePlay(item, account: account, fromStart: fromStart) else {
-                guard session.account?.stored.accountKey == account.stored.accountKey else { return }
+            let target: Item
+            if !fromStart, item.type != .series, let fresh = try? await account.client.item(item.id), fresh.userData != nil {
+                target = fresh
+            } else {
+                target = item
+            }
+            guard let screen = try await negotiatePlay(target, account: account, fromStart: fromStart) else {
+                guard session.account?.stored.accountKey == account.stored.accountKey else { return false }
                 session.toast = Toast("No episodes available.")
-                return
+                return false
             }
             #if os(macOS)
-            guard !playback.cancelled else { return }
+            guard !playback.cancelled else { return false }
             #endif
-            guard session.account?.stored.accountKey == account.stored.accountKey else { return }
+            guard session.account?.stored.accountKey == account.stored.accountKey else { return false }
             playback.screen = screen
+            if case .video = screen { return true }
+            return false
         } catch {
-            guard session.account?.stored.accountKey == account.stored.accountKey else { return }
+            guard session.account?.stored.accountKey == account.stored.accountKey else { return false }
             session.report(error)
+            return false
         }
     }
 

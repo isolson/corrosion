@@ -18,7 +18,7 @@ The command prints the character count of each `text` block in order. The last c
 | Promotional text | 170 | 139 |
 | Keywords | 100 | 93 |
 | Description | 4000 | 2437 |
-| What's New | 4000 | 419 |
+| What's New | 4000 | 616 |
 | Review notes | 4000 | 2703 |
 
 Name:
@@ -104,6 +104,9 @@ What's New (1.0.1):
 • Live TV reconnects after a dropped stream. If it can't, Apple TV highlights Retry.
 • Apple TV shows Recently Added in the top row when Corrosion is highlighted. iPhone and iPad can add a Recently Added widget.
 • On narrow iPhone screens, title buttons fit on one row.
+• Resume starts where you left off more reliably.
+• Up Next shows one episode per show, and Back after an episode returns to its season.
+• Apple TV focuses Play first on the Home screen highlight.
 • A new layered Liquid Glass icon.
 ```
 

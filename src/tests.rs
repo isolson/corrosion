@@ -1682,3 +1682,69 @@ async fn graceful_shutdown_flushes_buffered_progress() {
         987_654
     );
 }
+
+#[test]
+fn runtime_shutdown_does_not_wait_for_blocked_scan() {
+    use std::sync::atomic::Ordering::SeqCst;
+
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    fs::create_dir_all(&movies).unwrap();
+    let cfg: Config = serde_json::from_value(json!({
+        "movies": [movies],
+        "shows": [],
+        "state": dir.path().join("state.json"),
+        "api_key": id(),
+        "listen": "127.0.0.1:0",
+    }))
+    .unwrap();
+    let app = Server::new(cfg);
+    // Keep the startup spawn_blocking scan parked for the entire shutdown.
+    let block = app.scan_gate.lock().unwrap();
+
+    let (ready_tx, ready_rx) = std::sync::mpsc::channel();
+    let (done_tx, done_rx) = std::sync::mpsc::channel();
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let app_for_run = app.clone();
+    let handle = std::thread::spawn(move || {
+        crate::run_runtime(async move {
+            let listener = tokio::net::TcpListener::bind(app_for_run.listen_addr())
+                .await
+                .unwrap();
+            let _ = ready_tx.send(());
+            crate::serve(
+                app_for_run,
+                listener,
+                async move {
+                    let _ = stop_rx.await;
+                },
+                Duration::from_secs(1),
+            )
+            .await;
+        });
+        let _ = done_tx.send(());
+    });
+
+    ready_rx.recv_timeout(Duration::from_secs(5)).unwrap();
+    let scan_deadline = Instant::now() + Duration::from_secs(5);
+    while app.scans[0].load(SeqCst) == 0 {
+        assert!(Instant::now() < scan_deadline, "startup scan did not start");
+        std::thread::sleep(Duration::from_millis(10));
+    }
+
+    let _ = stop_tx.send(());
+    done_rx
+        .recv_timeout(Duration::from_secs(2))
+        .expect("runtime shutdown blocked on in-flight spawn_blocking scan");
+    assert!(
+        app.scans[0].load(SeqCst) > 0,
+        "scan should still be blocked when runtime shutdown returns"
+    );
+
+    drop(block);
+    handle.join().unwrap();
+    let finish_deadline = Instant::now() + Duration::from_secs(5);
+    while app.scans[0].load(SeqCst) > 0 && Instant::now() < finish_deadline {
+        std::thread::sleep(Duration::from_millis(10));
+    }
+}

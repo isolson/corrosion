@@ -13,7 +13,7 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # platform 35, bui
 
 ## End-to-end suite (real server)
 
-`app/src/test/.../e2e/ServerE2ETest` boots `clients/e2e/harness.py` against `target/debug/corrosion` (run `cargo build` at the repo root once; the harness rebuilds it on each run) and drives the app's own `CorrosionApi`, `Auth`, composers, `Playback`, reporter and `LivePlayerViewModel`: Quick Connect, app password, Home, A–Z, search, artwork, direct play, progress, Next Up, Live TV tune/zap/close, kid isolation and request telemetry.
+`app/src/test/.../e2e/ServerE2ETest` boots `clients/e2e/harness.py` against `target/debug/corrosion` (run `cargo build` once at the repo root so the suite does not skip; on each run the harness rebuilds the default binary with `cargo build --bin corrosion`) and drives the app's own `CorrosionApi`, `Auth`, composers, `Playback`, reporter and `LivePlayerViewModel`: Quick Connect, app password, Home, A–Z, search, artwork, direct play, progress, Next Up, Live TV tune/zap/close, kid isolation and request telemetry.
 
 ```bash
 ./gradlew testDebugUnitTest --tests '*e2e*'

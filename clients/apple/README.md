@@ -18,12 +18,12 @@ App Store Connect text, review notes and screenshot list: [app-store.md](app-sto
 ```sh
 swift build                          # kit, UI and the macOS app
 ./scripts/test.sh                    # swift test; adds the Command Line Tools' Swift Testing paths when Xcode is absent
-./scripts/test.sh --filter E2ETests  # real-server journeys; needs one `cargo build`; the harness rebuilds on each run (see ../e2e/README.md)
+./scripts/test.sh --filter E2ETests  # real-server journeys; needs one initial `cargo build`, then harness rebuilds (see ../e2e/README.md)
 ./scripts/check-mac-sandbox.sh       # XcodeGen, sandbox, privacy strings and linked APIs
 swift run CorrosionMac               # the Mac app from the package, unsigned
 ```
 
-Xcode targets (`Corrosion.xcodeproj` is generated and untracked):
+Xcode targets (`Corrosion.xcodeproj` is generated from `project.yml` and untracked):
 
 ```sh
 brew install xcodegen
@@ -31,7 +31,7 @@ xcodegen generate
 open Corrosion.xcodeproj   # set the team on each target, then run
 ```
 
-`scripts/xcodebuild.sh` regenerates the project from `project.yml`, then runs `xcodebuild -project Corrosion.xcodeproj` with your arguments. Use it from the command line so a stale project never builds.
+For CLI builds and tests, use `./scripts/xcodebuild.sh`: it runs `xcodegen generate` first and then forwards arguments to `xcodebuild -project Corrosion.xcodeproj "$@"`.
 
 Build the Apple TV app and run the kit and UI tests on the Apple TV Simulator. The `Corrosion TV` scheme includes both test targets, so ⌘U in Xcode runs the same tests:
 
@@ -99,6 +99,6 @@ The app handles events delivered to its active window. System gestures and accou
 
 | Target | Status |
 |---|---|
-| tvOS | Earlier builds compiled for device and Simulator with Xcode 26.3 (tvOS 26.2 SDK) and Xcode 27.3 (tvOS 27.3 SDK), passed kit and UI tests on Simulator, and launched on an Apple TV 4K (AppleTV6,2) on tvOS 27. The current code with Better Picture compiles for generic tvOS with Xcode 27.3 (tvOS 27.3 SDK) but has not been tested on a real Apple TV (macOS unit and E2E tests pass). |
+| tvOS | Earlier builds compiled for device and Simulator with Xcode 26.3 (tvOS 26.2 SDK) and Xcode 27.3 (tvOS 27.3 SDK), passed kit and UI tests on Simulator, and launched on an Apple TV 4K (AppleTV6,2) on tvOS 27. With Better Picture, generic tvOS builds succeed with Xcode 27.3 (tvOS 27.3 SDK, `xcodebuild` with `CODE_SIGNING_ALLOWED=NO`) and macOS unit and E2E tests pass; it has not been tested on a real Apple TV. |
 | iOS | Compiles for device and Simulator with Xcode 27.3 (iOS 27.3 SDK). Verified on iPhone, iPad and iPhone Duo Simulators; not yet run on a physical iPhone. |
 | macOS | `swift build` and local tests, E2E included, pass on macOS 27.3. The E2E live-window test needs `ffmpeg` on the host. A macOS 15 host compiles the tests but cannot load them, because the deployment target is macOS 26. |

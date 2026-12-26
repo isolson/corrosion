@@ -17,7 +17,7 @@ The command prints the character count of each `text` block in order. The last c
 | Subtitle | 30 | 26 |
 | Promotional text | 170 | 139 |
 | Keywords | 100 | 93 |
-| Description | 4000 | 2437 |
+| Description | 4000 | 2673 |
 | What's New | 4000 | 44 |
 | Review notes | 4000 | 2703 |
 
@@ -68,6 +68,7 @@ BROWSE
 • Seasons and episodes on each show page.
 • Search across movies, shows and live channels.
 • Resume, Start Over, Watched and Favorite on each title.
+• Recently Added in the Apple TV top row when Corrosion is highlighted.
 
 PLAY
 • The system player plays each file as the server stores it.
@@ -75,12 +76,14 @@ PLAY
 • The next episode can start automatically.
 • Picture in Picture and AirPlay on iPhone and iPad.
 • Playback controls on the Lock Screen and in Control Center.
-• An Up Next widget for the iPhone and iPad Home Screen.
+• Recently Added and Up Next widgets for the iPhone and iPad Home Screen.
 
 LIVE TV
 • If your server has Live TV, watch its channels and see what is on now and next.
 • Apple TV shows a guide as a time grid and a channel picker on the remote.
 • iPhone and iPad change channels with a swipe.
+• On Apple TV, switch to a sharper picture when your server offers one, without stopping the channel.
+• Live TV reconnects after a dropped stream.
 
 PRIVACY
 • You choose your media server. Its administrator manages your account and playback history.
@@ -114,18 +117,18 @@ tvOS: App Store Connect needs the privacy policy as pasted text for the Apple TV
 
 ## App Privacy
 
-Answer (accepted with 1.0.0): **Data Not Collected**.
+Answer: **Data Not Collected**.
 
-Before each release, recheck that neither the developer nor partners collect data from public users. The separate demo server is for App Review. The app sends data only to the server that the user chooses. The app has no analytics, advertising or tracking SDK. `Apps/Shared/PrivacyInfo.xcprivacy` declares no tracking and no collected data types.
+Before each submission, confirm that neither the developer nor partners collect data from public users. The separate demo server is for App Review. The app sends data only to the server that the user chooses. The app has no analytics, advertising or tracking SDK. `Apps/Shared/PrivacyInfo.xcprivacy` declares no tracking and no collected data types.
 
-## Other declarations (accepted with 1.0.0; recheck each release)
+## Other declarations (operator confirms each submission)
 
 - Encryption: No non-exempt encryption. The app uses Apple's system networking and Keychain.
-- Content rights: The app accesses third-party content on servers selected by users. It provides no public catalog. The private review library uses licensed films. Recheck the rights below before each submission.
+- Content rights: The app accesses third-party content on servers selected by users. It provides no public catalog. The private review library uses licensed films. Confirm the rights checks below before attesting.
 - Digital goods and services: Free playback of media from the user's server. No purchases, subscriptions, checkout or offers in the app.
 - EU trader status: The owner selected non-trader for Corrosion. Verify the filing in [App Store Connect](https://developer.apple.com/help/app-store-connect/manage-compliance-information/manage-european-union-digital-services-act-trader-requirements/) under General → App Compliance. The account-wide choice under Business → Agreements affects other apps.
 
-## Age rating (accepted with 1.0.0; recheck each release)
+## Age rating (operator confirms each submission)
 
 Review the content accessible through the app, including the demo library, before accepting Apple's calculated rating. No Kids category.
 

@@ -226,39 +226,53 @@ struct DetailView: View {
     }
 
     private var actions: some View {
+        #if os(iOS)
+        DetailActionLayout { playButton } secondary: { secondaryButtons }
+            .padding(.top, 6)
+        #else
         HStack(spacing: 12) {
-            Button {
-                Task { await Navigation.play(model.item, account: account, session: session, playback: playback) }
-            } label: {
-                Label(model.item.isInProgress ? "Resume" : "Play", systemImage: "play.fill")
-            }
-            .playPillStyle().remotePriority(3)
-            if model.item.isInProgress, model.item.type != .series {
-                Button {
-                    Task { await Navigation.play(model.item, account: account, session: session, playback: playback, fromStart: true) }
-                } label: {
-                    Label("Start Over", systemImage: "arrow.counterclockwise")
-                }
-                .actionPillStyle()
-            }
-            if model.item.type != .series {
-                Button {
-                    Task { await model.toggleWatched() }
-                } label: {
-                    Label(model.item.played ? "Watched" : "Mark as Watched", systemImage: model.item.played ? "checkmark.circle.fill" : "checkmark.circle")
-                }
-                .actionPillStyle()
-                .haptic(.impactSoft, trigger: model.item.played)
-            }
-            Button {
-                Task { await model.toggleFavorite() }
-            } label: {
-                Label("Favorite", systemImage: model.item.isFavorite ? "heart.fill" : "heart")
-            }
-            .actionPillStyle()
-            .haptic(.impactSoft, trigger: model.item.isFavorite)
+            playButton
+            secondaryButtons.actionPillStyle()
         }
         .padding(.top, 6)
+        #endif
+    }
+
+    private var playButton: some View {
+        Button {
+            Task { await Navigation.play(model.item, account: account, session: session, playback: playback) }
+        } label: {
+            Label(model.item.isInProgress ? "Resume" : "Play", systemImage: "play.fill")
+        }
+        .playPillStyle().remotePriority(3)
+    }
+
+    @ViewBuilder
+    private var secondaryButtons: some View {
+        if model.item.isInProgress, model.item.type != .series {
+            Button {
+                Task { await Navigation.play(model.item, account: account, session: session, playback: playback, fromStart: true) }
+            } label: {
+                Label("Start Over", systemImage: "arrow.counterclockwise")
+            }
+            .accessibilityLabel("Start Over")
+        }
+        if model.item.type != .series {
+            Button {
+                Task { await model.toggleWatched() }
+            } label: {
+                Label(model.item.played ? "Watched" : "Mark as Watched", systemImage: model.item.played ? "checkmark.circle.fill" : "checkmark.circle")
+            }
+            .accessibilityLabel(model.item.played ? "Watched" : "Mark as Watched")
+            .haptic(.impactSoft, trigger: model.item.played)
+        }
+        Button {
+            Task { await model.toggleFavorite() }
+        } label: {
+            Label("Favorite", systemImage: model.item.isFavorite ? "heart.fill" : "heart")
+        }
+        .accessibilityLabel("Favorite")
+        .haptic(.impactSoft, trigger: model.item.isFavorite)
     }
 
     @ViewBuilder
@@ -360,3 +374,32 @@ struct SeasonTabStyle: ButtonStyle {
     }
 }
 #endif
+
+/// Prefer labels, then compact secondary controls. Keep Play or Resume readable at every size.
+struct DetailActionLayout<Primary: View, Secondary: View>: View {
+    @ViewBuilder var primary: () -> Primary
+    @ViewBuilder var secondary: () -> Secondary
+
+    var body: some View {
+        ViewThatFits(in: .horizontal) {
+            HStack(spacing: 12) {
+                primary()
+                secondary().actionPillStyle()
+            }
+            compactRow
+            VStack(alignment: .leading, spacing: 12) {
+                primary()
+                HStack(spacing: 12) { secondary().glassIconStyle() }
+            }
+            // At accessibility sizes even a single fixed-size pill may exceed the safe area.
+            ScrollView(.horizontal) { compactRow }
+        }
+    }
+
+    private var compactRow: some View {
+        HStack(spacing: 12) {
+            primary()
+            secondary().glassIconStyle()
+        }
+    }
+}

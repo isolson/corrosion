@@ -149,6 +149,7 @@ public struct RootView: View {
     @State private var playback = PlaybackCoordinator()
     @State private var router: NavigationRouter
     @State private var network: NetworkMonitor
+    @State private var wasBackgrounded = false
     @Environment(\.scenePhase) private var scenePhase
     private let externalInbox: NavigationRouter?
 
@@ -237,9 +238,16 @@ public struct RootView: View {
             router.drain(from: externalInbox)
         }
         .onChange(of: scenePhase) { oldPhase, phase in
+            let shouldRefresh = Self.shouldRefreshOnForeground(
+                wasBackgrounded: &wasBackgrounded,
+                oldPhase: oldPhase,
+                newPhase: phase,
+                isSignedIn: session.account != nil,
+                isPlaying: playback.screen != nil
+            )
             guard phase == .active else { return }
             if let externalInbox { router.drain(from: externalInbox) }
-            if oldPhase == .background, session.account != nil, playback.screen == nil {
+            if shouldRefresh {
                 playback.generation += 1
             }
         }
@@ -260,6 +268,22 @@ public struct RootView: View {
             if session.toast?.text == "You're offline." { session.toast = nil }
             playback.generation += 1
         }
+    }
+
+    static func shouldRefreshOnForeground(
+        wasBackgrounded: inout Bool,
+        oldPhase: ScenePhase,
+        newPhase: ScenePhase,
+        isSignedIn: Bool,
+        isPlaying: Bool
+    ) -> Bool {
+        if oldPhase == .background || newPhase == .background {
+            wasBackgrounded = true
+        }
+        guard newPhase == .active else { return false }
+        let returningFromBackground = wasBackgrounded
+        wasBackgrounded = false
+        return returningFromBackground && isSignedIn && !isPlaying
     }
 }
 

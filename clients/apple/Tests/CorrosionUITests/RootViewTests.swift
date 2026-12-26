@@ -31,6 +31,64 @@ import AppKit
         #expect(host.window === window)
         #endif
     }
+
+    @Test func foregroundRefreshTracksBackgroundAcrossInactiveTransition() {
+        var wasBackgrounded = false
+
+        // Transient .inactive (e.g. Control Center or alert) does not trigger a foreground refresh.
+        #expect(!RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .active, newPhase: .inactive, isSignedIn: true, isPlaying: false
+        ))
+        #expect(!RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .inactive, newPhase: .active, isSignedIn: true, isPlaying: false
+        ))
+        #expect(!wasBackgrounded)
+
+        // iOS/iPadOS/tvOS background -> inactive -> active triggers one refresh and consumes the flag.
+        #expect(!RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .inactive, newPhase: .background, isSignedIn: true, isPlaying: false
+        ))
+        #expect(wasBackgrounded)
+        #expect(!RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .background, newPhase: .inactive, isSignedIn: true, isPlaying: false
+        ))
+        #expect(wasBackgrounded)
+        #expect(RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .inactive, newPhase: .active, isSignedIn: true, isPlaying: false
+        ))
+        #expect(!wasBackgrounded)
+
+        // Subsequent transient .inactive -> .active does not re-trigger.
+        #expect(!RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .active, newPhase: .inactive, isSignedIn: true, isPlaying: false
+        ))
+        #expect(!RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .inactive, newPhase: .active, isSignedIn: true, isPlaying: false
+        ))
+
+        // Direct .background -> .active also refreshes once.
+        #expect(RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .background, newPhase: .active, isSignedIn: true, isPlaying: false
+        ))
+        #expect(!wasBackgrounded)
+
+        // Returning while playing or signed out suppresses refresh and still consumes the flag.
+        #expect(!RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .inactive, newPhase: .background, isSignedIn: true, isPlaying: true
+        ))
+        #expect(!RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .inactive, newPhase: .active, isSignedIn: true, isPlaying: true
+        ))
+        #expect(!wasBackgrounded)
+
+        #expect(!RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .inactive, newPhase: .background, isSignedIn: false, isPlaying: false
+        ))
+        #expect(!RootView.shouldRefreshOnForeground(
+            wasBackgrounded: &wasBackgrounded, oldPhase: .inactive, newPhase: .active, isSignedIn: false, isPlaying: false
+        ))
+        #expect(!wasBackgrounded)
+    }
 }
 
 #if canImport(UIKit)

@@ -17,7 +17,7 @@ The command prints the character count of each `text` block in order. The last c
 | Subtitle | 30 | 26 |
 | Promotional text | 170 | 139 |
 | Keywords | 100 | 93 |
-| Description | 4000 | 2437 |
+| Description | 4000 | 2673 |
 | What's New | 4000 | 44 |
 | Review notes | 4000 | 2703 |
 
@@ -68,6 +68,7 @@ BROWSE
 • Seasons and episodes on each show page.
 • Search across movies, shows and live channels.
 • Resume, Start Over, Watched and Favorite on each title.
+• Recently Added in the Apple TV top row when Corrosion is highlighted.
 
 PLAY
 • The system player plays each file as the server stores it.
@@ -75,12 +76,14 @@ PLAY
 • The next episode can start automatically.
 • Picture in Picture and AirPlay on iPhone and iPad.
 • Playback controls on the Lock Screen and in Control Center.
-• An Up Next widget for the iPhone and iPad Home Screen.
+• Recently Added and Up Next widgets for the iPhone and iPad Home Screen.
 
 LIVE TV
 • If your server has Live TV, watch its channels and see what is on now and next.
 • Apple TV shows a guide as a time grid and a channel picker on the remote.
 • iPhone and iPad change channels with a swipe.
+• On Apple TV, switch to a sharper picture when your server offers one, without stopping the channel.
+• Live TV reconnects after a dropped stream.
 
 PRIVACY
 • You choose your media server. Its administrator manages your account and playback history.

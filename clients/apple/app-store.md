@@ -17,7 +17,7 @@ The command prints the character count of each `text` block in order. The last c
 | Subtitle | 30 | 26 |
 | Promotional text | 170 | 139 |
 | Keywords | 100 | 93 |
-| Description | 4000 | 2673 |
+| Description | 4000 | 2726 |
 | What's New | 4000 | 44 |
 | Review notes | 4000 | 2703 |
 
@@ -68,7 +68,7 @@ BROWSE
 • Seasons and episodes on each show page.
 • Search across movies, shows and live channels.
 • Resume, Start Over, Watched and Favorite on each title.
-• Recently Added in the Apple TV top row when Corrosion is highlighted.
+• See recently added movies and shows on the Apple TV Home Screen when Corrosion is in the top row.
 
 PLAY
 • The system player plays each file as the server stores it.
@@ -76,14 +76,14 @@ PLAY
 • The next episode can start automatically.
 • Picture in Picture and AirPlay on iPhone and iPad.
 • Playback controls on the Lock Screen and in Control Center.
-• Recently Added and Up Next widgets for the iPhone and iPad Home Screen.
+• Recently Added and Up Next widgets for your iPhone and iPad Home Screen.
 
 LIVE TV
 • If your server has Live TV, watch its channels and see what is on now and next.
 • Apple TV shows a guide as a time grid and a channel picker on the remote.
 • iPhone and iPad change channels with a swipe.
-• On Apple TV, switch to a sharper picture when your server offers one, without stopping the channel.
-• Live TV reconnects after a dropped stream.
+• On Apple TV, use Better Picture to switch to a sharper stream when your server provides one, without stopping playback.
+• Automatic reconnection if a live stream drops.
 
 PRIVACY
 • You choose your media server. Its administrator manages your account and playback history.
@@ -117,29 +117,31 @@ tvOS: App Store Connect needs the privacy policy as pasted text for the Apple TV
 
 ## App Privacy
 
-Answer: **Data Not Collected**.
+Answer: **Data Not Collected** (confirm before each submission).
 
-Before each submission, confirm that neither the developer nor partners collect data from public users. The separate demo server is for App Review. The app sends data only to the server that the user chooses. The app has no analytics, advertising or tracking SDK. `Apps/Shared/PrivacyInfo.xcprivacy` declares no tracking and no collected data types.
+Verify that neither the developer nor any partner collects data from public users. The demo server exists only for App Review. The app talks only to the server the user enters, ships no analytics, advertising or tracking SDK, and declares no tracking or collected data types in `Apps/Shared/PrivacyInfo.xcprivacy`.
 
-## Other declarations (operator confirms each submission)
+## Other declarations
 
-- Encryption: No non-exempt encryption. The app uses Apple's system networking and Keychain.
-- Content rights: The app accesses third-party content on servers selected by users. It provides no public catalog. The private review library uses licensed films. Confirm the rights checks below before attesting.
-- Digital goods and services: Free playback of media from the user's server. No purchases, subscriptions, checkout or offers in the app.
-- EU trader status: The owner selected non-trader for Corrosion. Verify the filing in [App Store Connect](https://developer.apple.com/help/app-store-connect/manage-compliance-information/manage-european-union-digital-services-act-trader-requirements/) under General → App Compliance. The account-wide choice under Business → Agreements affects other apps.
+Confirm each declaration before submission:
 
-## Age rating (operator confirms each submission)
+- Encryption: No non-exempt encryption. The app relies on Apple's system networking and Keychain.
+- Content rights: The app plays third-party media only from servers chosen by the user and offers no public catalog. The review server uses open-licensed films; verify the rights notes below before attesting.
+- Digital goods and services: Free playback from the user's server, with no purchases, subscriptions, checkout or offers in the app.
+- EU trader status: Corrosion is declared non-trader. Check the per-app filing in [App Store Connect](https://developer.apple.com/help/app-store-connect/manage-compliance-information/manage-european-union-digital-services-act-trader-requirements/) under General → App Compliance (the account-wide setting under Business → Agreements applies to other apps).
 
-Review the content accessible through the app, including the demo library, before accepting Apple's calculated rating. No Kids category.
+## Age rating
 
-- The app displays media from the selected server. The developer supplies a separate demo library for review.
+Confirm the questionnaire before each submission, accounting for both the app and the review demo library, before accepting Apple's calculated rating. Do not select the Kids category.
+
+- The app shows media from whichever server the user chooses; the developer runs a separate demo library for App Review.
 - Unrestricted web access: **No**. The app opens only the chosen server's sign-in page, and the Privacy Policy and Support links in the system browser.
 - User-generated content, messaging, gambling, contests, purchases: **No**. The app has none.
 - Parental controls: the server administrator sets a rating cap for each account. The app has no control of its own.
 
 ## Review notes
 
-Replace `<REVIEW_HOST>` in App Store Connect only. Use the private sign-in fields for credentials. Never write the password in this repository, an issue or a pull request.
+Replace `<REVIEW_HOST>` in App Store Connect only. Enter credentials in the App Review sign-in fields; never put passwords in this repository, an issue or a pull request.
 
 ```text
 Corrosion is a client for a self-hosted media server. The app ships no media, no channels and no playlists. It sells nothing and has no in-app purchase.
@@ -186,7 +188,7 @@ OTHER SERVERS
 The app also signs in to a server that uses the Jellyfin API, with that server's user name and password. Corrosion has no affiliation with Jellyfin.
 ```
 
-Before attesting to rights, verify end credits in full films and loops, attribution for excerpts, and artwork provenance. See [Elephants Dream](https://orange.blender.org/press/), [Big Buck Bunny](https://peach.blender.org/about/), [Sintel](https://durian.blender.org/sharing/) and [Tears of Steel](https://mango.blender.org/about/).
+Before attesting to content rights, check that full films and loops keep end credits, excerpts carry attribution, and artwork sources are verified. See [Elephants Dream](https://orange.blender.org/press/), [Big Buck Bunny](https://peach.blender.org/about/), [Sintel](https://durian.blender.org/sharing/) and [Tears of Steel](https://mango.blender.org/about/).
 
 ## Screenshots
 

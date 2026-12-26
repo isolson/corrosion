@@ -15,7 +15,7 @@ Run it by hand:
 python3 clients/e2e/harness.py --keep < /dev/null   # prints one JSON line, exits, keeps the folder
 ```
 
-The harness runs `cargo build` first, so it always tests the current server. Pass `--bin PATH` to use another binary without building.
+Before starting the default `target/debug/corrosion`, the harness runs `cargo build --bin corrosion` (sending cargo output to stderr and checking `PATH`, `~/.cargo/bin` and `/opt/homebrew/opt/rustup/bin`). Passing `--bin PATH` to a different binary skips the build. Both client suites still skip when `target/debug/corrosion` does not exist yet, so run `cargo build` once before your first suite run.
 
 A suite starts it as a child process, reads the first stdout line (`baseURL`, `apiKey`, `cookie`, `adminId`, `kidId`, `requestsLog`, …), and closes the child's stdin when done. The `cookie` is the administrator's web session for phone-side calls such as approving a Quick Connect code or minting an app password. `requestsLog` is the server's telemetry JSONL.
 

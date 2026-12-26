@@ -61,7 +61,7 @@ class Harness private constructor(private val process: Process, val info: Harnes
                 .start()
             val reader = Executors.newSingleThreadExecutor()
             val line = try {
-                reader.submit<String?> { p.inputStream.bufferedReader().readLine() }.get(120, TimeUnit.SECONDS)
+                reader.submit<String?> { p.inputStream.bufferedReader().readLine() }.get(600, TimeUnit.SECONDS)
             } catch (e: Exception) {
                 p.destroyForcibly()
                 throw IllegalStateException("harness did not start: ${log.readText().takeLast(2000)}", e)

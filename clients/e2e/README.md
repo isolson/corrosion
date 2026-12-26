@@ -12,9 +12,10 @@ What it creates in a temporary directory:
 Run it by hand:
 
 ```sh
-cargo build
 python3 clients/e2e/harness.py --keep < /dev/null   # prints one JSON line, exits, keeps the folder
 ```
+
+The harness runs `cargo build` first, so it always tests the current server. Pass `--bin PATH` to use another binary without building.
 
 A suite starts it as a child process, reads the first stdout line (`baseURL`, `apiKey`, `cookie`, `adminId`, `kidId`, `requestsLog`, …), and closes the child's stdin when done. The `cookie` is the administrator's web session for phone-side calls such as approving a Quick Connect code or minting an app password. `requestsLog` is the server's telemetry JSONL.
 

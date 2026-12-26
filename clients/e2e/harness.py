@@ -1,9 +1,10 @@
 #!/usr/bin/env python3
 """Boot a real Corrosion server for client end-to-end tests.
 
-Builds a synthetic library (movies, a series, NFOs, artwork, subtitles),
+Rebuilds `target/debug/corrosion` with cargo first, so suites never test a
+stale server; `--bin` with another path skips the build. Builds a synthetic library (movies, a series, NFOs, artwork, subtitles),
 runs a loopback Live TV provider (M3U, XMLTV, logos, MPEG-TS), starts the
-compiled `corrosion` binary with a temporary config, signs in the first
+`corrosion` binary with a temporary config, signs in the first
 administrator through the loopback bootstrap, creates a PG-capped kid, and
 prints one JSON line with everything a client suite needs. It then waits
 until stdin closes or it receives SIGTERM, and removes the temporary files.
@@ -256,13 +257,34 @@ def wait_for(predicate, timeout, what):
     sys.exit(f"harness: timed out waiting for {what}")
 
 
+DEFAULT_BIN = os.path.join(ROOT, "target", "debug", "corrosion")
+
+
+def find_cargo():
+    # GUI-launched tests (Xcode, Android Studio) do not inherit the shell PATH.
+    candidates = [shutil.which("cargo"), os.path.expanduser("~/.cargo/bin/cargo"), "/opt/homebrew/opt/rustup/bin/cargo"]
+    return next((c for c in candidates if c and os.access(c, os.X_OK)), None)
+
+
+def build_server():
+    cargo = find_cargo()
+    if not cargo:
+        sys.exit("harness: cargo not found; install Rust or pass --bin")
+    # rustup's cargo proxy finds rustc through PATH. stdout carries the JSON line, so cargo's output goes to stderr.
+    env = dict(os.environ, PATH=os.pathsep.join([os.path.dirname(cargo), os.environ.get("PATH", "")]))
+    if subprocess.run([cargo, "build", "--quiet", "--bin", "corrosion"], cwd=ROOT, env=env, stdout=sys.stderr).returncode:
+        sys.exit("harness: cargo build failed")
+
+
 def main():
     parser = argparse.ArgumentParser()
-    parser.add_argument("--bin", default=os.path.join(ROOT, "target", "debug", "corrosion"))
+    parser.add_argument("--bin", default=DEFAULT_BIN)
     parser.add_argument("--keep", action="store_true")
     args = parser.parse_args()
+    if os.path.realpath(args.bin) == os.path.realpath(DEFAULT_BIN):
+        build_server()
     if not os.path.exists(args.bin):
-        sys.exit(f"harness: no server binary at {args.bin}; run cargo build")
+        sys.exit(f"harness: no server binary at {args.bin}")
 
     tmp = tempfile.mkdtemp(prefix="corrosion-e2e-")
     lib = os.path.join(tmp, "library")

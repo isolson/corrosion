@@ -93,7 +93,7 @@ Defines required outcomes, hard constraints, and automated verification criteria
 
 - Provide a read-only, strictly redacted local Jellyfin evaluation script (`scripts/audit.py`) covering snapshot schema detection (10.11+ unified vs 10.10 split), WAL refusal, 30-day VOD/Live playback, device/permission/rating/path-match and `MediaStreamInfos` summaries, fail-closed FFmpeg log categorization (VOD vs Live TV), and fast strided per-root `ffprobe` media summaries — verified offline with synthetic fixtures and redaction canaries (`scripts/test_audit.py`).
 - Emit structured, sanitized request telemetry (normalized route, allowlisted client app/device/version including `Swiftfin`, `Infuse`, `Jellyfin Media Player`, `Jellyfin Web`, `Findroid`, `Streamyfin` and first-party/household clients, status, bytes, latency, direct-play rejection reason) with tokens, passwords, API keys, and provider URLs strictly redacted.
-- Build static Linux `x86_64-unknown-linux-musl` binary for deployment behind reverse proxy (e.g., nginx/Caddy on Debian 12).
+- Build static Linux `x86_64-unknown-linux-musl` binary for deployment behind reverse proxy (e.g., nginx/Caddy on Debian 12). Handle `SIGTERM`/`SIGINT` cleanly by closing active Live TV streams, draining in-flight HTTP requests (bounded to 5 seconds), and flushing buffered watch progress to `state.json` before exiting.
 - Maintain offline automated test coverage for every capability:
   - VOD indexing, `.nfo`/artwork/subtitles, byte-range streaming, watch state, parental caps, `jellyfin.db` import.
   - Direct-play `NoCompatibleStream` negotiation (including HEVC on non-HEVC profile) and VOD HLS rejection.

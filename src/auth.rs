@@ -83,6 +83,9 @@ pub struct Db {
     // A web session refresh waits to be written.
     #[serde(skip)]
     pub touched: bool,
+    // Buffered watch progress waits to be written.
+    #[serde(skip)]
+    dirty: bool,
 }
 impl Db {
     pub fn load(path: &PathBuf) -> Self {
@@ -161,23 +164,43 @@ pub fn progress<T>(a: &App, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
     };
     commit(a, due, f)
 }
-fn commit<T>(a: &App, persist: bool, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
+fn write_state(path: &std::path::Path, db: &Db) -> Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
+    let tmp = path.with_extension(id());
+    let mut file = fs::OpenOptions::new()
+        .write(true)
+        .create_new(true)
+        .mode(0o600)
+        .open(&tmp)
+        .map_err(|_| ERR)?;
+    file.write_all(&serde_json::to_vec(db).map_err(|_| ERR)?)
+        .and_then(|_| file.sync_all())
+        .and_then(|_| fs::rename(&tmp, path))
+        .map_err(|_| {
+            let _ = fs::remove_file(&tmp);
+            ERR
+        })
+}
+pub fn flush(a: &App) -> Result<()> {
+    let mut guard = a.db.lock().unwrap();
+    if !guard.dirty && !guard.touched {
+        return Ok(());
+    }
+    write_state(&a.cfg.state, &guard)?;
+    guard.dirty = false;
+    guard.touched = false;
+    Ok(())
+}
+fn commit<T>(a: &App, persist: bool, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
     let mut guard = a.db.lock().unwrap();
     let mut db = guard.clone();
     let res = f(&mut db)?;
     if persist {
-        let tmp = a.cfg.state.with_extension(id());
-        let mut file = fs::OpenOptions::new()
-            .write(true)
-            .create_new(true)
-            .mode(0o600)
-            .open(&tmp)
-            .map_err(|_| ERR)?;
-        file.write_all(&serde_json::to_vec(&db).map_err(|_| ERR)?)
-            .and_then(|_| file.sync_all())
-            .and_then(|_| fs::rename(tmp, &a.cfg.state))
-            .map_err(|_| ERR)?;
+        write_state(&a.cfg.state, &db)?;
+        db.dirty = false;
+        db.touched = false;
+    } else {
+        db.dirty = true;
     }
     if guard.devices.len() > db.devices.len() || guard.users.len() > db.users.len() {
         let api = hash(&a.cfg.api_key);

@@ -1601,3 +1601,84 @@ fn sha256_ids_preserve_lowercase_hex_and_leading_zeroes() {
         "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
     );
 }
+
+#[tokio::test]
+async fn graceful_shutdown_flushes_buffered_progress() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    fs::create_dir_all(&movies).unwrap();
+    fs::write(
+        movies.join("film.mkv"),
+        include_bytes!("../tests/fixtures/dual.mkv"),
+    )
+    .unwrap();
+    fs::write(
+        movies.join("film.nfo"),
+        "<movie><title>Film</title></movie>",
+    )
+    .unwrap();
+    let state = dir.path().join("state.json");
+    let api_key = id();
+    let cfg: Config = serde_json::from_value(json!({
+        "movies": [movies],
+        "shows": [],
+        "state": state,
+        "api_key": api_key,
+    }))
+    .unwrap();
+    let app = Server::new(cfg);
+    app.scan_now();
+
+    let listener = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
+    let base = format!("http://{}", listener.local_addr().unwrap());
+    let (stop_tx, stop_rx) = tokio::sync::oneshot::channel::<()>();
+    let server = tokio::spawn(crate::serve(
+        app.clone(),
+        listener,
+        async move {
+            let _ = stop_rx.await;
+        },
+        Duration::from_secs(2),
+    ));
+
+    let http = Client::builder().no_proxy().build().unwrap();
+    let auth_header = format!(
+        "MediaBrowser Client=\"Roku\", Device=\"Roku\", Version=\"1.2\", Token=\"{api_key}\""
+    );
+    let items: V = http
+        .get(format!("{base}/Items"))
+        .header("authorization", &auth_header)
+        .send()
+        .await
+        .unwrap()
+        .json()
+        .await
+        .unwrap();
+    let item_id = items["Items"][0]["Id"].as_str().unwrap().to_owned();
+    let report = |ticks: u64| {
+        http.post(format!("{base}/Sessions/Playing/Progress"))
+            .header("authorization", &auth_header)
+            .json(&json!({"ItemId": item_id, "PositionTicks": ticks}))
+    };
+
+    // First progress write flushes immediately; the second stays buffered in memory (< 30 s).
+    assert_eq!(report(1_000).send().await.unwrap().status(), 204);
+    assert_eq!(report(987_654).send().await.unwrap().status(), 204);
+    let before = auth::Db::load(&state);
+    assert_eq!(
+        before.users[ADMIN].watch[&item_id]["PlaybackPositionTicks"],
+        1_000
+    );
+
+    let _ = stop_tx.send(());
+    tokio::time::timeout(Duration::from_secs(2), server)
+        .await
+        .unwrap()
+        .unwrap();
+
+    let after = auth::Db::load(&state);
+    assert_eq!(
+        after.users[ADMIN].watch[&item_id]["PlaybackPositionTicks"],
+        987_654
+    );
+}

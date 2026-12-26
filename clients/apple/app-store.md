@@ -18,7 +18,7 @@ The command prints the character count of each `text` block in order. The last c
 | Promotional text | 170 | 139 |
 | Keywords | 100 | 93 |
 | Description | 4000 | 2726 |
-| What's New | 4000 | 44 |
+| What's New | 4000 | 1019 |
 | Review notes | 4000 | 2703 |
 
 Name:
@@ -100,10 +100,15 @@ These three films use CC BY 3.0 (https://creativecommons.org/licenses/by/3.0/).
 Elephants Dream © 2006 Blender Foundation / Netherlands Media Art Institute / www.elephantsdream.org uses CC BY 2.5 (https://creativecommons.org/licenses/by/2.5/).
 ```
 
-What's New (1.0.0):
+What's New (1.0.1):
 
 ```text
-First release for iPhone, iPad and Apple TV.
+• Layered Liquid Glass app icon on iPhone and iPad, with an Apple TV icon that moves with focus.
+• Recently Added now appears in the Apple TV Home Screen top row when Corrosion is highlighted, and as the default iPhone and iPad Home Screen widget. Up Next remains available as a widget. Select any title to open its details.
+• Better Picture on Apple TV Live TV switches to a sharper stream when your server offers one, without stopping the channel, and falls back to the standard picture if it is unavailable.
+• Live TV now reconnects automatically after a dropped stream. On Apple TV, Retry is focused if reconnection fails.
+• On narrower iPhone screens, Play or Resume keeps its label while the other title actions become icons so they fit on one row.
+• Playback and navigation improvements: Resume starts at your saved position more reliably, Up Next shows at most one episode per show, going back after playing an episode returns to that show's season, and Apple TV focuses Play first on the Home screen highlight.
 ```
 
 | Field | Value |

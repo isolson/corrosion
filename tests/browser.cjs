@@ -190,23 +190,52 @@ async function regressions({ browser, origin, state, vodOnly }) {
     });
   const top = (page) => page.locator('[data-ui="search-top"] strong');
 
-  // A tab tap answers at once while the library loads: the pill moves and the old screen dims.
+  // An uncached tab tap answers at once while the library loads: the pill moves and the old screen dims.
+  // Once both Movies and Shows are cached, tapping between them switches immediately without blocking.
   {
     const { page, close } = await open(1000);
     await page.click('[data-tab="Account"]');
     await page.locator('[data-ui="account"]').waitFor();
     let release;
     const gate = new Promise((resolve) => (release = resolve));
-    await page.route(/\/Items\?Recursive=true&SortBy=SortName&/, async (route) => {
+    await page.route(/\/Items\?.*IncludeItemTypes=Series/, async (route) => {
       await gate;
       await route.continue();
     });
-    await page.click('[data-tab="Movie"]');
-    assert.equal(await page.getAttribute('[data-tab="Movie"]', "aria-current"), "page");
+    await page.click('[data-tab="Series"]');
+    assert.equal(await page.getAttribute('[data-tab="Series"]', "aria-current"), "page");
     assert.equal(await page.getAttribute("#stage", "aria-busy"), "true");
     release();
     await page.locator("#browse").waitFor();
     await page.waitForFunction(() => !document.getElementById("stage").hasAttribute("aria-busy"));
+    // Both Movie and Series are now cached: switching back and forth must not wait on the network or dim.
+    let blocked = 0;
+    const blockApi = (u) =>
+      u.pathname === "/Items" ||
+      u.pathname === "/Items/Latest" ||
+      u.pathname === "/UserItems/Resume" ||
+      u.pathname === "/Shows/NextUp";
+    await page.route(blockApi, (route) => {
+      blocked++;
+      return route.abort();
+    });
+    await page.click('[data-tab="Movie"]');
+    assert.equal(await page.getAttribute('[data-tab="Movie"]', "aria-current"), "page");
+    assert.equal(await page.getAttribute("#stage", "aria-busy"), null);
+    await page.locator('#grid [data-ui="card"]').first().waitFor();
+    await page.click('[data-tab="Series"]');
+    assert.equal(await page.getAttribute('[data-tab="Series"]', "aria-current"), "page");
+    assert.equal(await page.getAttribute("#stage", "aria-busy"), null);
+    assert.equal(blocked, 0, "cached Movies <-> Shows tap issued blocking library requests");
+    await page.unroute(blockApi);
+    // A watch-state change marks the home cache dirty: tapping Movies still switches immediately,
+    // while refreshing in the background.
+    const refresh = page.waitForRequest((r) => new URL(r.url()).pathname === "/UserItems/Resume");
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("home-stale")));
+    await page.click('[data-tab="Movie"]');
+    assert.equal(await page.getAttribute('[data-tab="Movie"]', "aria-current"), "page");
+    assert.equal(await page.getAttribute("#stage", "aria-busy"), null);
+    await refresh;
     await close();
   }
 

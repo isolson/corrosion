@@ -693,6 +693,10 @@ h1.logo img {
 .shelf-section {
   margin-top: var(--section);
 }
+#shelves .shelf-section:not(:first-of-type) {
+  content-visibility: auto;
+  contain-intrinsic-size: auto 420px;
+}
 .shelf-title {
   margin: 0 var(--inset);
   font-size: var(--t-shelf);
@@ -2930,6 +2934,9 @@ html[data-vt="back"]::view-transition-group(hero-art) {
     right: 12px;
     width: 48px;
     height: 48px;
+  }
+  #shelves .shelf-section:not(:first-of-type) {
+    contain-intrinsic-size: auto 320px;
   }
   .lockup {
     max-width: none;

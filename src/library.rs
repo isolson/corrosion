@@ -3908,6 +3908,11 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
         types.split(',').collect()
     };
     let latest = p == ["Items", "Latest"];
+    // Library rows group by default. The mixed Home hero opts in across libraries.
+    let grouping = r.get("groupitems");
+    let latest_group = latest
+        && (grouping.eq_ignore_ascii_case("true")
+            || (!parent.is_empty() && !grouping.eq_ignore_ascii_case("false")));
     // A list query value: comma or pipe separated, empty parts dropped.
     let set = |name: &str| {
         let v = r.get(name);
@@ -4412,8 +4417,9 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             at.sort_unstable();
             at.into_iter().map(|i| &all[i]).collect()
         }
-        _ if !types_list.is_empty() && !latest => {
-            if types_list.len() == 1 {
+        _ if !types_list.is_empty() => {
+            let need_episodes = latest_group && types_list.contains(&"Series");
+            if types_list.len() == 1 && !need_episodes {
                 all.of_kind(types_list[0])
                     .iter()
                     .map(|&i| &all[i])
@@ -4421,6 +4427,8 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             } else {
                 let mut at: Vec<usize> = types_list
                     .iter()
+                    .copied()
+                    .chain(need_episodes.then_some("Episode"))
                     .flat_map(|t| all.of_kind(t).iter().copied())
                     .collect();
                 at.sort_unstable();
@@ -4481,10 +4489,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
     }
     let items = ranked.into_iter().map(|(_, i)| i).collect::<Vec<_>>();
     if latest {
-        // Library rows group by default. The mixed Home hero opts in across libraries.
-        let grouping = r.get("groupitems");
-        let group = grouping.eq_ignore_ascii_case("true")
-            || (!parent.is_empty() && !grouping.eq_ignore_ascii_case("false"));
+        let group = latest_group;
         let typed = |kind: &str| {
             types_list.is_empty()
                 || types_list

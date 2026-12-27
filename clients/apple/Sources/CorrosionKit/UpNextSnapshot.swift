@@ -6,6 +6,9 @@ public struct HomeScreenEntry: Codable, Equatable, Hashable, Identifiable, Senda
     public var tab: LibraryTab
     public var title: String
     public var subtitle: String?
+    public var compactSubtitle: String?
+    public var poster: WidgetArtwork?
+    public var still: WidgetArtwork?
     public var progress: Double
     public var posterURL: URL?
     public var detailURL: URL { DeepLink.item(itemId: id).url }
@@ -21,7 +24,7 @@ public struct HomeScreenEntry: Codable, Equatable, Hashable, Identifiable, Senda
         self.accountKey = accountKey
     }
 
-    public init(item: Item, tab: LibraryTab, accountKey: String) {
+    public init(item: Item, tab: LibraryTab, accountKey: String, recent: Bool = false) {
         let primary = item.seriesName ?? item.name
         let detail: String?
         if item.type == .episode {
@@ -34,9 +37,26 @@ public struct HomeScreenEntry: Codable, Equatable, Hashable, Identifiable, Senda
             tab: tab,
             title: primary,
             subtitle: detail,
-            progress: item.progress,
+            progress: recent ? 0 : item.progress,
             accountKey: accountKey
         )
+        poster = item.imageTags["Primary"].map { WidgetArtwork(id: item.id, kind: .primary, tag: $0) }
+        still = item.type == .episode ? poster ?? item.wideArtwork : item.wideArtwork ?? poster
+        var parts = [String]()
+        if let code = item.episodeCode { parts.append(code) }
+        if !recent, item.isInProgress, let total = item.runTimeTicks, total > item.positionTicks {
+            let minutes = Int(((total - item.positionTicks).seconds / 60).rounded(.up))
+            parts.append("\(minutes)m left")
+        } else {
+            if let year = item.productionYear, item.type != .episode { parts.append(String(year)) }
+            if let ticks = item.runTimeTicks, ticks >= 60 * Ticks.perSecond {
+                let minutes = Int((ticks.seconds / 60).rounded())
+                let hours = minutes / 60
+                parts.append([hours > 0 ? "\(hours)h" : nil, minutes % 60 > 0 ? "\(minutes % 60)m" : nil]
+                    .compactMap { $0 }.joined(separator: " "))
+            }
+        }
+        if !parts.isEmpty { compactSubtitle = parts.joined(separator: " · ") }
     }
 
     /// Canonical deep link that resumes playback when tapped in a widget.

@@ -160,6 +160,19 @@ public final class SessionModel {
         }
     }
 
+    #if os(iOS)
+    @ObservationIgnored private lazy var widgetArt = widgetDefaults == nil
+        ? WidgetArtwork.directory.map { WidgetArtworkCache(directory: $0) } : nil
+
+    func refreshWidgetArtwork() {
+        guard let account, let widgetArt else { return }
+        widgetArt.update(client: account.client, accountKey: account.stored.accountKey,
+                         recent: RecentlyAddedStore.load(), next: UpNextSnapshotStore.load().items) {
+            WidgetCenter.shared.reloadAllTimelines()
+        }
+    }
+    #endif
+
     func refreshRecentlyAdded() async {
         guard let current = account else { return }
         do {
@@ -170,6 +183,7 @@ public final class SessionModel {
             TVTopShelfContentProvider.topShelfContentDidChange()
             #elseif os(iOS)
             WidgetCenter.shared.reloadTimelines(ofKind: RecentlyAddedStore.widgetKind)
+            refreshWidgetArtwork()
             #endif
         } catch {
             if !Task.isCancelled, current.client === account?.client, error as? CorrosionError == .unauthorized {
@@ -186,6 +200,7 @@ public final class SessionModel {
         RecentlyAddedStore.clear(defaults: widgetDefaults)
         SpotlightIndexer.clear()
         #if canImport(WidgetKit) && os(iOS)
+        widgetArt?.clear()
         WidgetCenter.shared.reloadAllTimelines()
         #elseif os(tvOS)
         TVTopShelfContentProvider.topShelfContentDidChange()

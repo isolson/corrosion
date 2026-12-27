@@ -10,8 +10,7 @@ extension CorrosionClient {
         var seen = Set<String>()
         let entries = page.items.compactMap { item -> HomeScreenEntry? in
             guard item.type == .movie || item.type == .series, seen.insert(item.id).inserted else { return nil }
-            var entry = HomeScreenEntry(item: item, tab: item.type == .movie ? .movies : .shows, accountKey: accountKey)
-            entry.progress = 0
+            var entry = HomeScreenEntry(item: item, tab: item.type == .movie ? .movies : .shows, accountKey: accountKey, recent: true)
             #if os(tvOS)
             // TVServices fetches public artwork without the app's authenticated transport.
             if baseURL.user == nil, baseURL.password == nil, baseURL.fragment == nil {

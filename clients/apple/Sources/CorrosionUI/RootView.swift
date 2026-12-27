@@ -34,9 +34,9 @@ public final class PlaybackCoordinator {
             trackPendingLiveTeardown(closeTask, unregistering: nil)
         }
     }
-    #if os(macOS)
-    // Keep the first tune serialized too. An abandoned PlaybackInfo reply
-    // still owns a server slot until its lease has been explicitly closed.
+    // Keep the first tune serialized too. A second Select during a slow tune would swap one live
+    // player for another. An abandoned PlaybackInfo reply still owns a server slot until its
+    // lease has been explicitly closed.
     private var presenting = false
     private(set) var cancelled = false
     func beginPresentation() -> Bool {
@@ -47,7 +47,6 @@ public final class PlaybackCoordinator {
     }
     func cancelPresentation() { if presenting { cancelled = true } }
     func endPresentation() { presenting = false }
-    #endif
     /// Bumped when playback ends so lists refresh resume state.
     public var generation = 0
     private var liveTeardowns: [UUID: @MainActor () async -> Void] = [:]
@@ -516,18 +515,14 @@ enum Navigation {
     }
 
     static func tune(_ channel: Item, channels: [Item], account: SessionModel.Account, session: SessionModel, playback: PlaybackCoordinator) async {
-        #if os(macOS)
         guard playback.beginPresentation() else { return }
         defer { playback.endPresentation() }
-        #endif
         do {
             let tune = try await account.client.tune(channel)
-            #if os(macOS)
             if playback.cancelled {
                 await Task { try? await account.client.closeLiveStream(tune.leaseId) }.value
                 return
             }
-            #endif
             guard session.account?.stored.accountKey == account.stored.accountKey else {
                 await Task { try? await account.client.closeLiveStream(tune.leaseId) }.value
                 return

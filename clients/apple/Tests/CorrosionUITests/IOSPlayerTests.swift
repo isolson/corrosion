@@ -202,6 +202,27 @@ import Testing
         #expect(monitor.status.cellularNotice == nil)
     }
 
+    @Test func secondSelectDuringASlowTuneOpensNoSecondPlayer() async throws {
+        let t = ScriptedTransport()
+        t.respond("POST", "/Items/c1/PlaybackInfo", body: #"{"MediaSources":[{"Id":"c1","LiveStreamId":"first","Path":"/fixture"}]}"#)
+        t.delay("POST", "/Items/c1/PlaybackInfo", by: .milliseconds(80))
+        let (session, _, _) = makeSession(t)
+        let auth = try JSONDecoder().decode(AuthResult.self, from: Data(#"{"AccessToken":"tok","User":{"Id":"u1","Name":"Ada"}}"#.utf8))
+        session.complete(auth, server: server)
+        let account = try #require(session.account)
+        let channel = Item(id: "c1", name: "News", type: .tvChannel, number: "7")
+        let playback = PlaybackCoordinator()
+        let select = { @MainActor in await Navigation.tune(channel, channels: [channel], account: account, session: session, playback: playback) }
+        let first = Task { await select() }
+        try await Task.sleep(for: .milliseconds(20))
+        await select()
+        #expect(playback.screen == nil, "The first tune is still running")
+        await first.value
+        await select()
+        #expect(playback.screen?.id == "live-first")
+        #expect(t.calls.filter { $0.contains("PlaybackInfo") }.count == 1)
+    }
+
     @Test func navigationRouterDispatchesTabsSearchItemsAndLiveGating() async throws {
         let t = ScriptedTransport()
         t.respond("GET", "/Items/m7", body: #"{"Id":"m7","Name":"Arrival","Type":"Movie"}"#)

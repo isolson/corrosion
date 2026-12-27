@@ -1412,6 +1412,21 @@ async fn better_picture_opens_beside_the_channel_and_never_ends_it() {
 }
 
 #[tokio::test]
+async fn better_picture_respects_the_source_limit_without_ending_playback() {
+    let (s, _) = site_with(0, |_, _| json!({"playlist_slots": [1]})).await;
+    s.app.live.refresh().await.unwrap();
+    let first = value(tune(&s, "twofeeds")).await["MediaSources"][0].clone();
+    let key = first["LiveStreamId"].as_str().unwrap();
+    let open = json!({"OpenToken": format!("better.{key}")});
+    expect(s.req("POST", "/LiveStreams/Open").json(&open), 429).await;
+    expect(s.public("GET", first["Path"].as_str().unwrap()), 200).await;
+    assert_eq!(
+        s.get("/LiveTv/Status").await["Playlists"],
+        json!([{"Used":1,"Limit":1}])
+    );
+}
+
+#[tokio::test]
 async fn better_picture_needs_a_spare_slot_and_its_own_device() {
     let (s, _) = site(1).await;
     let first = value(tune(&s, "twofeeds")).await["MediaSources"][0].clone();

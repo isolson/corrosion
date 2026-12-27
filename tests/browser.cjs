@@ -230,12 +230,95 @@ async function regressions({ browser, origin, state, vodOnly }) {
     await page.unroute(blockApi);
     // A watch-state change marks the home cache dirty: tapping Movies still switches immediately,
     // while refreshing in the background.
-    const refresh = page.waitForRequest((r) => new URL(r.url()).pathname === "/UserItems/Resume");
+    const refresh = Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/UserItems/Resume"),
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/Items/Latest"),
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/Items" && r.url().includes("IncludeItemTypes=Movie")),
+    ]);
     await page.evaluate(() => document.dispatchEvent(new CustomEvent("home-stale")));
     await page.click('[data-tab="Movie"]');
     assert.equal(await page.getAttribute('[data-tab="Movie"]', "aria-current"), "page");
     assert.equal(await page.getAttribute("#stage", "aria-busy"), null);
     await refresh;
+    await page.waitForTimeout(50);
+    // Toggling sort after home-stale only refetches /Items and must keep the cached tab dirty.
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("home-stale")));
+    await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/Items" && r.url().includes("SortBy=SortName")),
+      page.click('[data-ui="sort"][data-sort="az"]'),
+    ]);
+    await page.waitForFunction(() => document.querySelector("#title")?.textContent === "Movies · A–Z");
+    await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/UserItems/Resume"),
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/Shows/NextUp"),
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/Items" && r.url().includes("IncludeItemTypes=Series")),
+      page.click('[data-tab="Series"]'),
+    ]);
+    await page.waitForTimeout(50);
+    const staleAfterSort = Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/UserItems/Resume"),
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/Items" && r.url().includes("IncludeItemTypes=Movie")),
+    ]);
+    await page.click('[data-tab="Movie"]');
+    assert.equal(await page.getAttribute("#stage", "aria-busy"), null);
+    await staleAfterSort;
+    await page.waitForTimeout(50);
+    // Toggling sort after a library refresh must not stamp a cleared cache entry as fresh.
+    await page.evaluate(() => document.dispatchEvent(new CustomEvent("home-stale", { detail: { library: true } })));
+    await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/Items" && r.url().includes("SortBy=DateCreated")),
+      page.click('[data-ui="sort"][data-sort="recent"]'),
+    ]);
+    await page.waitForFunction(() => document.querySelector("#title")?.textContent === "Recently Added");
+    await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/Items" && r.url().includes("IncludeItemTypes=Series")),
+      page.click('[data-tab="Series"]'),
+    ]);
+    await page.waitForFunction(() => !document.getElementById("stage").hasAttribute("aria-busy"));
+    await Promise.all([
+      page.waitForResponse((r) => new URL(r.url()).pathname === "/UserItems/Resume"),
+      page.click('[data-tab="Movie"]'),
+    ]);
+    await page.waitForFunction(() => !document.getElementById("stage").hasAttribute("aria-busy"));
+    // A late sort response arriving after a tab switch must not overwrite the active tab or cache.
+    let releaseSort;
+    const sortGate = new Promise((resolve) => (releaseSort = resolve));
+    const holdSort = (u) =>
+      u.pathname === "/Items" && u.searchParams.get("IncludeItemTypes") === "Movie" && u.searchParams.get("SortBy") === "SortName";
+    await page.route(holdSort, async (route) => {
+      await sortGate;
+      await route.continue();
+    });
+    const heldSort = page.waitForRequest((r) => holdSort(new URL(r.url())));
+    await page.click('[data-ui="sort"][data-sort="az"]');
+    await heldSort;
+    await page.click('[data-tab="Series"]');
+    assert.equal(await page.getAttribute('[data-tab="Series"]', "aria-current"), "page");
+    const lateSortDone = page.waitForResponse((r) => holdSort(new URL(r.url())));
+    releaseSort();
+    await lateSortDone;
+    await page.unroute(holdSort);
+    await page.waitForTimeout(100);
+    assert.equal(await page.getAttribute('[data-tab="Series"]', "aria-current"), "page");
+    assert.equal(await page.locator("#title").textContent(), "Recently Added");
+    const refetchAz = page.waitForResponse((r) => new URL(r.url()).pathname === "/UserItems/Resume");
+    await page.click('[data-tab="Movie"]');
+    await refetchAz;
+    await close();
+  }
+
+  // Initial render with no featured backdrops must mark #browse as data-bare so shelves clear the fixed nav.
+  {
+    const { page, seen, close } = await open(1000, async (page) => {
+      await page.route("**/Items/Latest?*", (route) => route.fulfill({ json: [] }));
+      await page.route(
+        (u) => u.pathname === "/Items" && u.searchParams.get("IncludeItemTypes") === "Movie,Series",
+        (route) => route.fulfill({ json: { Items: [], TotalRecordCount: 0 } }),
+      );
+    });
+    assert.equal(await page.getAttribute("#hero", "hidden"), "");
+    assert.equal(await page.getAttribute("#browse", "data-bare"), "");
+    assert.deepEqual(seen.errors, []);
     await close();
   }
 

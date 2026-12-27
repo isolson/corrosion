@@ -257,8 +257,8 @@ const shelvesCache = new Map();
 let heroPool = null;
 let latestCache = null;
 let renderedData = null;
-let renderedHeroKey = "";
-let renderedUpNextKey = "";
+let renderedHeroKey = null;
+let renderedUpNextKey = null;
 
 const soft = (p) =>
   p.catch((e) => {
@@ -339,8 +339,8 @@ export function homeNeedsRefresh(tab) {
 }
 export function resetHomeView() {
   renderedData = null;
-  renderedHeroKey = "";
-  renderedUpNextKey = "";
+  renderedHeroKey = null;
+  renderedUpNextKey = null;
 }
 export async function homeData(tab, signal, { resetLetter = true } = {}) {
   const type = tab === "Series" ? "Series" : "Movie";
@@ -529,16 +529,21 @@ function renderShelves(d) {
     }
     const mine = ++seq;
     listing(d.type, v, 0).then((r) => {
-      if (mine !== seq) return;
+      if (mine !== seq || !bar.isConnected) return;
       const next = library(d.type, v, r);
       current.replaceWith(next);
       current = next;
       if (!v.letter) {
+        v.total = r.total;
         const updated = { ...d, sort: v.sort, items: r.items, total: r.total };
-        homeCache.set(d.type, { data: updated, day: dayKey(), sort: v.sort, at: Date.now(), dirty: false });
+        const entry = homeCache.get(d.type);
+        if (entry) {
+          const data = { ...entry.data, sort: v.sort, items: r.items, total: r.total };
+          homeCache.set(d.type, { ...entry, data, sort: v.sort });
+        }
         renderedData = updated;
       }
-    }, fail);
+    }, (e) => bar.isConnected && mine === seq && fail(e));
   });
   const nodes = [bar, current, ...d.genres.map((g) => shelf(g.title, g.items))];
   shelvesCache.set(d.type, { data: d, nodes });
@@ -562,10 +567,10 @@ export function renderHome(d, { animate = false } = {}) {
   const nextHeroKey = heroKey(d.featured);
   const keepHero = renderedHeroKey === nextHeroKey && hero().hidden === !d.featured.length;
   featured = d.featured;
+  $("browse").toggleAttribute("data-bare", !featured.length);
   if (!keepHero) {
     renderedHeroKey = nextHeroKey;
     hero().hidden = !featured.length;
-    $("browse").toggleAttribute("data-bare", !featured.length);
     const dots = hero().querySelector(".dots");
     dots.replaceChildren(
       ...featured.map((f, i) =>

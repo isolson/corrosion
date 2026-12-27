@@ -546,7 +546,7 @@ private func makeDelayedAccount(_ t: DelayedTransport, liveTv: Bool = true) thro
     @Test func homeModelFansOutConcurrentlyAndSkipsNextUpOnMovies() async throws {
         let t = DelayedTransport(delay: .milliseconds(40))
         t.respond("GET", "/Items", body: "{\"Items\":[{\"Id\":\"m1\",\"Name\":\"Alpha\",\"Type\":\"Movie\",\"BackdropImageTags\":[\"b1\"]}],\"TotalRecordCount\":1}")
-        t.respond("GET", "/Items/Latest", body: "[]")
+        t.respond("GET", "/Items/Latest", body: #"[{"Id":"s1","Name":"New Show","Type":"Series","IsFolder":true,"BackdropImageTags":["b2"]}]"#)
         t.respond("GET", "/UserItems/Resume", body: "{\"Items\":[]}")
         t.respond("GET", "/Shows/NextUp", body: "{\"Items\":[]}")
         let account = try makeDelayedAccount(t)
@@ -554,6 +554,10 @@ private func makeDelayedAccount(_ t: DelayedTransport, liveTv: Bool = true) thro
         let moviesModel = HomeModel(tab: .movies, account: account)
         await moviesModel.load()
         #expect(moviesModel.phase == .ready)
+        #expect(moviesModel.hero.first?.id == "s1")
+        let latest = try #require(t.calls.first { $0.hasPrefix("GET /Items/Latest?") }?.removingPercentEncoding)
+        #expect(latest.contains("IncludeItemTypes=Movie,Series"))
+        #expect(latest.contains("GroupItems=true"))
         // 4 concurrent calls on Movies (primary, pool, latest, resume) — NextUp MUST be skipped!
         #expect(t.maxInFlight >= 3)
         #expect(!t.calls.contains(where: { $0.hasPrefix("GET /Shows/NextUp") }))

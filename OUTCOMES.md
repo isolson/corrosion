@@ -69,7 +69,7 @@ Defines required outcomes, hard constraints, and automated verification criteria
 
 ### Web UI boundary and visual target
 - Keep browser assets in `web/`, embedded in the binary. Use HTTP/JSON for app APIs and standard browser redirects for OIDC. Test against local fixtures.
-- Visual fidelity target: match Apple TV app layout, typography, frosted pill nav, full-bleed hero carousel, 16:9 Up Next cards, 2:3 poster rails, spring button physics, focus/hover elevation, and transitions per [docs/apple-tv-ui-spec.md](docs/apple-tv-ui-spec.md). Keep Rust API unchanged for presentation-only edits.
+- Visual fidelity target: match Apple TV app layout, typography, frosted pill nav, full-bleed hero carousel opening on the newest eligible movie or series across both tabs, 16:9 Up Next cards, 2:3 poster rails, spring button physics, focus/hover elevation, and transitions per [docs/apple-tv-ui-spec.md](docs/apple-tv-ui-spec.md). Keep Rust API unchanged for presentation-only edits.
 
 ### Auth & UI outcomes
 - **Phones.** Every screen works on iPhone Duo folded (466×678), iPhone Duo unfolded (890×626), iPhone (390×844) and compact (320×568). That covers sign-in, Connect a TV, Home, Movies and Shows A–Z, Search, detail, player, Live TV, Settings and the admin rows. Screens have no horizontal overflow and no floating chrome over content at rest. Touch targets are at least 44 px. Text is at least 12 px and inputs at least 16 px, and axe-core finds no serious or critical WCAG 2.2 AA violations. With the soft keyboard open (466×298 and 390×414), the focused input stays on screen and uncovered. `tests/browser.cjs` `phones()` checks every case.

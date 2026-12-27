@@ -37,6 +37,14 @@ class HomeComposerTest {
         assertNotEquals(a, HomeComposer.hero(pool, recent, day.plusDays(1)).map { it.id })
     }
 
+    @Test fun newestSeriesOpensEvenOutsideTheSample() {
+        val show = movie("new").copy(type = "Series", isFolder = true)
+        val pool = (1..10).map { movie("m$it") }
+        val slides = HomeComposer.hero(pool, listOf(show, pool.first()), day)
+        assertEquals(show, slides.first())
+        assertEquals(1, slides.count { it.id == show.id })
+    }
+
     @Test fun shuffleMatchesWebPrng() {
         // Same seed and input as web/browse.js shuffle(); pinned so both clients rotate identically.
         val out = HomeComposer.shuffle((0 until 8).toList(), "2026-12-20")

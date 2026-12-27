@@ -228,8 +228,8 @@ class CorrosionApi(
         else q.toList() + ("Fields" to catalogFields)
         return sendAndDecode(CorrosionJson.serializersModule.serializer(), "GET", "/Items", params)
     }
-    suspend fun latest(type: String, limit: Int = 20): List<Item> =
-        get("/Items/Latest", "IncludeItemTypes" to type, "Limit" to "$limit", "Fields" to catalogFields)
+    suspend fun latestTitles(limit: Int = 20): List<Item> =
+        get("/Items/Latest", "IncludeItemTypes" to "Movie,Series", "GroupItems" to "true", "Limit" to "$limit", "Fields" to catalogFields)
     suspend fun resume(): ItemsPage = get("/UserItems/Resume", "Fields" to catalogFields)
     suspend fun nextUp(seriesId: String? = null): ItemsPage =
         if (seriesId == null) get("/Shows/NextUp", "Fields" to catalogFields)

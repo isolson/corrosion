@@ -122,6 +122,12 @@ public final class CorrosionClient: Sendable {
         ])
     }
 
+    public func latestTitles(limit: Int = 20) async throws -> [Item] {
+        try await get("Items/Latest", query: [
+            "IncludeItemTypes": "Movie,Series", "GroupItems": "true", "Limit": String(limit), "Fields": Self.catalogFields,
+        ])
+    }
+
     public func resume() async throws -> [Item] {
         let page: ItemPage = try await get("UserItems/Resume", query: ["Fields": Self.catalogFields])
         return page.items

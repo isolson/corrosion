@@ -51,7 +51,7 @@ object HomeComposer {
      * The newest addition opens the carousel and the second newest sits fourth. At most [size].
      */
     fun hero(pool: List<Item>, recent: List<Item>, date: LocalDate, size: Int = 6): List<Item> {
-        val eligible = pool.filter {
+        val eligible = (pool + recent).distinctBy { it.id }.filter {
             (!it.isFolder || it.type == "Series") && it.backdropTag != null && it.userData.positionTicks == 0L
         }
         val shuffled = shuffle(eligible, dayKey(date))
@@ -174,7 +174,7 @@ suspend fun loadHome(api: CorrosionApi, tab: HomeTab, date: LocalDate, genrePool
     val az = async { api.items("Recursive" to "true", "IncludeItemTypes" to type, "SortBy" to "SortName", "SortOrder" to "Ascending", "Limit" to "60").items }
     val recent = async { api.items("Recursive" to "true", "IncludeItemTypes" to type, "SortBy" to "DateCreated", "SortOrder" to "Descending", "Limit" to "60").items }
     val pool = async { api.items("Recursive" to "true", "IncludeItemTypes" to "Movie,Series", "SortBy" to "SortName", "Limit" to "100").items }
-    val latest = async { api.latest("Movie") }
+    val latest = async { api.latestTitles() }
     val resume = async { api.resume().items }
     val next = async { if (tab == HomeTab.Shows) api.nextUp().items else emptyList() }
     val azItems = az.await()

@@ -4481,9 +4481,10 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
     }
     let items = ranked.into_iter().map(|(_, i)| i).collect::<Vec<_>>();
     if latest {
-        // Group under the series only within a library, as Jellyfin home rows ask.
-        // Unscoped Latest keeps episodes.
-        let group = !parent.is_empty() && !r.get("groupitems").eq_ignore_ascii_case("false");
+        // Library rows group by default. The mixed Home hero opts in across libraries.
+        let grouping = r.get("groupitems");
+        let group = grouping.eq_ignore_ascii_case("true")
+            || (!parent.is_empty() && !grouping.eq_ignore_ascii_case("false"));
         let typed = |kind: &str| {
             types_list.is_empty()
                 || types_list
@@ -4508,6 +4509,10 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 .flatten()
                 .map(|n| &all[n])
                 .filter(|s| allowed(s));
+            // A missing or restricted series cannot stand in for a requested title.
+            if series.is_none() && !types_list.is_empty() && !types_list.contains(&leaf.kind()) {
+                continue;
+            }
             let shown = series.unwrap_or(leaf);
             if seen.insert(&shown.key) {
                 chosen.push(shown);

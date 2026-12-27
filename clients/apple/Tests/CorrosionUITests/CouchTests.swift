@@ -381,7 +381,10 @@ private func gesture(_ fingers: Int, x: Double = 0, y: Double = 0, duration: Dou
             return host.subviewsRecursive().compactMap { $0 as? FocusTarget }.contains { $0.priority >= 0 && $0.enabled }
         }
         try await waitUntil { hasActiveContent() }
-        let movieCallsInitial = transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Movie") }.count
+        func moviePrimaryCalls() -> Int {
+            transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Movie") && $0.contains("SortBy=DateCreated") }.count
+        }
+        let movieCallsInitial = moviePrimaryCalls()
         let tabTargets = host.subviewsRecursive()
             .compactMap { $0 as? FocusTarget }
             .filter { $0.priority == -1 }
@@ -405,7 +408,7 @@ private func gesture(_ fingers: Int, x: Double = 0, y: Double = 0, duration: Dou
         host.layoutSubtreeIfNeeded()
         #expect(remote.page == .movies)
         try await Task.sleep(for: .milliseconds(60))
-        let movieCallsAfterReturn = transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Movie") }.count
+        let movieCallsAfterReturn = moviePrimaryCalls()
         #expect(movieCallsAfterReturn == movieCallsInitial)
 
         // Returning to Shows retries the cancelled load without a generation bump.
@@ -422,7 +425,7 @@ private func gesture(_ fingers: Int, x: Double = 0, y: Double = 0, duration: Dou
         // Bumping playback.generation reloads only the active Movies tab; Shows stays quiet until revisited.
         playback.generation += 1
         try await waitUntil {
-            transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Movie") }.count > movieCallsAfterReturn
+            moviePrimaryCalls() > movieCallsAfterReturn
         }
         #expect(transport.snapshotCalls().filter { $0.contains("IncludeItemTypes=Series") }.count == showCallsBefore)
 

@@ -280,6 +280,12 @@ async function regressions({ browser, origin, state, vodOnly }) {
     let releaseImage;
     const imageGate = new Promise((resolve) => (releaseImage = resolve));
     const mock = await open(width, async (page, seen) => {
+      await page.route("**/Items/Latest?**", (route) => {
+        const q = new URL(route.request().url()).searchParams;
+        const grouped = q.get("IncludeItemTypes") === "Movie,Series" && q.get("GroupItems") === "true";
+        const show = { ...pool[2], Id: "new-series", Name: "New Series" };
+        return route.fulfill({ json: grouped ? [show, pool[0]] : [pool[0]] });
+      });
       await page.route("**/Items/*/Images/**", async (route) => {
         const url = route.request().url();
         seen.images.push(url);
@@ -321,6 +327,7 @@ async function regressions({ browser, origin, state, vodOnly }) {
     }
     await page.evaluate(() => scrollTo(0, 0));
     const dots = await page.locator(".dot").evaluateAll((d) => d.map((x) => x.ariaLabel));
+    assert.equal(dots[0], "Show New Series");
     assert.ok(dots.some((d) => /Movie/.test(d)) && dots.some((d) => /Show/.test(d)), "hero is not mixed: " + dots);
     await page.waitForTimeout(300);
     const widths = (kind) => seen.images.filter((u) => u.includes("/Images/" + kind)).map((u) => u.match(/maxWidth=(\d+)/)[1]);

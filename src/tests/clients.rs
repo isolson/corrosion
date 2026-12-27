@@ -167,12 +167,23 @@ async fn latest_in_a_library_groups_episodes_under_series() {
     let site = Site::new(json!({})).await;
     let s = &site;
     let season = s._dir.path().join("Shows/Drama/Season 1");
-    fs::copy(season.join("episode.mkv"), season.join("Drama S01E02.mkv")).unwrap();
+    let newest = season.join("Drama S01E02.mkv");
+    fs::copy(season.join("episode.mkv"), &newest).unwrap();
+    fs::File::open(newest)
+        .unwrap()
+        .set_modified(std::time::SystemTime::now() + std::time::Duration::from_secs(60))
+        .unwrap();
     s.app.scan_now();
     let shows = view(s, "tvshows").await;
     let movies = view(s, "movies").await;
     for prefix in ["", "/Users/admin"] {
         let latest = |q: String| async move { s.get(&format!("{prefix}/Items/Latest?{q}")).await };
+        let mixed = latest("IncludeItemTypes=Movie,Series&GroupItems=true".into()).await;
+        assert_eq!(mixed.as_array().unwrap().len(), 3);
+        assert_eq!(mixed[0]["Name"], "Drama");
+        assert_eq!(mixed[0]["Type"], "Series");
+        assert_eq!(mixed[1]["Type"], "Movie");
+        assert_eq!(mixed[2]["Type"], "Movie");
         let grouped = latest(format!("ParentId={shows}")).await;
         assert_eq!(names(&grouped), ["Drama"]);
         assert_eq!(grouped[0]["Type"], "Series");
@@ -207,6 +218,8 @@ async fn latest_in_a_library_groups_episodes_under_series() {
     let get = |path: String| value(s.public("GET", &path).header("x-emby-token", &token));
     let films = get(format!("/Items/Latest?ParentId={movies}")).await;
     assert_eq!(names(&films), ["The Film"]);
+    let hero = get("/Items/Latest?IncludeItemTypes=Movie,Series&GroupItems=true".into()).await;
+    assert_eq!(names(&hero), ["The Film"]);
     // The series has no rating, so a capped user gets the episode it may see.
     assert_eq!(
         names(&get(format!("/Items/Latest?ParentId={shows}")).await),

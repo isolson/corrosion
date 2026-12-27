@@ -273,7 +273,7 @@ export async function homeData(tab, signal) {
   const [page, pool, latest, resume, next, random] = await Promise.all([
     listing(type, v, 0, signal),
     api(libraryUrl() + "&SortBy=Random&Seed=" + day + "&IncludeItemTypes=Movie,Series&Limit=100", "GET", undefined, {}, signal),
-    api("/Items/Latest?Limit=20&IncludeItemTypes=Movie", "GET", undefined, {}, signal),
+    api("/Items/Latest?Limit=20&IncludeItemTypes=Movie,Series&GroupItems=true", "GET", undefined, {}, signal),
     api("/UserItems/Resume", "GET", undefined, {}, signal),
     type === "Series" ? api("/Shows/NextUp", "GET", undefined, {}, signal) : null,
     sample(type, day, signal),

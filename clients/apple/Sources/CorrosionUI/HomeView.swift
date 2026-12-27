@@ -52,7 +52,7 @@ final class HomeModel {
             // Skip /Shows/NextUp on the Movies tab where it is unused.
             async let primary = client.items(type: tab.itemType, sortBy: "DateCreated", descending: true, limit: 60)
             async let pool = try? client.items(type: tab.itemType, sortBy: "SortName", limit: 100)
-            async let latest = try? client.latest(type: tab.itemType, limit: 20)
+            async let latest = try? client.latestTitles()
             async let resume = try? client.resume()
             let day = HomeComposer.daySeed()
             let needsSample = genrePool?.day != day

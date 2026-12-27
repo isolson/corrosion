@@ -480,11 +480,16 @@ struct GuideGridView: View {
             onPlay(channel)
             return
         }
+        // A second Select must not stop the preview while it hands over.
+        guard playback.beginPresentation() else { return }
         if preview.tune?.channel.id == channel.id, let tune = await preview.handOff() {
             playback.presentLive(tune, channels: model.channels, client: account.client)
+            playback.endPresentation()
             return
         }
         await preview.stop()
+        // Navigation.tune claims it again at once.
+        playback.endPresentation()
         await Navigation.tune(channel, channels: model.channels, account: account, session: session, playback: playback)
     }
 }

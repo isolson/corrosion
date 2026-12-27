@@ -177,9 +177,12 @@ struct HomeView: View {
     @discardableResult
     private func reload() async -> Bool {
         let loaded = await model.load(
-            isStillActive: { session.account?.stored.accountKey == account.stored.accountKey },
+            isStillActive: { session.account?.client === account.client },
             widgetDefaults: session.widgetDefaults
         )
+        #if os(iOS)
+        if loaded { session.refreshWidgetArtwork() }
+        #endif
         if !Task.isCancelled, let error = model.failure as? CorrosionError, error == .unauthorized { session.report(error) }
         return loaded
     }
@@ -197,7 +200,7 @@ struct HomeView: View {
         case .failed(let message):
             VStack(spacing: Theme.sectionGap) {
                 Spacer(minLength: 120)
-                ErrorRow(text: message) { Task { await model.load() } }
+                ErrorRow(text: message) { Task { await reload() } }
             }
         case .ready:
             LazyVStack(alignment: .leading, spacing: Theme.sectionGap) {

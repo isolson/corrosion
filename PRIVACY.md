@@ -16,7 +16,7 @@ Corrosion saves your sign-in session so you can return to your library. On the w
 
 On Apple devices, Corrosion stores your session in Keychain. Depending on your settings, iCloud may sync sessions, recent server addresses, and usernames across your devices. Handoff can share the current title, its identifier, the server, and your playback position with your other Apple devices.
 
-On supported versions, the Apple TV Home Screen and iPhone or iPad widgets can show up to eight recently added titles. Apple TV loads posters from your server. The Up Next widget can show titles and playback progress. Anyone who can see your Home Screen may see this information.
+On supported versions, the Apple TV Home Screen and iPhone or iPad widgets can show up to eight recently added titles. Apple TV loads posters from your server. On iPhone and iPad, the app caches artwork for both widgets on your device. The Up Next widget can show titles and playback progress. Anyone who can see your Home Screen may see this information.
 
 Recent titles may appear in Spotlight on iPhone, iPad, and Mac. Mac voice search converts speech to text on the device. Only the search text goes to your server.
 

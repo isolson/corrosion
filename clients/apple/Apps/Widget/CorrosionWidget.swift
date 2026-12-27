@@ -1,10 +1,12 @@
 import CorrosionKit
 import SwiftUI
+import UIKit
 import WidgetKit
 
 struct LibraryTimelineEntry: TimelineEntry {
     let date: Date
     let items: [HomeScreenEntry]
+    var images: [String: UIImage] = [:]
 }
 
 struct LibraryProvider: TimelineProvider {
@@ -14,17 +16,35 @@ struct LibraryProvider: TimelineProvider {
 
     func getSnapshot(in context: Context, completion: @escaping (LibraryTimelineEntry) -> Void) {
         let loaded = items
-        completion(LibraryTimelineEntry(date: Date(), items: loaded.isEmpty && context.isPreview ? sampleItems : loaded))
+        completion(entry(loaded.isEmpty && context.isPreview ? sampleItems : loaded, family: context.family))
     }
 
     func getTimeline(in context: Context, completion: @escaping (Timeline<LibraryTimelineEntry>) -> Void) {
         let now = Date()
-        let entry = LibraryTimelineEntry(date: now, items: items)
+        let entry = entry(items, family: context.family)
         let nextRefresh = Calendar.current.date(byAdding: .minute, value: 30, to: now) ?? now.addingTimeInterval(1800)
         completion(Timeline(entries: [entry], policy: .after(nextRefresh)))
     }
 
     let recent: Bool
+
+    private func entry(_ items: [HomeScreenEntry], family: WidgetFamily) -> LibraryTimelineEntry {
+        let count = family == .systemSmall ? 1 : (recent ? 4 : 2) * (family == .systemLarge ? 2 : 1)
+        var result = LibraryTimelineEntry(date: Date(), items: Array(items.prefix(count)))
+        guard let directory = WidgetArtwork.directory else { return result }
+        for item in result.items {
+            let shelf = recent && family != .systemSmall && result.items.count > 1
+            let sources = shelf ? [item.poster ?? item.still] : [item.still, item.poster]
+            for art in sources.compactMap({ $0 }) {
+                let file = art.file(in: directory, accountKey: item.accountKey)
+                if let image = UIImage(contentsOfFile: file.path) {
+                    result.images[item.id] = image
+                    break
+                }
+            }
+        }
+        return result
+    }
 
     private var items: [HomeScreenEntry] {
         recent ? RecentlyAddedStore.load() : UpNextSnapshotStore.load().items
@@ -38,14 +58,15 @@ struct LibraryProvider: TimelineProvider {
             ]
         }
         return [
-            HomeScreenEntry(id: "sample-1", tab: .shows, title: "Severance", subtitle: "S2 E4 · Woe's Hollow", progress: 0.42, accountKey: "sample"),
+            HomeScreenEntry(id: "sample-1", tab: .shows, title: "Severance", subtitle: "S2 E4 · 18m left", progress: 0.42, accountKey: "sample"),
             HomeScreenEntry(id: "sample-2", tab: .movies, title: "Blade Runner 2049", subtitle: "2017 · 2h 44m", progress: 0.65, accountKey: "sample"),
-            HomeScreenEntry(id: "sample-3", tab: .shows, title: "The Bear", subtitle: "S3 E1 · Tomorrow", progress: 0.15, accountKey: "sample"),
+            HomeScreenEntry(id: "sample-3", tab: .shows, title: "The Bear", subtitle: "S3 E1 · 24m left", progress: 0.15, accountKey: "sample"),
         ]
     }
 }
 
 struct LibraryWidgetView: View {
+    @Environment(\.widgetRenderingMode) private var mode
     @Environment(\.widgetFamily) private var family
     var entry: LibraryTimelineEntry
     let recent: Bool
@@ -54,136 +75,144 @@ struct LibraryWidgetView: View {
         recent ? item.detailURL : item.playURL
     }
 
-    private let accent = Color(red: 0.90, green: 0.31, blue: 0.24)
-    private let surface = Color.white.opacity(0.08)
+    private var fullColor: Bool { mode == .fullColor }
+    private var accent: Color { fullColor ? Color(red: 0.95, green: 0.32, blue: 0.24) : .white }
+    private let surface = Color.white.opacity(0.10)
+    private var heading: String { recent ? "Recently Added" : "Up Next" }
+    private var icon: String { recent ? "clock.fill" : "play.circle.fill" }
 
     var body: some View {
         Group {
-            switch family {
-            case .systemSmall:
-                smallView
-            case .systemMedium:
-                mediumView
-            default:
-                largeView
+            if family == .systemSmall, let item = entry.items.first {
+                card(item, small: true)
+                    .widgetURL(destination(item))
+            } else {
+                VStack(alignment: .leading, spacing: 8) {
+                    HStack(spacing: 5) {
+                        Image(systemName: icon).foregroundStyle(accent)
+                        Text(heading).foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.8)
+                    }
+                    .font(.caption.weight(.semibold))
+                    if entry.items.isEmpty {
+                        emptyRow
+                        Spacer(minLength: 0)
+                    } else {
+                        shelf
+                    }
+                    if family == .systemLarge { shortcuts }
+                }
+                .padding(14)
+                .widgetURL(DeepLink.tab(.shows).url)
             }
         }
         .containerBackground(Color(red: 0.055, green: 0.055, blue: 0.067), for: .widget)
     }
 
-    private var smallView: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            header
-            Spacer(minLength: 4)
-            if let first = entry.items.first {
-                Text(first.title)
-                    .font(.headline)
-                    .foregroundStyle(.white)
-                    .lineLimit(2)
-                if let subtitle = first.subtitle {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.68))
-                        .lineLimit(1)
-                }
-                if !recent { progressBar(first.progress) }
-            } else {
-                Text(recent ? "No recent titles" : "Nothing in Up Next")
-                    .font(.subheadline.weight(.medium))
-                    .foregroundStyle(.white.opacity(0.75))
-                Text(recent ? "Open Corrosion to refresh." : "Start watching in Corrosion.")
-                    .font(.caption)
-                    .foregroundStyle(.white.opacity(0.5))
-            }
-        }
-        .widgetURL(entry.items.first.map(destination) ?? DeepLink.tab(.shows).url)
-    }
-
-    private var mediumView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            header
-            if entry.items.isEmpty {
-                emptyRow
-            } else {
-                VStack(spacing: 8) {
-                    ForEach(entry.items.prefix(2)) { item in
-                        itemLinkRow(item)
+    private var shelf: some View {
+        let count = max(1, entry.items.count)
+        let limit = recent ? 4 : 2
+        let columns = family == .systemLarge && count <= limit ? (count + 1) / 2 : min(count, limit)
+        let rows = (entry.items.count + columns - 1) / columns
+        return VStack(spacing: 8) {
+            ForEach(0..<rows, id: \.self) { row in
+                HStack(spacing: 8) {
+                    ForEach(0..<columns, id: \.self) { column in
+                        let index = row * columns + column
+                        if index < entry.items.count {
+                            let item = entry.items[index]
+                            Link(destination: destination(item)) {
+                                card(item, small: false)
+                                    .clipShape(RoundedRectangle(cornerRadius: 11, style: .continuous))
+                            }
+                        } else {
+                            Color.clear
+                        }
                     }
                 }
             }
-            Spacer(minLength: 0)
         }
     }
 
-    private var largeView: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            header
-            if entry.items.isEmpty {
-                emptyRow
-            } else {
-                VStack(spacing: 8) {
-                    ForEach(entry.items.prefix(4)) { item in
-                        itemLinkRow(item)
+    private func artwork(_ image: UIImage) -> some View {
+        Color.clear.overlay {
+            Image(uiImage: image)
+                .resizable()
+                .widgetAccentedRenderingMode(.fullColor)
+                .scaledToFill()
+                .accessibilityHidden(true)
+        }.clipped()
+    }
+
+    private func card(_ item: HomeScreenEntry, small: Bool) -> some View {
+        let image = entry.images[item.id]
+        let poster = recent && !small && entry.items.count > 1
+        let cover = poster && item.poster != nil
+        let subtitle = item.compactSubtitle ?? item.subtitle
+        return ZStack(alignment: .topLeading) {
+            if cover, let image {
+                artwork(image)
+            } else if fullColor, let image {
+                artwork(image)
+                LinearGradient(colors: [.clear, .black.opacity(0.9)], startPoint: .init(x: 0.5, y: 0.3), endPoint: .bottom)
+            } else if image == nil {
+                RoundedRectangle(cornerRadius: 11).fill(surface)
+            }
+            if !cover || image == nil {
+                VStack(alignment: .leading, spacing: small ? 5 : 3) {
+                    if !fullColor, let image {
+                        artwork(image)
+                            .clipShape(RoundedRectangle(cornerRadius: small ? 16 : 8, style: .continuous))
+                    } else {
+                        Spacer(minLength: 0)
                     }
-                }
-            }
-            Spacer(minLength: 0)
-            HStack(spacing: 8) {
-                Link(destination: DeepLink.tab(.live).url) {
-                    Label("Live TV", systemImage: "antenna.radiowaves.left.and.right")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(surface, in: Capsule())
-                }
-                Link(destination: DeepLink.search(query: nil).url) {
-                    Label("Search", systemImage: "magnifyingglass")
-                        .font(.caption.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .frame(maxWidth: .infinity)
-                        .padding(.vertical, 8)
-                        .background(surface, in: Capsule())
-                }
-            }
-        }
-    }
-
-    private var header: some View {
-        HStack(spacing: 6) {
-            Image(systemName: recent ? "clock.fill" : "play.circle.fill")
-                .foregroundStyle(accent)
-            Text(recent ? "Recently Added" : "Up Next")
-                .font(.caption.weight(.semibold))
-                .foregroundStyle(.white.opacity(0.75))
-            Spacer()
-        }
-    }
-
-    private func itemLinkRow(_ item: HomeScreenEntry) -> some View {
-        Link(destination: destination(item)) {
-            VStack(alignment: .leading, spacing: 4) {
-                HStack(alignment: .firstTextBaseline) {
                     Text(item.title)
-                        .font(.subheadline.weight(.semibold))
-                        .foregroundStyle(.white)
-                        .lineLimit(1)
-                    Spacer(minLength: 6)
-                    Image(systemName: recent ? "chevron.right" : "play.fill")
-                        .font(.caption2)
-                        .foregroundStyle(accent)
+                        .font(small ? .headline : .subheadline.weight(.semibold))
+                        .lineLimit(small || image == nil ? 2 : 1)
+                        .minimumScaleFactor(0.82)
+                        .layoutPriority(1)
+                    if !poster, let subtitle {
+                        Text(subtitle)
+                            .font(.caption)
+                            .foregroundStyle(.white.opacity(0.84))
+                            .lineLimit(1)
+                            .minimumScaleFactor(0.8)
+                    }
+                    if !recent && item.progress > 0 { progressBar(item.progress) }
                 }
-                if let subtitle = item.subtitle {
-                    Text(subtitle)
-                        .font(.caption)
-                        .foregroundStyle(.white.opacity(0.65))
-                        .lineLimit(1)
-                }
-                if !recent { progressBar(item.progress) }
+                .foregroundStyle(.white)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
+                .padding(small ? 14 : 8)
             }
-            .padding(.horizontal, 10)
-            .padding(.vertical, 7)
-            .background(surface, in: RoundedRectangle(cornerRadius: 10))
+            if small {
+                Image(systemName: icon)
+                    .font(.body.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .shadow(radius: 3)
+                    .padding(fullColor ? 15 : 21)
+            }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel([small ? heading : nil, item.title, subtitle].compactMap { $0 }.joined(separator: ", "))
+    }
+
+    private var shortcuts: some View {
+        HStack(spacing: 8) {
+            Link(destination: DeepLink.tab(.live).url) {
+                Label("Live TV", systemImage: "antenna.radiowaves.left.and.right")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(surface, in: Capsule())
+            }
+            Link(destination: DeepLink.search(query: nil).url) {
+                Label("Search", systemImage: "magnifyingglass")
+                    .font(.caption.weight(.semibold))
+                    .foregroundStyle(.white)
+                    .frame(maxWidth: .infinity)
+                    .padding(.vertical, 8)
+                    .background(surface, in: Capsule())
+            }
         }
     }
 
@@ -220,6 +249,7 @@ private struct RecentlyAddedWidget: Widget {
         }
         .configurationDisplayName("Recently Added")
         .description("Browse the newest movies and shows in your library.")
+        .contentMarginsDisabled()
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }
@@ -231,6 +261,7 @@ struct CorrosionUpNextWidget: Widget {
         }
         .configurationDisplayName("Up Next")
         .description("Resume movies and episodes right from your Home Screen.")
+        .contentMarginsDisabled()
         .supportedFamilies([.systemSmall, .systemMedium, .systemLarge])
     }
 }

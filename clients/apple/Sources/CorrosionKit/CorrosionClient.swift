@@ -192,7 +192,7 @@ public final class CorrosionClient: Sendable {
 
     // MARK: Artwork
 
-    public enum ImageKind: String, Sendable { case primary = "Primary", backdrop = "Backdrop", thumb = "Thumb", logo = "Logo" }
+    public enum ImageKind: String, Codable, Sendable { case primary = "Primary", backdrop = "Backdrop", thumb = "Thumb", logo = "Logo" }
 
     public func imageURL(itemId: String, kind: ImageKind, tag: String?, maxWidth: Int? = nil, maxHeight: Int? = nil, format: String? = nil) -> URL {
         let resolvedFormat = format ?? (kind == .logo ? "png" : "jpg")
@@ -211,14 +211,8 @@ public final class CorrosionClient: Sendable {
 
     /// Wide art: own backdrop, else the series backdrop, else the Primary image.
     public func backdropURL(_ item: Item, width: Int = 1920) -> URL? {
-        if let tag = item.backdropImageTags.first {
-            return imageURL(itemId: item.id, kind: .backdrop, tag: tag, maxWidth: width)
-        }
-        if let parent = item.parentBackdropItemId ?? item.seriesId, let tag = item.parentBackdropImageTags.first {
-            return imageURL(itemId: parent, kind: .backdrop, tag: tag, maxWidth: width)
-        }
-        if let tag = item.imageTags["Thumb"] {
-            return imageURL(itemId: item.id, kind: .thumb, tag: tag, maxWidth: width)
+        if let art = item.wideArtwork {
+            return imageURL(itemId: art.id, kind: art.kind, tag: art.tag, maxWidth: width)
         }
         return posterURL(item, width: width)
     }

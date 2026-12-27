@@ -58,6 +58,29 @@ import Testing
         #expect(HandoffPayload(userInfo: [:], activityType: Handoff.viewItemActivityType) == nil)
     }
 
+    @Test func widgetCaptionsAndArtworkAdaptToContent() throws {
+        let movie = Item(id: "m", name: "Movie", type: .movie, productionYear: 2010, officialRating: "PG-13",
+                         runTimeTicks: Ticks(seconds: 5880), genres: ["Comedy"], imageTags: ["Primary": "p"],
+                         backdropImageTags: ["wide"], userData: UserData(playbackPositionTicks: Ticks(seconds: 120)))
+        let recent = HomeScreenEntry(item: movie, tab: .movies, accountKey: "a", recent: true)
+        #expect(recent.compactSubtitle == "2010 · 1h 38m")
+        #expect(recent.progress == 0)
+        #expect(recent.poster?.kind == .primary)
+        #expect(recent.still?.kind == .backdrop)
+        #expect(HomeScreenEntry(item: movie, tab: .movies, accountKey: "a").compactSubtitle == "96m left")
+        var episode = Item(id: "ep", name: "Episode", type: .episode, runTimeTicks: Ticks(seconds: 3600),
+                           indexNumber: 4, parentIndexNumber: 2, seriesId: "series", imageTags: ["Primary": "still"],
+                           parentBackdropImageTags: ["parent"], userData: UserData(playbackPositionTicks: Ticks(seconds: 2521)))
+        let next = HomeScreenEntry(item: episode, tab: .shows, accountKey: "a")
+        #expect(next.compactSubtitle == "S2 E4 · 18m left")
+        #expect(next.still?.tag == "still")
+        episode.imageTags = [:]
+        #expect(HomeScreenEntry(item: episode, tab: .shows, accountKey: "a").still?.id == "series")
+        let old = Data(#"{"id":"1","tab":"movies","title":"Old","progress":0,"accountKey":"a"}"#.utf8)
+        let legacy = try JSONDecoder().decode(HomeScreenEntry.self, from: old)
+        #expect(legacy.still == nil && legacy.compactSubtitle == nil)
+    }
+
     @Test func upNextSnapshotStoreIsolatesProfilesOnSameServer() {
         let suite = "corrosion.test.upnext.\(UUID().uuidString)"
         let defaults = UserDefaults(suiteName: suite)!

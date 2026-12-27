@@ -538,6 +538,7 @@ body[data-player] [data-ui="account-entry"] {
 
 /* ---- hero ---- */
 #hero {
+  touch-action: pan-y pinch-zoom;
   position: relative;
   width: 100%;
   height: var(--hero-h);

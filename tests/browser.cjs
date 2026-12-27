@@ -7,6 +7,12 @@ const { tmpdir } = require("node:os");
 const assert = require("node:assert/strict");
 const net = require("node:net");
 
+const swipe = async (page, cdp, [x0, y0], [x1, y1]) => {
+  const at = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
+  await at("touchStart", x0, y0);
+  for (let i = 1; i <= 8; i++) await at("touchMove", x0 + ((x1 - x0) * i) / 8, y0 + ((y1 - y0) * i) / 8);
+  await at("touchEnd");
+};
 
 // ---- Wave 2 UI regressions: Search, A–Z, Load more, BlurHash, hero mix, image widths ----
 const PNG = Buffer.from(
@@ -153,6 +159,7 @@ async function regressions({ browser, origin, state, vodOnly }) {
   const open = async (width, setup, waitUntil = "load") => {
     const context = await browser.newContext({
       viewport: { width, height: 900 },
+      hasTouch: width === 390,
       storageState: state,
     });
     const page = await context.newPage();
@@ -320,6 +327,21 @@ async function regressions({ browser, origin, state, vodOnly }) {
     assert.ok(widths("Backdrop").includes(String(hero)), "hero width " + widths("Backdrop"));
     assert.ok(widths("Primary").every((w) => w === String(poster)) && widths("Primary").length, "poster width " + widths("Primary"));
     assert.ok(seen.images.every((u) => /format=jpg/.test(u) && /tag=/.test(u)));
+    if (width === 390) {
+      const cdp = await page.context().newCDPSession(page);
+      const selected = (i) =>
+        page.waitForFunction((label) => "Show " + document.querySelector("#feature").textContent === label, dots[i]);
+      await selected(0);
+      await swipe(page, cdp, [290, 210], [90, 220]);
+      await selected(1);
+      await swipe(page, cdp, [90, 210], [290, 210]);
+      await selected(0);
+      await swipe(page, cdp, [90, 210], [290, 210]);
+      await selected(dots.length - 1);
+      await swipe(page, cdp, [200, 320], [210, 130]);
+      await page.waitForFunction(() => scrollY > 0);
+      await selected(dots.length - 1);
+    }
     if (width === 1920) {
       // Genre shelves: A to Z, three titles at least, every title in each of its genres, and no shelf opens
       // on a card already shown in the first six of Recently Added, Up Next or an earlier shelf.
@@ -1194,12 +1216,6 @@ async function liveHud({ browser, origin, state, shots }) {
     const { box, img } = r;
     assert.ok(img.left >= box.left && img.right <= box.right && img.top >= box.top && img.bottom <= box.bottom, label + ": logo outside tile " + JSON.stringify(r));
     assert.ok(img.width > 20 && img.height > 5, label + ": logo too small " + JSON.stringify(r));
-  };
-  const swipe = async (page, cdp, [x0, y0], [x1, y1]) => {
-    const at = (type, x, y) => cdp.send("Input.dispatchTouchEvent", { type, touchPoints: type === "touchEnd" ? [] : [{ x, y }] });
-    await at("touchStart", x0, y0);
-    for (let i = 1; i <= 8; i++) await at("touchMove", x0 + ((x1 - x0) * i) / 8, y0 + ((y1 - y0) * i) / 8);
-    await at("touchEnd");
   };
 
   // -- desktop 1920x1080: HUD, drawer, keyboard --

@@ -210,9 +210,30 @@ async fn latest_in_a_library_groups_episodes_under_series() {
         let typed = latest(format!("ParentId={movies}&IncludeItemTypes=Episode")).await;
         assert!(typed.as_array().unwrap().is_empty());
     }
-    // Unscoped Latest still lists episodes.
+    // Unscoped Latest still lists episodes, and typed Latest narrows without dropping grouped series.
     let all = s.get("/Items/Latest").await;
     assert_eq!(all.as_array().unwrap().len(), 4);
+    let mut only_movies = names(&s.get("/Items/Latest?IncludeItemTypes=Movie").await);
+    only_movies.sort();
+    assert_eq!(only_movies, ["Restricted", "The Film"]);
+    assert_eq!(
+        names(
+            &s.get(&format!(
+                "/Items/Latest?ParentId={shows}&IncludeItemTypes=Series"
+            ))
+            .await
+        ),
+        ["Drama"]
+    );
+    assert!(
+        s.get(&format!(
+            "/Items/Latest?ParentId={shows}&IncludeItemTypes=Series&GroupItems=false"
+        ))
+        .await
+        .as_array()
+        .unwrap()
+        .is_empty()
+    );
     // Parental caps still apply.
     let token = kid(s).await;
     let get = |path: String| value(s.public("GET", &path).header("x-emby-token", &token));

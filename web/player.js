@@ -79,11 +79,13 @@ function deviceProfile() {
 
 // ---- progress reporting ----
 function report(event, ticks = Math.floor(video.currentTime * 1e7)) {
-  if (current)
+  if (current) {
+    document.dispatchEvent(new CustomEvent("home-stale"));
     return api("/Sessions/Playing" + event, "POST", {
       ItemId: current,
       PositionTicks: ticks,
     });
+  }
 }
 function startReporting() {
   clearInterval(timer);

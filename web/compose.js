@@ -9,9 +9,10 @@ export const dayKey = (d = new Date()) =>
 // FNV-1a 64 over the key's UTF-8 bytes, and SplitMix64 steps from there. BigInt keeps the 64-bit arithmetic
 // exact, so the numbers match HomeComposer (Swift), Android TV and the server's `SortBy=Random&Seed=`.
 const M64 = (1n << 64n) - 1n;
+const utf8 = new TextEncoder();
 function fnv(key) {
   let s = 0xcbf29ce484222325n;
-  for (const b of new TextEncoder().encode(key)) s = ((s ^ BigInt(b)) * 0x100000001b3n) & M64;
+  for (const b of utf8.encode(key)) s = ((s ^ BigInt(b)) * 0x100000001b3n) & M64;
   return s;
 }
 // One SplitMix64 step: the next state and its output.

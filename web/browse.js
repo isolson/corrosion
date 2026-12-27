@@ -250,32 +250,115 @@ async function listing(type, v, start, signal) {
 // A random sample of the tab's library feeds the genre shelves. It is fetched once per local day and seeded
 // with the day, so every client gets the same 300 titles all day; servers without `Seed` ignore it. A failed
 // fetch keeps the last sample.
+const HOME_TTL = 60_000;
 const samples = new Map();
+const homeCache = new Map();
+const shelvesCache = new Map();
+let heroPool = null;
+let latestCache = null;
+let renderedData = null;
+let renderedHeroKey = null;
+let renderedUpNextKey = null;
+
+const soft = (p) =>
+  p.catch((e) => {
+    if (e?.name === "AbortError" || e?.status === 401) throw e;
+    return null;
+  });
+
+document.addEventListener("home-stale", (e) => {
+  if (e.detail?.library) {
+    homeCache.clear();
+    shelvesCache.clear();
+    samples.clear();
+    shownFirst.clear();
+    fullLists.clear();
+    heroPool = null;
+    latestCache = null;
+    return;
+  }
+  for (const entry of homeCache.values()) entry.dirty = true;
+  latestCache = null;
+});
+
 async function sample(type, day, signal) {
   const kept = samples.get(type);
   if (kept?.day === day) return kept.items;
-  const r = await api(libraryUrl() + "&IncludeItemTypes=" + type + "&SortBy=Random&Seed=" + day + "&Limit=300", "GET", undefined, {}, signal).catch(() => null);
+  const r = await soft(
+    api(libraryUrl() + "&IncludeItemTypes=" + type + "&SortBy=Random&Seed=" + day + "&Limit=300", "GET", undefined, {}, signal),
+  );
   if (!r) return kept?.items || [];
   const items = titles(paged(r));
   samples.set(type, { day, items });
   return items;
 }
+async function fetchHeroPool(day, signal) {
+  if (heroPool?.day === day) return heroPool.items;
+  const r = await soft(
+    api(libraryUrl() + "&SortBy=Random&Seed=" + day + "&IncludeItemTypes=Movie,Series&Limit=100", "GET", undefined, {}, signal),
+  );
+  if (!r) return heroPool?.items || [];
+  const items = paged(r);
+  heroPool = { day, items };
+  return items;
+}
+async function fetchLatest(day, signal) {
+  if (latestCache && latestCache.day === day && Date.now() - latestCache.at < HOME_TTL)
+    return latestCache.items;
+  const r = await soft(
+    api("/Items/Latest?Limit=20&IncludeItemTypes=Movie,Series&GroupItems=true&EnableChapters=false", "GET", undefined, {}, signal),
+  );
+  if (!r) return latestCache?.items || [];
+  const items = paged(r);
+  latestCache = { day, at: Date.now(), items };
+  return items;
+}
 // What sat above the genre shelves when they were first built today, per tab. Kept for the day, as the Apple
 // clients do, so watching a title (which puts it in Up Next) does not move it within its genre row on return.
 const shownFirst = new Map();
-export async function homeData(tab, signal) {
+export function cachedHome(tab) {
+  const type = tab === "Series" ? "Series" : "Movie";
+  const entry = homeCache.get(type);
+  const sort = views.get(type)?.sort || "recent";
+  if (!entry || entry.day !== dayKey() || entry.sort !== sort) return null;
+  const v = views.get(type);
+  if (v) v.letter = "";
+  return entry.data;
+}
+export function homeNeedsRefresh(tab) {
+  const type = tab === "Series" ? "Series" : "Movie";
+  const entry = homeCache.get(type);
+  const sort = views.get(type)?.sort || "recent";
+  return (
+    !entry ||
+    entry.dirty ||
+    entry.day !== dayKey() ||
+    entry.sort !== sort ||
+    Date.now() - entry.at > HOME_TTL
+  );
+}
+export function resetHomeView() {
+  renderedData = null;
+  renderedHeroKey = null;
+  renderedUpNextKey = null;
+}
+export async function homeData(tab, signal, { resetLetter = true } = {}) {
   const type = tab === "Series" ? "Series" : "Movie";
   fullLists.clear();
   // The sort survives a tab visit; a jump letter does not (tapping the tab starts from the top).
-  const v = Object.assign(views.get(type) || { sort: "recent", total: 0 }, { letter: "" });
+  const v = views.get(type) || { sort: "recent", total: 0, letter: "" };
+  if (resetLetter) v.letter = "";
   views.set(type, v);
+  const queryView = { sort: v.sort, total: v.total, letter: "" };
   const day = dayKey();
   const [page, pool, latest, resume, next, random] = await Promise.all([
-    listing(type, v, 0, signal),
-    api(libraryUrl() + "&SortBy=Random&Seed=" + day + "&IncludeItemTypes=Movie,Series&Limit=100", "GET", undefined, {}, signal),
-    api("/Items/Latest?Limit=20&IncludeItemTypes=Movie,Series&GroupItems=true", "GET", undefined, {}, signal),
-    api("/UserItems/Resume", "GET", undefined, {}, signal),
-    type === "Series" ? api("/Shows/NextUp", "GET", undefined, {}, signal) : null,
+    listing(type, queryView, 0, signal),
+    fetchHeroPool(day, signal),
+    fetchLatest(day, signal),
+    soft(api("/UserItems/Resume?EnableChapters=false", "GET", undefined, {}, signal)),
+    type === "Series"
+      ? soft(api("/Shows/NextUp?EnableChapters=false&Limit=50", "GET", undefined, {}, signal))
+      : null,
     sample(type, day, signal),
   ]);
   v.total = page.total;
@@ -287,36 +370,41 @@ export async function homeData(tab, signal) {
         (e) => (e.ParentIndexNumber || 1) > 1 || (e.IndexNumber || 1) > 1,
       )
     : [];
+  const resumeItems = resume ? paged(resume) : [];
+  const resumeIds = new Set(resumeItems.map((i) => i.Id));
   const seen = new Set();
   const upNext = [
-    ...paged(resume),
+    ...resumeItems,
     ...(type === "Series" ? started : []),
   ].filter((i) => i.Type === wanted && !seen.has(i.Id) && seen.add(i.Id));
-  const latestItems = paged(latest);
   const backdropSeen = new Set();
-  const backdrops = [...paged(pool), ...latestItems].filter(
+  const backdrops = [...pool, ...latest].filter(
     (i) =>
       (!i.IsFolder || i.Type === "Series") &&
       i.ImageTags?.Backdrop &&
       !percent(i) &&
+      !resumeIds.has(i.Id) &&
       !backdropSeen.has(i.Id) &&
       backdropSeen.add(i.Id),
   );
-  const featured = pickFeatured(backdrops, latestItems, day);
+  const featured = pickFeatured(backdrops, latest, day);
   // Genre shelves draw on the daily sample plus the first page, and open on titles not shown above them.
   const ids = new Set();
   const source = [...random, ...page.items].filter((i) => !ids.has(i.Id) && ids.add(i.Id));
   if (shownFirst.get(type)?.day !== day) shownFirst.set(type, { day, items: [...featured, ...upNext, ...page.items.slice(0, 6)] });
-  return {
+  const data = {
     tab,
     type,
     view: v,
+    sort: queryView.sort,
     items: page.items,
     total: page.total,
     upNext,
     featured,
     genres: genreShelves(source, day, shownFirst.get(type).items),
   };
+  homeCache.set(type, { data, day, sort: queryView.sort, at: Date.now(), dirty: false });
+  return data;
 }
 
 // ---- render ----
@@ -403,6 +491,7 @@ function library(type, v, d) {
       // An empty page ends the list even if the server's count says otherwise.
       total = next.items.length ? next.total : items.length;
       items = [...items, ...next.items];
+      shelvesCache.delete(type);
       const cards = next.items.map((i) => card(i));
       rail.append(...cards);
       cards[0]?.focus({ preventScroll: true });
@@ -418,11 +507,19 @@ function library(type, v, d) {
   return section;
 }
 function renderShelves(d) {
+  const cached = shelvesCache.get(d.type);
+  const host = $("shelves");
+  if (cached && cached.data === d && !d.view.letter) {
+    if (host.firstChild !== cached.nodes[0] || host.childElementCount !== cached.nodes.length)
+      host.replaceChildren(...cached.nodes);
+    return;
+  }
   const v = d.view;
   let current = library(d.type, v, d),
     seq = 0;
   const bar = toolbar(v, (change) => {
     Object.assign(v, change);
+    shelvesCache.delete(d.type);
     // Repaint in place: the buttons and the focused letter stay, only the shelf changes.
     for (const b of bar.querySelectorAll("[data-ui=sort]")) b.setAttribute("aria-pressed", b.dataset.sort === v.sort);
     for (const o of bar.querySelectorAll("[data-ui=az]")) {
@@ -432,52 +529,110 @@ function renderShelves(d) {
     }
     const mine = ++seq;
     listing(d.type, v, 0).then((r) => {
-      if (mine !== seq) return;
+      if (mine !== seq || !bar.isConnected) return;
       const next = library(d.type, v, r);
       current.replaceWith(next);
       current = next;
-    }, fail);
+      if (!v.letter) {
+        v.total = r.total;
+        const updated = { ...d, sort: v.sort, items: r.items, total: r.total };
+        const entry = homeCache.get(d.type);
+        if (entry) {
+          const data = { ...entry.data, sort: v.sort, items: r.items, total: r.total };
+          homeCache.set(d.type, { ...entry, data, sort: v.sort });
+        }
+        renderedData = updated;
+      }
+    }, (e) => bar.isConnected && mine === seq && fail(e));
   });
-  $("shelves").replaceChildren(bar, current, ...d.genres.map((g) => shelf(g.title, g.items)));
+  const nodes = [bar, current, ...d.genres.map((g) => shelf(g.title, g.items))];
+  shelvesCache.set(d.type, { data: d, nodes });
+  host.replaceChildren(...nodes);
 }
-export function renderHome(d) {
+const heroKey = (list) =>
+  list.map((f) => f.Id + ":" + (f.ImageTags?.Backdrop || "") + ":" + (f.UserData?.PlaybackPositionTicks ? 1 : 0)).join(",");
+const upNextKey = (list) =>
+  list.map((i) => i.Id + ":" + (i.UserData?.PlaybackPositionTicks || 0)).join(",");
+const homeSignature = (d) =>
+  JSON.stringify([
+    d.type,
+    d.sort,
+    d.total,
+    heroKey(d.featured),
+    upNextKey(d.upNext),
+    d.items.map((i) => i.Id),
+    d.genres.map((g) => [g.title, g.items.map((i) => i.Id)]),
+  ]);
+export function renderHome(d, { animate = false } = {}) {
+  const nextHeroKey = heroKey(d.featured);
+  const keepHero = renderedHeroKey === nextHeroKey && hero().hidden === !d.featured.length;
   featured = d.featured;
-  hero().hidden = !featured.length;
   $("browse").toggleAttribute("data-bare", !featured.length);
-  const dots = hero().querySelector(".dots");
-  dots.replaceChildren(
-    ...featured.map((f, i) =>
-      h("button", {
-        class: "dot",
-        "aria-label": "Show " + f.Name,
-        role: "tab",
-        onclick: () => showcase(i),
-      }),
-    ),
-  );
-  $("prev").hidden = $("next").hidden = dots.hidden = featured.length < 2;
-  const stack = hero().querySelector(".hero-art");
-  stack.classList.add("instant");
-  for (const img of layers()) {
-    img.removeAttribute("data-on");
-    img.removeAttribute("src");
+  if (!keepHero) {
+    renderedHeroKey = nextHeroKey;
+    hero().hidden = !featured.length;
+    const dots = hero().querySelector(".dots");
+    dots.replaceChildren(
+      ...featured.map((f, i) =>
+        h("button", {
+          class: "dot",
+          "aria-label": "Show " + f.Name,
+          role: "tab",
+          onclick: () => showcase(i),
+        }),
+      ),
+    );
+    $("prev").hidden = $("next").hidden = dots.hidden = featured.length < 2;
+    const stack = hero().querySelector(".hero-art");
+    stack.classList.add("instant");
+    for (const img of layers()) {
+      img.removeAttribute("data-on");
+      img.removeAttribute("src");
+    }
+    shown++;
+    // The first slide appears without a crossfade; re-enable transitions once it has painted.
+    Promise.resolve(featured.length && showcase(0, false)).then(() =>
+      requestAnimationFrame(() =>
+        requestAnimationFrame(() => stack.classList.remove("instant")),
+      ),
+    );
+    auto();
   }
-  shown++;
-  // The first slide appears without a crossfade; re-enable transitions once it has painted.
-  Promise.resolve(featured.length && showcase(0, false)).then(() =>
-    requestAnimationFrame(() =>
-      requestAnimationFrame(() => stack.classList.remove("instant")),
-    ),
-  );
-  auto();
+  const nextUpKey = upNextKey(d.upNext);
   const rail = $("continue");
-  rail.replaceChildren(
-    ...d.upNext.map((i) =>
-      card(i, { wide: true, onclick: (item) => play(item) }),
-    ),
-  );
-  rail.dataset.group = "h";
-  $("resume").hidden = !d.upNext.length;
+  if (renderedUpNextKey !== nextUpKey || $("resume").hidden !== !d.upNext.length) {
+    renderedUpNextKey = nextUpKey;
+    rail.replaceChildren(
+      ...d.upNext.map((i) =>
+        card(i, { wide: true, onclick: (item) => play(item) }),
+      ),
+    );
+    rail.dataset.group = "h";
+    $("resume").hidden = !d.upNext.length;
+  }
   renderShelves(d);
+  if (animate && motionOK()) {
+    const target = $("shelves");
+    target.getAnimations().forEach((a) => a.cancel());
+    target.animate(
+      [
+        { opacity: 0.25, transform: "translateY(6px)" },
+        { opacity: 1, transform: "none" },
+      ],
+      { duration: 150, easing: "cubic-bezier(.2,.8,.2,1)" },
+    );
+  }
+  renderedData = d;
   document.querySelector("[data-ui=skeleton]")?.remove();
+}
+export function updateHome(fresh) {
+  const v = views.get(fresh.type);
+  if (v && (v.letter || v.sort !== fresh.sort)) return;
+  if (renderedData && homeSignature(renderedData) === homeSignature(fresh)) {
+    const dom = shelvesCache.get(fresh.type);
+    if (dom && dom.data === renderedData) dom.data = fresh;
+    renderedData = fresh;
+    return;
+  }
+  renderHome(fresh);
 }

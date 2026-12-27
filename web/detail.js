@@ -74,6 +74,7 @@ function toggleButton(item, { path, key, on: onLabel, off: offLabel, glyph }) {
       next ? "POST" : "DELETE",
     );
     item.UserData[key] = next;
+    document.dispatchEvent(new CustomEvent("home-stale"));
     paint();
   });
   return btn;

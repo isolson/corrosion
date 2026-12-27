@@ -437,4 +437,12 @@ busy(
   "Guide refreshed.",
   "Couldn't refresh the guide.",
 );
-busy($("scan"), () => api("/Library/Refresh", "POST"), "Library refreshed.", "Couldn't refresh the library.");
+busy(
+  $("scan"),
+  async () => {
+    await api("/Library/Refresh", "POST");
+    document.dispatchEvent(new CustomEvent("home-stale", { detail: { library: true } }));
+  },
+  "Library refreshed.",
+  "Couldn't refresh the library.",
+);

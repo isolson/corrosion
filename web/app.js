@@ -1,6 +1,6 @@
 import { $, api, message, session } from "./api.js";
 import { errorState, initFx, skipTransition, transition } from "./ui.js";
-import { homeData, renderHome } from "./browse.js";
+import { cachedHome, homeData, homeNeedsRefresh, renderHome, resetHomeView, updateHome } from "./browse.js";
 import { detailData, renderDetail } from "./detail.js";
 import { accountData, renderAccount, renderAdmin, setupOpen, showSetup, signIn } from "./account.js";
 import { closeInvite, connectData, connectLink, leaveConnect, renderConnect } from "./connect.js";
@@ -101,6 +101,7 @@ function setTab(t, remember = true) {
 window.addEventListener("resize", () => indicator(true));
 
 function libraryError(t) {
+  resetHomeView();
   $("hero").hidden = $("resume").hidden = true;
   document.querySelector("[data-ui=skeleton]")?.remove();
   $("browse").setAttribute("data-bare", "");
@@ -117,12 +118,49 @@ function cancelNav() {
 async function navigate(t) {
   const g = ++gen;
   const hadTab = placed;
+  const [load, render, view] = LOADERS[t];
+  const fromOverlay = !views.detail.hidden || !views.connect.hidden || !views.search.hidden || !views.admin.hidden;
+  const sameBrowse = !fromOverlay && view === "browse" && current() === "browse" && hadTab;
+  const cached = view === "browse" ? cachedHome(t) : null;
   cancelNav();
   navAbort = new AbortController();
   const { signal } = navAbort;
   // Highlight optimistically so the pill moves right away; commit `tab` only on render.
   setTab(t, false);
-  const [load, render, view] = LOADERS[t];
+  const finish = async (data) => {
+    leaveConnect();
+    leaveSearch();
+    closeInvite();
+    returnTo = null;
+    if (location.hash) history.replaceState(null, "", location.pathname);
+    const animateShelves = sameBrowse && tab !== t;
+    const apply = () => {
+      if (g !== gen) return;
+      tab = t;
+      if (data) render(data, animateShelves ? { animate: true } : undefined);
+      else libraryError(t);
+      show(view);
+      window.scrollTo(0, 0);
+    };
+    // Switching Movies ↔ Shows inside #browse swaps shelves directly without a full-root
+    // view transition snapshot, keeping the hero steady and the nav pill responsive.
+    if (sameBrowse) apply();
+    else await transition(apply, fromOverlay ? "back" : "tab");
+    // Re-measure after the transition: the pill must not keep a position captured mid-transition.
+    if (g === gen && !sameBrowse) indicator(true);
+  };
+  if (cached) {
+    await finish(cached);
+    if (g === gen && homeNeedsRefresh(t)) {
+      load(t, signal, { resetLetter: false })
+        .then((fresh) => {
+          if (g !== gen || !fresh) return;
+          if (current() === "browse" && tab === t) updateHome(fresh);
+        })
+        .catch(() => {});
+    }
+    return;
+  }
   $("stage").setAttribute("aria-busy", "true");
   let data = null;
   try {
@@ -138,25 +176,7 @@ async function navigate(t) {
     if (navAbort?.signal === signal) $("stage").removeAttribute("aria-busy");
   }
   if (g !== gen) return;
-  const fromOverlay = !views.detail.hidden || !views.connect.hidden || !views.search.hidden || !views.admin.hidden;
-  leaveConnect();
-  leaveSearch();
-  closeInvite();
-  returnTo = null;
-  if (location.hash) history.replaceState(null, "", location.pathname);
-  await transition(
-    () => {
-      if (g !== gen) return;
-      tab = t;
-      if (data) render(data);
-      else libraryError(t);
-      show(view);
-      window.scrollTo(0, 0);
-    },
-    fromOverlay ? "back" : "tab",
-  );
-  // Re-measure after the transition: the pill must not keep a position captured mid-transition.
-  if (g === gen) indicator(true);
+  await finish(data);
 }
 
 async function openItem(id, el, push = true) {

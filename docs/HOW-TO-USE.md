@@ -29,6 +29,8 @@ Guidance for agents deploying and operating Corrosion over operator-provided SSH
 
 ### Automatic scans and genre rules
 
+The web app reuses Movies and Shows for one minute. After an automatic scan, revisit the tab after a minute or reload the page to see new titles immediately. A manual library refresh in the same browser tab clears both cached lists.
+
 Both settings are optional. Add either or both to the server configuration.
 
 ```json

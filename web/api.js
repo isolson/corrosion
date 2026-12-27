@@ -20,6 +20,7 @@ async function api(path, method = "GET", data, headers = {}, signal) {
       ...headers,
     },
     body: JSON.stringify(data),
+    priority: "high",
     signal,
   });
   if (!res.ok) {

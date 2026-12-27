@@ -31,6 +31,7 @@ enum ExternalDisplayNotification {
 @MainActor @Observable
 final class CouchRemote {
     enum Page: String, CaseIterable { case movies = "Movies", shows = "Shows", live = "Live TV", search = "Search", settings = "Settings" }
+    var homePage = Page.movies
     var page = Page.movies
     var visited: Set<Page> = [.movies]
     var homeID = UUID()
@@ -276,10 +277,10 @@ final class CouchRemote {
         }
         if player?(action) == true { return }
         switch action {
-        case .home: navigate(.movies, reset: true)
+        case .home: navigate(homePage, reset: true)
         case .back:
             if clearFilter?() == true || pop?() == true { return }
-            navigate(.movies)
+            navigate(homePage)
         case .voiceSearch, .keyboard, .search:
             if page != .live { navigate(.search, reset: page == .search && pop?() == true) }
             input(action)

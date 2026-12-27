@@ -65,12 +65,18 @@ impl Site {
             "1\n00:00:01,000 --> 00:00:02,000\nTest",
         )
         .unwrap();
-        cfg["movies"] = json!([movies]);
-        cfg["shows"] = json!([dir.path().join("Shows")]);
+        if cfg.get("movies").is_none() {
+            cfg["movies"] = json!([movies]);
+        }
+        if cfg.get("shows").is_none() {
+            cfg["shows"] = json!([dir.path().join("Shows")]);
+        }
         cfg["state"] = json!(dir.path().join("store"));
         cfg["api_key"] = json!(id());
         let app = Server::new(serde_json::from_value(cfg).unwrap());
-        app.scan_now();
+        if !app.cfg.live_only() {
+            app.scan_now();
+        }
         let base = serve(app.clone().router()).await;
         Self {
             _dir: dir,

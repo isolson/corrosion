@@ -96,7 +96,19 @@ struct Config {
     _oidc: Option<()>,
 }
 impl Config {
+    fn live_only(&self) -> bool {
+        #[cfg(feature = "live-tv")]
+        return self.movies.is_empty() && self.shows.is_empty() && !self.tuner.playlists.is_empty();
+        #[cfg(not(feature = "live-tv"))]
+        false
+    }
     fn validate(&self) -> std::result::Result<(), String> {
+        #[cfg(feature = "live-tv")]
+        if !self.tuner.playlist_slots.is_empty()
+            && self.tuner.playlist_slots.len() != self.tuner.playlists.len()
+        {
+            return Err("provide one playlist_slots entry per playlist".into());
+        }
         for app_id in &self.apple_app_ids {
             if !is_valid_apple_app_id(app_id) {
                 return Err("invalid apple_app_ids entry".into());
@@ -265,14 +277,17 @@ impl Server {
         );
         let db = auth::Db::load(&cfg.state);
         #[cfg(feature = "live-tv")]
-        let live = live::Live::new(&cfg.tuner);
+        let live = live::Live::new(&cfg.tuner, cfg.live_only());
         #[cfg(feature = "live-tv")]
-        // A hand-edited value outside the range the endpoint accepts is ignored.
-        if let Some(slots) = db.tuner_slots.filter(|n| (1..=16).contains(n)) {
+        if let Some(slots) = db.tuner_slots {
             live.set_slots(slots)
         }
         // Start from the persisted index; probe and NFO caches stream only during scans.
-        let mut items = library::load_items(&cfg);
+        let mut items = if cfg.live_only() {
+            vec![]
+        } else {
+            library::load_items(&cfg)
+        };
         if let Some(rules) = &cfg.genre_rules {
             rules.apply(&mut items);
         }
@@ -360,6 +375,9 @@ impl Server {
     }
     // Wait for any scan in progress, then run another.
     async fn rescan(self: &App) -> Result<()> {
+        if self.cfg.live_only() {
+            return Ok(());
+        }
         let guard = self.refresh.clone().lock_owned().await;
         self.spawn_scan(guard).await.map_err(|_| ERR)
     }
@@ -542,10 +560,12 @@ async fn serve(
     shutdown: impl std::future::Future<Output = ()> + Send + 'static,
     drain: Duration,
 ) {
-    let guard = app.refresh.clone().lock_owned().await;
-    app.spawn_scan(guard);
+    if !app.cfg.live_only() {
+        let guard = app.refresh.clone().lock_owned().await;
+        app.spawn_scan(guard);
+    }
     let seconds = app.cfg.scan_interval_seconds;
-    let periodic = (seconds > 0).then(|| {
+    let periodic = (!app.cfg.live_only() && seconds > 0).then(|| {
         tokio::spawn(periodic_scan(
             Arc::downgrade(&app),
             Duration::from_secs(seconds.into()),

@@ -64,6 +64,16 @@ async fn upstream(State(m): State<Arc<Mock>>, req: Request) -> Response {
         *count
     };
     match path {
+        "/scale" | "/second" => {
+            if path=="/second" && hit==2 {return Code::BAD_GATEWAY.into_response()}
+            let base=m.base.lock().unwrap();
+            let mut text=String::from("#EXTM3U\n");
+            let count=if path=="/second"{2}else{200};
+            for i in 0..count {
+                text.push_str(&format!("#EXTINF:-1 tvg-id=\"{i}\",{path}-{i}-{hit}\n{base}/feed?channel={i}\n"));
+            }
+            text.into_response()
+        }
         "/list" => {
             let mut text = "#EXTM3U\n".to_owned();
             for name in [
@@ -313,6 +323,12 @@ async fn upstream(State(m): State<Arc<Mock>>, req: Request) -> Response {
         // A provider restart first replays an old segment before fresh media arrives.
         "/reused" => media().repeat(hit.saturating_sub(1).max(1)).into_response(),
         "/ts" | "/chunk" => media().into_response(),
+        "/feed" => {
+            let mut next=media();
+            shift(&mut next,90_000);
+            let first=[media(),next].concat();
+            Body::from_stream(futures_util::stream::once(async move {Ok::<_,std::io::Error>(Bytes::from(first))}).chain(futures_util::stream::pending())).into_response()
+        }
         "/stall" => Body::from_stream(
             futures_util::stream::once(async { Ok::<_, std::io::Error>(Bytes::from(media())) })
                 .chain(futures_util::stream::pending()),
@@ -1396,6 +1412,21 @@ async fn better_picture_opens_beside_the_channel_and_never_ends_it() {
 }
 
 #[tokio::test]
+async fn better_picture_respects_the_source_limit_without_ending_playback() {
+    let (s, _) = site_with(0, |_, _| json!({"playlist_slots": [1]})).await;
+    s.app.live.refresh().await.unwrap();
+    let first = value(tune(&s, "twofeeds")).await["MediaSources"][0].clone();
+    let key = first["LiveStreamId"].as_str().unwrap();
+    let open = json!({"OpenToken": format!("better.{key}")});
+    expect(s.req("POST", "/LiveStreams/Open").json(&open), 429).await;
+    expect(s.public("GET", first["Path"].as_str().unwrap()), 200).await;
+    assert_eq!(
+        s.get("/LiveTv/Status").await["Playlists"],
+        json!([{"Used":1,"Limit":1}])
+    );
+}
+
+#[tokio::test]
 async fn better_picture_needs_a_spare_slot_and_its_own_device() {
     let (s, _) = site(1).await;
     let first = value(tune(&s, "twofeeds")).await["MediaSources"][0].clone();
@@ -1434,7 +1465,7 @@ async fn admin_changes_slots_at_run_time_without_ending_streams() {
     let (s, _) = site(2).await;
     let (viewer, third) = (device(&s).await, device(&s).await);
     let set = |n: V| s.req("POST", "/account/tuner").json(&json!({ "slots": n }));
-    for bad in [json!(0), json!(17), json!("2"), json!(null)] {
+    for bad in [json!(-1), json!(1.5), json!("2"), json!(null)] {
         expect(set(bad), 400).await;
     }
     // Native sessions, even the admin's, and other users may not change it.
@@ -1487,10 +1518,9 @@ async fn admin_changes_slots_at_run_time_without_ending_streams() {
     );
     assert_eq!(restarted.live.slot_limit(), 3);
     drop(restarted);
-    // An out-of-range stored value falls back to the configured slots.
-    let mut state: V = serde_json::from_slice(&fs::read(&s.app.cfg.state).unwrap()).unwrap();
-    state["tuner_slots"] = json!(0);
-    fs::write(&s.app.cfg.state, state.to_string()).unwrap();
+    value(set(json!(200))).await;
+    assert_eq!(s.app.live.slot_limit(), 200);
+    value(set(json!(0))).await;
     let restarted = Server::new(
         serde_json::from_value(json!({
             "state": s.app.cfg.state,
@@ -1499,7 +1529,7 @@ async fn admin_changes_slots_at_run_time_without_ending_streams() {
         }))
         .unwrap(),
     );
-    assert_eq!(restarted.live.slot_limit(), 2);
+    assert_eq!(restarted.live.slot_limit(), 0);
 }
 
 #[tokio::test]
@@ -2202,4 +2232,116 @@ async fn graceful_shutdown_closes_live_direct_stream_promptly() {
     })
     .await
     .unwrap();
+}
+
+#[tokio::test]
+async fn live_only_jellyfin_discovery_and_200_uncapped_channels() {
+    let m = Arc::new(Mock::default());
+    let base = serve(Router::new().fallback(upstream).with_state(m.clone())).await;
+    *m.base.lock().unwrap() = base.clone();
+    let s=Site::new(json!({"movies":[],"shows":[],"tuner":{"playlists":[format!("{base}/scale")],"idle_ms":30000,"deadline_ms":15000}})).await;
+    s.app.live.refresh().await.unwrap();
+    assert_eq!(s.get("/Users/Me").await["Policy"]["LiveOnly"], true);
+    let views = s.get("/UserViews").await;
+    assert_eq!(views["TotalRecordCount"], 1);
+    assert_eq!(views["Items"][0]["CollectionType"], "livetv");
+    let folder = views["Items"][0]["Id"].as_str().unwrap();
+    assert_eq!(s.get("/Users/admin/Views").await, views);
+    assert_eq!(
+        s.get(&format!("/Items?ParentId={folder}")).await["TotalRecordCount"],
+        200
+    );
+    let leases = futures_util::stream::iter(0..200)
+        .map(|i| value(tune(&s, &i.to_string())))
+        .buffer_unordered(16)
+        .collect::<Vec<_>>()
+        .await;
+    let status = s.get("/LiveTv/Status").await;
+    assert_eq!(status["Used"], 200);
+    assert_eq!(status["Limit"], 0);
+    assert_eq!(m.hits.lock().unwrap()["/feed"], 200);
+    // The TS segmenter repeats PAT/PMT at cuts. Compare every video packet
+    // (PID 256 in blue.ts) byte-for-byte, excluding those transport tables.
+    fn video(bytes: &[u8]) -> Vec<[u8; 188]> {
+        let (packets, tail) = bytes.as_chunks::<188>();
+        assert!(tail.is_empty());
+        packets
+            .iter()
+            .filter(|p| p[0] == 0x47 && (p[1] & 31) == 1 && p[2] == 0)
+            .copied()
+            .collect()
+    }
+    let expected = video(&media());
+    assert_eq!(expected.len(), 16);
+    for lease in leases {
+        let path = lease["MediaSources"][0]["Path"].as_str().unwrap();
+        let manifest = expect(s.req("GET", path), 200).await.text().await.unwrap();
+        let segment = manifest.lines().find(|l| l.starts_with('/')).unwrap();
+        let bytes = expect(s.req("GET", segment), 200)
+            .await
+            .bytes()
+            .await
+            .unwrap();
+        assert!(video(&bytes) == expected);
+    }
+}
+#[tokio::test]
+async fn independent_playlist_limits_and_last_good_refresh() {
+    let (s,_)=site_with(0,|base,_|json!({"playlists":[format!("{base}/scale"),format!("{base}/second")],"playlist_slots":[1,1],"guides":[],"idle_ms":8000,"deadline_ms":5000})).await;
+    s.app.live.refresh().await.unwrap();
+    assert!(s.app.live.refresh().await.is_err());
+    let channels = s.get("/LiveTv/Channels").await;
+    let find = |name: &str| {
+        channels["Items"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .find(|c| c["Name"] == name)
+            .unwrap()["Id"]
+            .as_str()
+            .unwrap()
+            .to_string()
+    };
+    let second = find("/second-0-1");
+    assert_ne!(find("/scale-0-2"), second);
+    value(tune(&s, "0")).await;
+    value(tune(&s, "0")).await;
+    value(s.req("POST", &format!("/Items/{second}/PlaybackInfo"))).await;
+    expect(tune(&s, "1"), 429).await;
+    let status = s.get("/LiveTv/Status").await;
+    assert_eq!(
+        status["Playlists"],
+        json!([{"Used":1,"Limit":1},{"Used":1,"Limit":1}])
+    );
+    assert_eq!(status["Viewers"].as_array().unwrap().len(), 3);
+}
+
+#[tokio::test]
+async fn live_permission_revocation_closes_existing_streams() {
+    let (s, _) = site(1).await;
+    let token = device(&s).await;
+    let req = |method: &str, path: &str| s.public(method, path).header("x-emby-token", &token);
+    let me = value(req("GET", "/Users/Me")).await;
+    assert_eq!(me["Policy"]["LiveOnly"], false);
+    let channel = &hash("loop")[..32];
+    value(req("POST", &format!("/Items/{channel}/PlaybackInfo"))).await;
+    s.post(
+        "/account/users",
+        json!({"Username":"viewer","EnableLiveTvAccess":false}),
+    )
+    .await;
+    unused(&s).await;
+    expect(req("GET", "/LiveTv/Channels"), 403).await;
+    expect(req("POST", &format!("/Items/{channel}/PlaybackInfo")), 403).await;
+    s.post(
+        "/account/users",
+        json!({"Username":"viewer","EnableLiveTvAccess":true}),
+    )
+    .await;
+    expect(req("GET", "/LiveTv/Channels"), 200).await;
+}
+
+#[test]
+fn playlist_limits_must_match_source_count() {
+    assert!(parse_config(br#"{"tuner":{"playlists":[],"playlist_slots":[1]}}"#).is_err());
 }

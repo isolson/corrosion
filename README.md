@@ -22,6 +22,10 @@ after specific fixes, or not at all.
 - **Passkeys & parental controls.** Passkey-only browser sign-in over HTTPS (see [zero-open-port LAN HTTPS](docs/HOW-TO-USE.md#https-on-a-private-lan-zero-open-ports)), TV Quick Connect and app passwords, optional `oidc` SSO, and strict rating caps that hide unrated titles and block Live TV (`403`).
 - **Optional Cargo features.** Start with VOD-only Core (`--no-default-features`, 9.1 MB static musl binary) and add `live-tv` (M3U + XMLTV without FFmpeg), `oidc` or one-time `jellyfin-import` only as needed. Full breakdown and limits in [FEATURES.md](FEATURES.md).
 
+## Live TV only
+
+Configure one or more M3U playlists and leave both `movies` and `shows` empty. Corrosion skips library scans, opens the guide in its web, Apple and Android TV apps, and exposes a Live TV library to Jellyfin clients. [Set optional limits per playlist and delegate user management](docs/HOW-TO-USE.md#live-tv-only).
+
 ## Quickstart
 
 1. **Install.** Download and verify `corrosion-linux-x86_64-musl` (or VOD-only `corrosion-core-linux-x86_64-musl`) from [Releases](https://github.com/isolson/corrosion/releases), or build from source with `cargo build --release --locked` (`--no-default-features` for Core).

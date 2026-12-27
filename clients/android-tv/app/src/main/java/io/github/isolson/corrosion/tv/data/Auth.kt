@@ -88,6 +88,7 @@ class Auth(
             token = r.accessToken,
             isAdmin = r.user.policy.isAdministrator,
             liveTv = r.user.policy.enableLiveTvAccess,
+            liveOnly = r.user.policy.liveOnly,
         )
         this@Auth.store.save(s)
         s
@@ -101,7 +102,7 @@ class Auth(
         val s = withContext(io) { store.load() } ?: return null
         return try {
             val me = apiFor(s.server, s.token).me()
-            s.copy(userName = me.name, isAdmin = me.policy.isAdministrator, liveTv = me.policy.enableLiveTvAccess)
+            s.copy(userName = me.name, isAdmin = me.policy.isAdministrator, liveTv = me.policy.enableLiveTvAccess, liveOnly = me.policy.liveOnly)
                 .also { withContext(io) { store.save(it) } }
         } catch (e: ApiException) {
             if (e.code == 401) {

@@ -26,6 +26,10 @@ pub struct User {
     pub deny_live_tv: bool,
     #[serde(default)]
     pub admin: bool,
+    #[serde(default)]
+    pub manager: bool,
+    #[serde(default)]
+    pub live_blocked: bool,
 }
 impl User {
     pub fn named(s: &str) -> Self {
@@ -41,7 +45,7 @@ impl User {
         !self.keys.is_empty()
     }
     pub fn live_access(&self) -> bool {
-        self.cap.is_none() && !self.deny_live_tv
+        self.cap.is_none() && !self.deny_live_tv && !self.live_blocked
     }
     pub fn public(&self, a: &App, k: &str) -> V {
         json!({
@@ -52,7 +56,9 @@ impl User {
                 "OrderedViews":[], "MyMediaExcludes":[], "GroupedFolders":[], "LatestItemsExcludes":[]
             },
             "Policy": {
-                "IsAdministrator": self.is_admin(k), "IsDisabled":false, "IsHidden":false,
+                "IsAdministrator": self.is_admin(k),
+                "IsUserManager": self.manager && !self.is_admin(k),
+                "LiveOnly":a.cfg.live_only(), "LiveTvBlocked": self.live_blocked, "IsDisabled":false, "IsHidden":false,
                 "EnableAllFolders":true, "EnableAllDevices":true, "EnableAllChannels":true,
                 "EnabledFolders":[], "EnabledDevices":[], "EnabledChannels":[], "BlockedTags":[],
                 "EnableLiveTvAccess":a.live_enabled() && self.live_access(), "EnableMediaPlayback":true,
@@ -117,9 +123,24 @@ impl Db {
     }
     // Admin privileges require a passkey, OIDC, or loopback API-key session — never an app password or Quick Connect.
     pub fn admin_session(&self, a: &Server, r: &Call, uid: &str) -> bool {
-        if !self.is_admin(uid) {
-            return false;
+        self.is_admin(uid) && self.trusted_session(a, r)
+    }
+    fn manage_users(&self, a: &Server, r: &Call, uid: &str) -> bool {
+        (self.is_admin(uid) || self.users.get(uid).is_some_and(|u| u.manager))
+            && self.trusted_session(a, r)
+    }
+    fn check_target(&self, a: &Server, r: &Call, caller: &str, k: &str) -> Result<()> {
+        if self.admin_session(a, r, caller)
+            || (self.manage_users(a, r, caller)
+                && !self.is_admin(k)
+                && !self.users.get(k).is_some_and(|u| u.manager))
+        {
+            Ok(())
+        } else {
+            Err(DENY)
         }
+    }
+    fn trusted_session(&self, a: &Server, r: &Call) -> bool {
         let owner = hash(r.token());
         if owner == hash(&a.cfg.api_key) {
             return true;
@@ -214,6 +235,15 @@ fn commit<T>(a: &App, persist: bool, f: impl FnOnce(&mut Db) -> Result<T>) -> Re
         #[cfg(feature = "live-tv")]
         a.live.retain_sessions(valid);
         a.sessions.lock().unwrap().retain(|owner, _| valid(owner));
+    }
+    #[cfg(feature = "live-tv")]
+    if guard
+        .users
+        .iter()
+        .any(|(k, u)| u.live_access() && db.users.get(k).is_some_and(|v| !v.live_access()))
+    {
+        a.live
+            .retain_users(|k| db.users.get(k).is_some_and(User::live_access));
     }
     *guard = db;
     Ok(res)
@@ -566,8 +596,8 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
     };
     match (r.method.as_str(), p) {
         (_, ["account", "invites", rest @ ..]) => {
-            a.admin(r, web_access()?)?;
-            auth.invites.lock().unwrap().manage(a, r, rest)
+            let caller = web_access()?;
+            auth.invites.lock().unwrap().manage(a, r, rest, caller)
         }
         ("POST", ["auth", "invite", action @ ("inspect" | "start" | "finish")]) => {
             let token = b["token"].as_str().ok_or(BAD)?;
@@ -777,7 +807,7 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             let me = db.users.get(k).ok_or(NO)?;
             let is_admin = db.admin_session(a, r, k);
             // The caller always appears; other users fill the rest in name order.
-            let (users, total) = if is_admin {
+            let (users, total) = if db.manage_users(a, r, k) {
                 let mut users: Vec<_> = ranked(&db, "")
                     .into_iter()
                     .filter(|(id, _)| *id != k)
@@ -794,12 +824,15 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             ok(json!({"User":me.public(a,k),"Users":users,"UsersTotal":total,"Devices":devices}))
         }
         ("GET", ["account", "users"]) => {
-            a.admin(r, web_access()?)?;
+            let caller = web_access()?;
             let q = r.get("q").trim();
             let q = q[..q.floor_char_boundary(128)].to_lowercase();
             let limit = r.get("limit").parse().unwrap_or(20usize).clamp(1, 100);
             let offset = r.get("offset").parse().unwrap_or(0usize);
             let db = a.db.lock().unwrap();
+            if !db.manage_users(a, r, caller) {
+                return Err(DENY);
+            }
             let hits = ranked(&db, &q);
             let items: Vec<_> = hits
                 .iter()
@@ -811,7 +844,6 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
         }
         ("POST", ["account", "users"]) => {
             let caller = web_access()?;
-            a.admin(r, caller)?;
             if name.trim().is_empty() {
                 return Err(BAD);
             }
@@ -822,10 +854,28 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
                     .find(|(_, u)| u.name.eq_ignore_ascii_case(name))
                     .map(|(k, _)| k.clone())
                     .unwrap_or_else(id);
+                db.check_target(a, r, caller, &k)?;
+                if target(b)?.is_some_and(|uid| uid != k) {
+                    return Err(MISS);
+                }
+                if !db.is_admin(caller)
+                    && (b.get("IsAdministrator").is_some() || b.get("IsUserManager").is_some())
+                {
+                    return Err(DENY);
+                }
                 let u = db
                     .users
                     .entry(k.clone())
                     .or_insert_with(|| User::named(name));
+                if let Some(val) = b.get("EnableLiveTvAccess") {
+                    u.live_blocked = !val.as_bool().ok_or(BAD)?;
+                }
+                if let Some(val) = b.get("IsUserManager") {
+                    if u.is_admin(&k) || k == caller {
+                        return Err(DENY);
+                    }
+                    u.manager = val.as_bool().ok_or(BAD)?;
+                }
                 // Omitted keeps the cap, null clears it, a number sets it.
                 if let Some(cap) = b.get("MaxParentalRatingScore") {
                     u.cap = serde_json::from_value(cap.clone()).map_err(|_| BAD)?;
@@ -836,6 +886,9 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
                         return Err(DENY);
                     }
                     u.admin = grant;
+                    if grant {
+                        u.manager = false;
+                    }
                 }
                 ok(u.public(a, &k))
             })
@@ -853,6 +906,9 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             change(a, |db| {
                 let u = db.users.get_mut(*k).ok_or(MISS)?;
                 u.admin = grant;
+                if grant {
+                    u.manager = false;
+                }
                 ok(u.public(a, k))
             })
         }
@@ -864,8 +920,8 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             }
             let slots = b["slots"]
                 .as_u64()
-                .filter(|n| (1..=16).contains(n))
-                .ok_or(BAD)? as usize;
+                .and_then(|n| usize::try_from(n).ok())
+                .ok_or(BAD)?;
             change(a, |db| {
                 db.tuner_slots = Some(slots);
                 Ok(())
@@ -878,11 +934,11 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
         }
         ("DELETE", ["account", "users", k]) => {
             let caller = web_access()?;
-            a.admin(r, caller)?;
             if *k == ADMIN || *k == caller {
                 return Err(DENY);
             }
             change(a, |db| {
+                db.check_target(a, r, caller, k)?;
                 db.users.remove(*k);
                 db.devices.retain(|_, d| d.uid != *k);
                 empty()

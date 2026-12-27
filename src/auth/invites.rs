@@ -5,6 +5,7 @@ const LIMIT: usize = 128;
 struct Invite {
     id: String,
     uid: String,
+    delegated: Option<String>,
     expires: DateTime<Utc>,
     registration: Option<(String, PasskeyRegistration)>,
 }
@@ -25,9 +26,13 @@ impl Invites {
         self.0
             .retain(|_, i| i.expires > now && db.users.contains_key(&i.uid));
     }
-    pub(super) fn manage(&mut self, a: &App, r: &Call, path: &[&str]) -> Result {
+    pub(super) fn manage(&mut self, a: &App, r: &Call, path: &[&str], caller: &str) -> Result {
         let db = a.db.lock().unwrap();
         self.purge(&db);
+        let delegated = !db.admin_session(a, r, caller);
+        if delegated && (!db.manage_users(a, r, caller) || r.method == "GET") {
+            return Err(DENY);
+        }
         match (r.method.as_str(), path) {
             ("GET", []) => ok(V::Array(
                 self.0
@@ -37,7 +42,11 @@ impl Invites {
             )),
             ("POST", []) => {
                 let uid = target(&r.body)?.ok_or(BAD)?;
+                db.check_target(a, r, caller, uid)?;
                 let user = db.users.get(uid).ok_or(MISS)?;
+                if delegated && user.has_passkey() {
+                    return Err(DENY);
+                }
                 if self.0.len() >= LIMIT {
                     return Err(Code::TOO_MANY_REQUESTS);
                 }
@@ -45,6 +54,7 @@ impl Invites {
                 let invite = Invite {
                     id: id(),
                     uid: uid.into(),
+                    delegated: delegated.then(|| caller.to_owned()),
                     expires: Utc::now() + chrono::Duration::hours(24),
                     registration: None,
                 };
@@ -56,7 +66,9 @@ impl Invites {
             }
             ("DELETE", [key]) => {
                 let count = self.0.len();
-                self.0.retain(|_, i| i.id != *key);
+                self.0.retain(|_, i| {
+                    i.id != *key || (delegated && i.delegated.as_deref() != Some(caller))
+                });
                 if count == self.0.len() {
                     return Err(MISS);
                 }
@@ -91,6 +103,16 @@ impl Invites {
                 let session = change(a, |db| {
                     if invite.expires <= Utc::now() {
                         return Err(MISS);
+                    }
+                    if let Some(issuer) = &invite.delegated
+                        && (!db.users.get(issuer).is_some_and(|u| u.manager)
+                            || db.is_admin(&invite.uid)
+                            || db
+                                .users
+                                .get(&invite.uid)
+                                .is_none_or(|u| u.manager || u.has_passkey()))
+                    {
+                        return Err(DENY);
                     }
                     db.add_key(&invite.uid, key)?;
                     db.issue(&invite.uid, Kind::PasskeyWeb, Client::web(r))

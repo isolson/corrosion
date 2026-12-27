@@ -337,15 +337,17 @@ struct MainTabs: View {
     var body: some View {
         @Bindable var router = router
         TabView(selection: $router.selectedTab) {
-            Tab(value: AppTab.movies) {
-                HomeView(tab: .movies, account: account)
-            } label: {
-                tabLabel("Movies", "film")
-            }
-            Tab(value: AppTab.shows) {
-                HomeView(tab: .shows, account: account)
-            } label: {
-                tabLabel("Shows", "tv")
+            if !account.user.policy.liveOnly {
+                Tab(value: AppTab.movies) {
+                    HomeView(tab: .movies, account: account)
+                } label: {
+                    tabLabel("Movies", "film")
+                }
+                Tab(value: AppTab.shows) {
+                    HomeView(tab: .shows, account: account)
+                } label: {
+                    tabLabel("Shows", "tv")
+                }
             }
             if account.user.policy.enableLiveTvAccess {
                 Tab(value: AppTab.live) {
@@ -364,12 +366,23 @@ struct MainTabs: View {
             #endif
         }
         .tabViewStyle(tabStyle)
+        .onChange(of: account.user.policy, initial: true) { _, policy in
+            if policy.liveOnly && [.movies, .shows, .live].contains(router.selectedTab) {
+                #if os(tvOS)
+                router.selectedTab = policy.enableLiveTvAccess ? .live : .search
+                #else
+                router.selectedTab = policy.enableLiveTvAccess ? .live : .settings
+                #endif
+            }
+        }
         #if !os(tvOS)
         .background {
             // Hardware keyboard shortcuts for iPadOS (and macOS).
             VStack {
-                Button("Movies") { router.selectedTab = .movies }.keyboardShortcut("1", modifiers: .command)
-                Button("Shows") { router.selectedTab = .shows }.keyboardShortcut("2", modifiers: .command)
+                if !account.user.policy.liveOnly {
+                    Button("Movies") { router.selectedTab = .movies }.keyboardShortcut("1", modifiers: .command)
+                    Button("Shows") { router.selectedTab = .shows }.keyboardShortcut("2", modifiers: .command)
+                }
                 if account.user.policy.enableLiveTvAccess {
                     Button("Live TV") { router.selectedTab = .live }.keyboardShortcut("3", modifiers: .command)
                 }

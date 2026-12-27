@@ -32,7 +32,7 @@ export const MANY = 8;
 export const usersTotal = (d = data) => d.UsersTotal ?? d.Users.length;
 const many = () => usersTotal() > MANY;
 export const roleText = (u) =>
-  u.Policy?.IsAdministrator ? "Admin" : u.Policy?.MaxParentalRatingScore != null ? "Rating limit " + u.Policy.MaxParentalRatingScore : "Standard";
+  u.Policy?.IsAdministrator ? "Admin" : u.Policy?.IsUserManager ? "User manager" : u.Policy?.MaxParentalRatingScore != null ? "Rating limit " + u.Policy.MaxParentalRatingScore : "Standard";
 const adminOnly = () => h("span", { class: "badge admin-only", data: { ui: "admin-only" }, text: "Admin" });
 const count = (n) => n.toLocaleString();
 const whoText = (u) => (u.Id === data.User.Id ? "You · " + u.Name : u.Name);

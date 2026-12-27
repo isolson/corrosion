@@ -196,7 +196,7 @@ async function status() {
   const s = await api("/LiveTv/Status");
   const healthy = s.Guides.length && s.Guides.every(Boolean);
   $("status").replaceChildren(
-    h(
+    !s.Limit || s.Limit > 16 ? document.createDocumentFragment() : h(
       "div",
       {
         class: "meter",
@@ -207,7 +207,7 @@ async function status() {
         h("i", { class: i < s.Used ? "on" : "" }),
       ),
     ),
-    h("span", { text: s.Used + " / " + s.Limit + " tuners" }),
+    h("span", { text: s.Used + " / " + (s.Limit || "unlimited") + " tuners" }),
     h(
       "label",
       { class: "slots" },
@@ -218,11 +218,12 @@ async function status() {
           data: { ui: "tuner-slots" },
           onchange: (e) => setSlots(e.target),
         },
-        Array.from({ length: 16 }, (_, i) =>
-          h("option", { value: i + 1, selected: i + 1 === s.Limit, text: i + 1 }),
+        [...new Set([0, ...Array.from({ length: 200 }, (_, i) => i + 1), s.Limit])].map((n) =>
+          h("option", { value: String(n), selected: n === s.Limit, text: n || "Unlimited" }),
         ),
       ),
     ),
+    ...(s.Playlists || []).map((p, i) => h("span", { text: "M3U " + (i + 1) + " · " + p.Used + " / " + (p.Limit || "unlimited") })),
     h("span", { text: s.Viewers.length + " viewers" }),
     h("span", { text: s.Channels + " channels" }),
     h(
@@ -276,12 +277,17 @@ let usersSeq = 0,
   currentAdmin = null;
 function userRow(u) {
   const me = currentAdmin;
-  const locked = u.Id === PRIMARY_ADMIN || u.Id === me?.Id;
+  const admin = me.Policy.IsAdministrator;
+  const locked = u.Id === PRIMARY_ADMIN || u.Id === me.Id || (!admin && (u.Policy.IsAdministrator || u.Policy.IsUserManager));
+  const update = (label, fields) => button(label, async () => {
+    await api("/account/users", "POST", { Username: u.Name, UserId: u.Id, ...fields });
+    await refreshAdmin();
+  }, "btn glass small fx", icon("key"));
   const isAdmin = !!u.Policy?.IsAdministrator;
   const actions = h(
     "div",
     { class: "row-actions" },
-    h(
+    !admin && locked ? null : h(
       "button",
       {
         type: "button",
@@ -292,7 +298,9 @@ function userRow(u) {
       icon("userplus"),
       "Invite",
     ),
-    !locked
+    !locked && admin && !isAdmin ? update(u.Policy.IsUserManager ? "Remove manager" : "Make manager", { IsUserManager: !u.Policy.IsUserManager }) : null,
+    !locked && (u.Policy.EnableLiveTvAccess || u.Policy.LiveTvBlocked) ? update(u.Policy.LiveTvBlocked ? "Allow Live TV" : "Block Live TV", { EnableLiveTvAccess: !!u.Policy.LiveTvBlocked }) : null,
+    !locked && admin
       ? button(
           isAdmin ? "Remove admin" : "Make admin",
           async () => {
@@ -365,15 +373,23 @@ export async function renderAccount(d) {
     1,
   ).toUpperCase();
   mountQuickConnect($("accountQc"), d);
-  $("adminEntry").hidden = !User.Policy?.IsAdministrator;
+  const manager = !!User.Policy?.IsUserManager;
+  $("adminEntry").hidden = !User.Policy?.IsAdministrator && !manager;
+  $("adminEntry").querySelector("h2").textContent = manager ? "User management" : "Admin";
+  $("adminEntry").querySelector(".badge").hidden = manager;
+  $("adminEntry").querySelector(".hint").textContent = manager
+    ? "Manage standard users and send first-time invites."
+    : "Manage users, send invites and check server status.";
 }
 export async function renderAdmin(d) {
   const { User, Users } = d;
   currentAdmin = User;
   setConnectData(d);
+  $("admin").querySelector("[data-ui=admin-title]").textContent = User.Policy.IsUserManager ? "User management" : "Admin";
+  $("admin").querySelector("[data-ui=invite-open]").hidden = !!User.Policy.IsUserManager;
   $("adminWho").textContent = "Signed in as " + User.Name;
   const total = usersTotal(d);
-  const many = User.Policy.IsAdministrator && total > MANY;
+  const many = total > MANY;
   $("usersTitle").textContent = "Users · " + total.toLocaleString();
   $("usersSearch").hidden = !many;
   $("usersSearch").value = "";
@@ -383,6 +399,9 @@ export async function renderAdmin(d) {
   $("users").replaceChildren();
   if (many) await loadUsers(true);
   else Users.forEach(userRow);
+  $("scan").closest("article").hidden = !User.Policy.IsAdministrator;
+  $("scan").hidden = !!User.Policy.LiveOnly;
+  if (!User.Policy.IsAdministrator) return;
   // Without Live TV access the guide controls would only answer 403.
   if (User.Policy.EnableLiveTvAccess === false)
     for (const id of ["refresh", "check", "status"]) $(id).hidden = true;

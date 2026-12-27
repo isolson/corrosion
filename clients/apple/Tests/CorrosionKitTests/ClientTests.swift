@@ -3,6 +3,12 @@ import Testing
 @testable import CorrosionKit
 
 @Suite struct ClientTests {
+    @Test func liveOnlyPolicyDefaultsToMixedOnOlderServers() throws {
+        let decoder = JSONDecoder()
+        #expect(try decoder.decode(UserPolicy.self, from: Data("{}".utf8)).liveOnly == false)
+        #expect(try decoder.decode(UserPolicy.self, from: Data(#"{"LiveOnly":true}"#.utf8)).liveOnly)
+    }
+
     @Test func recentlyAddedUsesServerOrderAcrossLibraries() async throws {
         let t = MockTransport()
         t.respond("GET", "/Items", body: """

@@ -1235,3 +1235,53 @@ async fn admin_can_grant_and_revoke_administrator_access() {
     )
     .await;
 }
+
+#[tokio::test]
+async fn manager_can_manage_only_standard_users() {
+    let s = Site::new(json!({})).await;
+    let manager = s
+        .post(
+            "/account/users",
+            json!({"Username":"Manager","IsUserManager":true}),
+        )
+        .await;
+    let cookie = browser(&s, &manager["Id"]).await;
+    let req = |method: &str, path: &str| {
+        s.public(method, path)
+            .header("cookie", &cookie)
+            .header("origin", &s.app.cfg.origin)
+    };
+    expect(req("GET", "/account/users"), 200).await;
+    expect(req("GET", "/Sessions"), 403).await;
+    let create = |body: V| req("POST", "/account/users").json(&body);
+    let user = value(create(
+        json!({"Username":"Viewer","EnableLiveTvAccess":false}),
+    ))
+    .await;
+    assert_eq!(user["Policy"]["LiveTvBlocked"], true);
+    for b in [
+        json!({"Username":"admin","EnableLiveTvAccess":false}),
+        json!({"Username":"Manager","IsAdministrator":true}),
+        json!({"Username":"Viewer","IsUserManager":true}),
+    ] {
+        expect(create(b), 403).await;
+    }
+    expect(
+        req("POST", "/account/invites").json(&json!({"UserId":ADMIN})),
+        403,
+    )
+    .await;
+    expect(
+        req("POST", "/account/invites").json(&json!({"UserId":user["Id"]})),
+        200,
+    )
+    .await;
+    expect(
+        req(
+            "DELETE",
+            &format!("/account/users/{}", user["Id"].as_str().unwrap()),
+        ),
+        204,
+    )
+    .await;
+}

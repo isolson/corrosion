@@ -3656,6 +3656,30 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
         let user = db.users.get(uid).ok_or(NO)?;
         (user.cap, user.live_access())
     };
+    if a.cfg.live_only() && live_access {
+        const TV: &str = "fa2ce79aee73436da13e8974978ab61c";
+        let folder = json!({"Id":TV,"ServerId":info()["Id"],"Name":"Live TV","Type":"CollectionFolder","CollectionType":"livetv","IsFolder":true});
+        match p {
+            ["Views"] | ["UserViews"] => {
+                let start = r.num("startindex").unwrap_or(0);
+                let items = if start == 0 && r.num("limit") != Some(0) {
+                    vec![folder]
+                } else {
+                    vec![]
+                };
+                return ok(json!({"Items":items,"TotalRecordCount":1,"StartIndex":start}));
+            }
+            ["Items", TV] => return ok(folder),
+            #[cfg(feature = "live-tv")]
+            ["Items"]
+                if r.get("parentid") == TV
+                    || r.get("includeitemtypes").eq_ignore_ascii_case("TvChannel") =>
+            {
+                return live::route(a, r, &["LiveTv", "Channels"], uid).await;
+            }
+            _ => {}
+        }
+    }
     // Limit expensive metadata copies to the requested item on playback and polling paths.
     let target = match p {
         [

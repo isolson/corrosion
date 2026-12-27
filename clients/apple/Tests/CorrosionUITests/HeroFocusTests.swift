@@ -3,6 +3,19 @@ import SwiftUI
 import Testing
 @testable import CorrosionUI
 
+@Test @MainActor func heroSwipesPageOnceAndLeaveVerticalScrollingAlone() {
+    func swipe(_ x: CGFloat, _ y: CGFloat, from index: Int = 0, count: Int = 4) -> Int? {
+        HeroView.swipedIndex(from: index, count: count, translation: CGSize(width: x, height: y))
+    }
+    #expect(swipe(-220, 20) == 1)
+    #expect(swipe(100, 0) == 3)
+    #expect(swipe(-100, 0, from: 3) == 0)
+    #expect(swipe(20, 0) == nil)
+    #expect(swipe(80, -150) == nil)
+    #expect(swipe(-100, 95) == nil)
+    #expect(swipe(-100, 0, count: 1) == nil)
+}
+
 #if os(macOS)
 import AppKit
 

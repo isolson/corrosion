@@ -181,6 +181,23 @@ on(hero().querySelector("[data-ui=hero-secondary]"), () =>
 );
 on($("prev"), () => showcase(index - 1));
 on($("next"), () => showcase(index + 1));
+let heroSwipe;
+hero().addEventListener("pointerdown", (e) => {
+  heroSwipe = null;
+  if (featured.length < 2 || e.pointerType !== "touch" || !e.isPrimary) return;
+  if (e.clientX < 32 || e.clientX > innerWidth - 32) return;
+  heroSwipe = { id: e.pointerId, x: e.clientX, y: e.clientY };
+});
+hero().addEventListener("pointercancel", () => (heroSwipe = null));
+hero().addEventListener("pointerup", (e) => {
+  const start = heroSwipe;
+  heroSwipe = null;
+  if (start?.id !== e.pointerId) return;
+  const dx = e.clientX - start.x, dy = e.clientY - start.y;
+  if (Math.abs(dx) < 56 || Math.abs(dx) <= Math.abs(dy) * 1.4) return;
+  showcase(index + (dx < 0 ? 1 : -1));
+  auto();
+});
 hero().addEventListener("pointerenter", () => (hovering = true));
 hero().addEventListener("pointerleave", () => (hovering = false));
 hero().addEventListener("focusin", () => (hovering = true));

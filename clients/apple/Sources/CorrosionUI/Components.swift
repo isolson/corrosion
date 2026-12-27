@@ -253,6 +253,7 @@ extension ShelfView where Trailing == EmptyView {
 }
 
 private struct HeroTaskKey: Equatable {
+    var index: Int
     var ids: [String]
     var active: Bool
 }
@@ -278,6 +279,12 @@ struct HeroView: View {
     #endif
 
     private var paused: Bool { !isTabActive || hovered || focusedAction != nil || playback.screen != nil }
+
+    static func swipedIndex(from index: Int, count: Int, translation: CGSize) -> Int? {
+        let dx = translation.width
+        guard count > 1, abs(dx) >= 56, abs(dx) > abs(translation.height) * 1.4 else { return nil }
+        return (index + (dx < 0 ? 1 : count - 1)) % count
+    }
 
     private var current: Item? { slides.indices.contains(index) ? slides[index] : nil }
 
@@ -311,6 +318,16 @@ struct HeroView: View {
         .frame(maxWidth: .infinity)
         .background { backdrop }
         .clipped()
+        #if os(iOS)
+        .contentShape(Rectangle())
+        .simultaneousGesture(
+            DragGesture(minimumDistance: 56, coordinateSpace: .global).onEnded { drag in
+                if let next = Self.swipedIndex(from: index, count: slides.count, translation: drag.translation) {
+                    index = next
+                }
+            }
+        )
+        #endif
         // The full-width hero takes focus moving down from the centered tab bar or up from any card
         // below, and lands on Play rather than the closer-to-center More Info icon.
         .focusSectionIfAvailable()
@@ -320,16 +337,16 @@ struct HeroView: View {
         .onChange(of: slides.map(\.id)) { _, _ in
             index = 0
         }
-        .task(id: HeroTaskKey(ids: slides.map(\.id), active: isTabActive)) {
+        .task(id: HeroTaskKey(index: index, ids: slides.map(\.id), active: isTabActive)) {
             if !slides.indices.contains(index) { index = 0 }
             guard isTabActive, slides.count > 1, !reduceMotion else { return }
-            while !Task.isCancelled {
-                let nextIndex = (index + 1) % slides.count
-                let nextSlide = slides[nextIndex]
-                ArtworkCache.shared.prefetch([client.backdropURL(nextSlide), client.logoURL(nextSlide)].compactMap { $0 })
-                try? await Task.sleep(for: .seconds(8))
-                if !paused { index = (index + 1) % slides.count }
-            }
+            let nextIndex = (index + 1) % slides.count
+            let nextSlide = slides[nextIndex]
+            ArtworkCache.shared.prefetch([client.backdropURL(nextSlide), client.logoURL(nextSlide)].compactMap { $0 })
+            repeat {
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            } while paused
+            index = nextIndex
         }
         .trackHover($hovered)
     }

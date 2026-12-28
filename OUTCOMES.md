@@ -30,6 +30,7 @@ Defines required outcomes, hard constraints, and automated verification criteria
   - Treat missing movie/series ratings, empty `<mpaa>` tags, `NR`, `Unrated`, `Not Rated`, and every unrecognized label (including `TV-PG-BOGUS`) as unrated.
   - Deny unrated items across browse, item detail, playback negotiation, and streaming for every configured cap (including `0` and `u32::MAX`). No numeric score or parent rating overrides an explicit unrated tag.
 - Provide one-shot read-only import of users and per-user watch state (played, resume, favorites) from `jellyfin.db`.
+- Provide repeatable read-only password import (`corrosion CONFIG import-passwords <jellyfin.db>`). Stop Corrosion first because a running server does not reread state. Match Jellyfin and Corrosion usernames ignoring case, and give each matched user one revocable app password labelled `"Jellyfin password"` so existing native apps keep the old username and password. Skip disabled users, unmatched users, empty passwords, and unsupported hashes, and print JSON counters (`imported`, `skipped_disabled`, `no_user`, `no_password`, `unsupported`). A rerun replaces the hash and restores a revoked password.
 
 ### Hard constraint: zero VOD transcoding
 - Never transcode or remux VOD files on the fly.
@@ -86,7 +87,7 @@ Defines required outcomes, hard constraints, and automated verification criteria
 - **User managers** can create, invite and remove standard users and set viewing permissions. Only administrators may grant roles or operate tuners. Test delegated access in `src/tests/identity.rs`.
 - **Operator and account controls:** Separate the Admin portal (`#/admin`) from the viewer UI. View active sessions, inspect active Live TV tuner slots and EPG guide health, trigger library/EPG refreshes, manage users (including granting and revoking administrator access) and active devices, and generate/revoke per-user app passwords.
 - **Compatibility fallbacks:**
-  - Accept per-user app passwords only at `POST /Users/AuthenticateByName`. Return a native access token without a browser cookie. Generate three groups of three unambiguous lowercase characters (`xxx-xxx-xxx`). Match case and hyphens exactly. Store only digests.
+  - Accept per-user app passwords only at `POST /Users/AuthenticateByName`. Return a native access token without a browser cookie. App passwords never give admin rights; web sign-in still needs a passkey, and users without a passkey need a setup invite. Generated passwords use three groups of three unambiguous lowercase characters (`xxx-xxx-xxx`), match case and hyphens exactly, and store only digests. An imported `"Jellyfin password"` stores the Jellyfin PBKDF2-SHA512 hash, not a plain digest; the user chose this password, so it can be weaker than a generated one.
   - Display app password label, created/last-used timestamps, and active status. Revoking an app password immediately terminates all its sessions and Live TV leases. Report app, device, user, sign-in method, last activity, and current title in `/account/devices` and `/Sessions`.
   - Support `Authorization: MediaBrowser ... Token="..."` API keys for loopback automation.
   - Support `GET /System/Info/Public` and `GET /Users/Public`.

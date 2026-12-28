@@ -71,6 +71,8 @@ impl User {
 mod devices;
 mod invites;
 mod setup;
+#[cfg(feature = "jellyfin-import")]
+pub use devices::JellyfinHash;
 use devices::{Client, Device, Kind};
 pub use setup::SetupCode;
 
@@ -450,6 +452,7 @@ pub struct Auth {
     quick_starts: Limiter,
     login_starts: Limiter,
     password_attempts: Limiter,
+    hashing: tokio::sync::Mutex<()>,
     #[cfg(feature = "oidc")]
     oidc_starts: Limiter,
     #[cfg(feature = "oidc")]
@@ -487,6 +490,7 @@ impl Auth {
             quick_starts: Default::default(),
             login_starts: Default::default(),
             password_attempts: Default::default(),
+            hashing: Default::default(),
             #[cfg(feature = "oidc")]
             oidc_starts: Default::default(),
             #[cfg(feature = "oidc")]
@@ -592,6 +596,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Option<R
         ["auth", "oidc"] | ["auth", "oidc", "callback"] if r.method == "GET" => {
             Some(oidc(a, r, p).await)
         }
+        ["Users", "AuthenticateByName"] if r.method == "POST" => Some(password_login(a, r).await),
         ["QuickConnect", ..]
         | [
             "Users",
@@ -601,6 +606,32 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Option<R
         | ["auth", ..] => Some(local(a, r, p, uid)),
         _ => None,
     }
+}
+async fn password_login(a: &App, r: &Call) -> Result {
+    let auth = &a.auth;
+    auth.password_attempts.hit(r.ip, 15)?;
+    let name = r.body["Username"].as_str().unwrap_or("");
+    let pw = r.body["Pw"]
+        .as_str()
+        .or(r.body["Password"].as_str())
+        .ok_or(NO)?;
+    let minted = a.db.lock().unwrap().check_password(name, pw);
+    let digest = match minted {
+        Ok(digest) => digest,
+        Err(e) => {
+            let found = a.db.lock().unwrap().jellyfin_password(name);
+            let (key, stored) = found.ok_or(e)?;
+            let pw = pw.to_owned();
+            // The hash is slow by design. Run one at a time, off the async threads.
+            let _turn = auth.hashing.lock().await;
+            tokio::task::spawn_blocking(move || stored.verify(&pw))
+                .await
+                .map_err(|_| ERR)?
+                .then_some(key)
+                .ok_or(NO)?
+        }
+    };
+    change(a, |db| db.app_login(a, r, &digest))
 }
 fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
     let auth = &a.auth;
@@ -712,12 +743,6 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             change(a, |db| {
                 db.native_login(a, r, &user, None, client.exchange(r))
             })
-        }
-        ("POST", ["Users", "AuthenticateByName"]) => {
-            auth.password_attempts.hit(r.ip, 15)?;
-            let pw = b["Pw"].as_str().or(b["Password"].as_str()).ok_or(NO)?;
-            let digest = a.db.lock().unwrap().check_password(name, pw)?;
-            change(a, |db| db.app_login(a, r, &digest))
         }
         ("POST", ["auth", "passkey", "register"]) => {
             let k = web_access()?;

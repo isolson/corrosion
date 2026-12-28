@@ -300,7 +300,17 @@ def check_tv_home(device, state, open_link):
         grants = device.shell("dumpsys activity permissions")
         return set(re.findall(r"content://" + re.escape(PACKAGE) + r"\.posters/posters/[a-f0-9-]+\.jpg", grants))
 
+    # A launcher package update can revoke its URI grants while a long playback check runs.
+    # Foregrounding the signed-in app should restore the complete set on the current launcher.
+    device.key(3)
+    time.sleep(2)
+    if "com.google.android.tvlauncher/.dialog.ShowDialogsActivity" in device.shell("dumpsys activity activities"):
+        device.key(4)
+        time.sleep(.5)
+    device.launch()
+    device.find("Play|Resume")
     harness.wait_for(lambda: len(posters()) == len(expected), 15, "profile poster grants")
+    print(f"TV Home verified {len(expected)} poster grants", flush=True)
     device.key(3)
     time.sleep(2)
     for _ in range(8):
@@ -336,7 +346,7 @@ def check_tv_home(device, state, open_link):
         time.sleep(.5)
     else:
         raise RuntimeError("Sign out not reachable by remote")
-    device.find("Server, e.g. tv.example.com")
+    device.find("Sign in to your home cinema")
     harness.wait_for(lambda: not posters(), 10, "revoke TV poster grants")
     device.key(3)
     time.sleep(2)

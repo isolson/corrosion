@@ -2084,8 +2084,8 @@ fn read_cache<T>(
 // Items load only if their root is a configured root, canonicalized now.
 // Probes and NFO caches are skipped on boot and streamed only during a scan.
 // Version 1 caches from older releases are upgraded seamlessly on first read.
-pub fn load_items(cfg: &Config) -> Vec<Item> {
-    let Some(items) = read_cache(
+pub fn load_items(cfg: &Config, tag_key: &str) -> Vec<Item> {
+    let Some(mut items) = read_cache(
         &cfg.state,
         |file| {
             serde_json::from_reader::<
@@ -2114,10 +2114,48 @@ pub fn load_items(cfg: &Config) -> Vec<Item> {
         .chain(&cfg.shows)
         .filter_map(|r| canonical(r))
         .collect::<Vec<_>>();
+    items.retain(|i| roots.contains(&i.root) && i.path.starts_with(&i.root));
+
+    // Both cache formats can contain predictable pre-upgrade tags. Rebuild them
+    // before publishing the catalog, even if the next scan cannot read a root.
+    let mut backdrops = Map::new();
+    for item in &mut items {
+        item.image_tags = item
+            .images
+            .iter()
+            .map(|(kind, file)| (*kind, image_tag(file, tag_key).into_boxed_str()))
+            .collect();
+        if item.kind == Kind::Series
+            && let Some(tag) = item.image_tag(ImageKind::Backdrop)
+        {
+            backdrops.insert(item.key.clone(), SharedStr::from(tag));
+        }
+    }
+    for item in &mut items {
+        // Episodes can inherit the series backdrop and its BlurHash.
+        let parent = item
+            .parent_backdrop
+            .as_deref()
+            .and_then(|(id, _)| backdrops.get(id.as_ref()));
+        for (kind, tag, _) in &mut item.blurhashes {
+            if *kind == ImageKind::Backdrop
+                && let Some(current) = parent
+            {
+                *tag = Box::from(&**current);
+            } else if let Some((_, current)) = item.image_tags.iter().find(|(k, _)| k == kind) {
+                *tag = current.clone();
+            }
+        }
+        item.parent_backdrop = item
+            .parent_backdrop
+            .take()
+            .zip(parent)
+            .map(|(mut pair, tag)| {
+                pair.1 = tag.clone();
+                pair
+            });
+    }
     items
-        .into_iter()
-        .filter(|i| roots.contains(&i.root) && i.path.starts_with(&i.root))
-        .collect()
 }
 // Load only the probe and NFO caches for a scan, skipping saved items.
 pub fn load_scan_caches(cfg: &Config) -> (Probes, Nfos) {
@@ -2153,9 +2191,9 @@ pub fn load_scan_caches(cfg: &Config) -> (Probes, Nfos) {
     .unwrap_or_default()
 }
 #[cfg(all(test, feature = "jellyfin-import"))]
-pub fn load(cfg: &Config) -> (Vec<Item>, Probes, Nfos) {
+pub fn load(cfg: &Config, tag_key: &str) -> (Vec<Item>, Probes, Nfos) {
     let (probes, nfos) = load_scan_caches(cfg);
-    (load_items(cfg), probes, nfos)
+    (load_items(cfg, tag_key), probes, nfos)
 }
 // Stream to a private temporary file, then rename over the cache.
 pub fn save(cfg: &Config, scan: &Scan) -> std::io::Result<()> {

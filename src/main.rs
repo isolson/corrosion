@@ -320,7 +320,7 @@ impl Server {
         let mut items = if cfg.live_only() {
             vec![]
         } else {
-            library::load_items(&cfg)
+            library::load_items(&cfg, &tag_key)
         };
         if let Some(rules) = &cfg.genre_rules {
             rules.apply(&mut items);

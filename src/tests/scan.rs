@@ -1595,7 +1595,11 @@ async fn version_1_library_cache_serves_immediately_and_reuses_probes_and_nfos()
     let saved: V =
         serde_json::from_slice(&fs::read(library::cache_path(&app.cfg.state)).unwrap()).unwrap();
     assert_eq!(saved["version"], 2);
-    assert!(library::load_items(&app.cfg).iter().any(|i| i.key == m_key));
+    assert!(
+        library::load_items(&app.cfg, &app.tag_key)
+            .iter()
+            .any(|i| i.key == m_key)
+    );
 }
 
 fn mp4_atom(kind: &[u8], body: &[u8]) -> Vec<u8> {

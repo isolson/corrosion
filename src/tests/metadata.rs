@@ -441,7 +441,7 @@ async fn jellyfin_blurhashes_are_emitted_per_image_tag() {
     );
     assert_ne!(tag(&other, "Primary"), tag(&movie, "Primary"));
     // The persisted index keeps them.
-    let (cached, _, _) = library::load(&app.cfg);
+    let (cached, _, _) = library::load(&app.cfg, &app.tag_key);
     let cached = cached.iter().find(|i| i.path == film).unwrap();
     assert_eq!(cached.data()["ImageBlurHashes"], movie["ImageBlurHashes"]);
 }

@@ -1304,6 +1304,33 @@ async fn artwork_tags_are_keyed_per_installation_and_persisted() {
     )
     .await;
 
+    // Restart with a predictable tag in the persisted catalog, before any scan.
+    let cache = library::cache_path(&s.app.cfg.state);
+    let saved = fs::read_to_string(&cache).unwrap();
+    let old = &unkeyed[..32];
+    assert!(saved.contains(tag));
+    fs::write(&cache, saved.replace(tag, old)).unwrap();
+    fs::write(
+        &s.app.cfg.state,
+        serde_json::to_vec(&*s.app.db.lock().unwrap()).unwrap(),
+    )
+    .unwrap();
+    let cfg = json!({
+        "movies": s.app.cfg.movies,
+        "state": s.app.cfg.state,
+        "api_key": s.app.cfg.api_key,
+    });
+    let restarted = Server::new(serde_json::from_value(cfg).unwrap());
+    let base = serve(restarted.router()).await;
+    for (candidate, status) in [(old, 401), (tag, 200)] {
+        expect(
+            s.http
+                .get(format!("{base}/Items/{k}/Images/Primary?tag={candidate}")),
+            status,
+        )
+        .await;
+    }
+
     // A different installation key yields a different tag for the exact same file.
     let movies = s._dir.path().join("Movies");
     let scan_a = library::scan(

@@ -76,6 +76,10 @@ On supported phones and tablets, press Home during active playback for picture-i
 
 Open Options during a movie or episode to change speed, pick available quality, audio and subtitle tracks, or jump to chapters and episodes. Quality changes keep the playhead and pause state. If a playing live stream fails, the app tries once to reconnect. A second failure within a minute or a failure while paused offers Retry.
 
+On Android 14 and later, scroll the touch controls to Audio output to open the system device picker. A brief notice identifies metered or cellular playback. An offline banner clears when a network becomes available.
+
+With a hardware keyboard, Ctrl+1, Ctrl+2 and Ctrl+3 open Movies, Shows and Live TV. Ctrl+F opens Search and Ctrl+comma opens Settings. During playback, Space toggles playback, M toggles mute and Escape closes the player. For movies and episodes, Left and Right skip ten seconds and C toggles captions. Focused controls take precedence.
+
 ## Remote keys
 
 Guide: a time grid with a muted live preview. The preview tunes the focused channel after 2 s; Select plays it full screen on the same lease. Right at the last block pages 30 minutes forward, Left at the first block pages back to now.

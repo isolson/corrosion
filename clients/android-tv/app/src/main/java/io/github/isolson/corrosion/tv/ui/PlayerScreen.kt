@@ -255,6 +255,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                 if (d != C.TIME_UNSET && d > 0) durationMs = d
                 positionMs.longValue = player.currentPosition.coerceAtLeast(0L)
                 when (state) {
+                    Player.STATE_BUFFERING, Player.STATE_IDLE -> Unit
                     Player.STATE_READY -> {
                         val position = ticks()
                         report { start(position) }
@@ -303,7 +304,8 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
             }
         }
     }
-    val inPip = PlaybackIntegration(player, listener, live = false) {
+    var playerView by remember(player) { mutableStateOf<PlayerView?>(null) }
+    val inPip = playbackIntegration(player, listener, live = false, surface = playerView?.videoSurfaceView) {
         val t = ticks()
         report { stop(t) }
     }
@@ -337,7 +339,6 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     }
 
     // Preserve a single PlayerView across posture changes without dropping playback position.
-    var playerView by remember(player) { mutableStateOf<PlayerView?>(null) }
     val videoSurface = remember(player) {
         movableContentOf<Modifier, Boolean> { mod, useDefaultController ->
             AndroidView(
@@ -426,6 +427,10 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
             },
         )
     }
+    PlayerKeys(
+        enabled = !options, playPause = togglePlayPause, mute = toggleMute,
+        close = { nav.back() }, skip = seekBy, captions = toggleSubtitles.takeIf { hasSubtitles },
+    )
     val openOptions = { options = true }
     when (posture) {
         DevicePosture.Normal -> Box(Modifier.fillMaxSize().onPreviewKeyEvent {
@@ -577,6 +582,7 @@ private fun VodControlDeck(
             )
             DeckActionButton(Icons.Filled.Forward10, "+10s", onForward)
             DeckActionButton(Icons.Filled.Settings, "Options", onOptions)
+            OutputButton()
             if (hasSubtitles) {
                 DeckActionButton(
                     if (subtitlesOn) Icons.Filled.ClosedCaption else Icons.Filled.ClosedCaptionOff,
@@ -661,6 +667,7 @@ private fun TentVodHud(
                 )
                 DeckActionButton(Icons.Filled.Forward10, "+10s", onForward)
                 DeckActionButton(Icons.Filled.Settings, "Options", onOptions)
+                OutputButton()
                 if (hasSubtitles) {
                     DeckActionButton(
                         if (subtitlesOn) Icons.Filled.ClosedCaption else Icons.Filled.ClosedCaptionOff,

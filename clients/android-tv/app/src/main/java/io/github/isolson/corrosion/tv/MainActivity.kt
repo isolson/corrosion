@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
@@ -102,6 +103,27 @@ open class MainActivity : ComponentActivity() {
         acceptLink(intent)
     }
 
+    internal var playerKey: ((Int) -> Boolean)? = null
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!isTv && event.hasNoModifiers() && event.repeatCount == 0 && !isInPictureInPictureMode &&
+            playerKey?.invoke(keyCode) == true
+        ) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
+        if (!isTv && hasTouchscreen && !isInPictureInPictureMode && event.hasModifiers(KeyEvent.META_CTRL_ON)) {
+            val session = (application as? CorrosionApplication)?.graph?.session
+            val link = keyboardDestination(keyCode)
+            if (session != null && link != null && link.allowed(session)) {
+                if (event.repeatCount == 0) destinations.trySend(link)
+                return true
+            }
+        }
+        return super.onKeyShortcut(keyCode, event)
+    }
+
     private fun acceptLink(intent: Intent) {
         if (intent.action == Intent.ACTION_VIEW) {
             DeepLink.parse(intent.dataString)?.let { destinations.trySend(it) }
@@ -123,6 +145,15 @@ open class MainActivity : ComponentActivity() {
             fold = fold,
         )
     }
+}
+
+internal fun keyboardDestination(keyCode: Int): DeepLink? = when (keyCode) {
+    KeyEvent.KEYCODE_1 -> DeepLink.Section.Movies
+    KeyEvent.KEYCODE_2 -> DeepLink.Section.Shows
+    KeyEvent.KEYCODE_3 -> DeepLink.Section.Live
+    KeyEvent.KEYCODE_F -> DeepLink.Search()
+    KeyEvent.KEYCODE_COMMA -> DeepLink.Section.Settings
+    else -> null
 }
 
 private fun FoldingFeature.toFoldBounds(): FoldBounds = FoldBounds(

@@ -66,7 +66,7 @@ private fun Player.selectTrack(type: Int, choice: TrackChoice?) {
 }
 
 @Composable
-private fun Choice(label: String, active: Boolean = false, modifier: Modifier = Modifier, choose: () -> Unit) {
+private fun Choice(label: String, modifier: Modifier = Modifier, active: Boolean = false, choose: () -> Unit) {
     MediaRow(choose, modifier.fillMaxWidth().semantics { selected = active }) {
         Text(
             if (active) "✓  $label" else label,
@@ -131,7 +131,7 @@ internal fun PlaybackOptions(
                 if (variants.size > 1) {
                     item { Heading("Quality") }
                     itemsIndexed(variants, key = { i, _ -> "quality-$i" }, contentType = { _, _ -> "choice" }) { _, variant ->
-                        Choice(variant.label, variant.id == activeId) {
+                        Choice(variant.label, active = variant.id == activeId) {
                             if (variant.id != activeId) onVariant(variant)
                             onDismiss()
                         }
@@ -140,13 +140,13 @@ internal fun PlaybackOptions(
                 if (captions.isNotEmpty()) {
                     item { Heading("Subtitles") }
                     item {
-                        Choice("Off", captions.none { it.group.isTrackSelected(it.index) }) {
+                        Choice("Off", active = captions.none { it.group.isTrackSelected(it.index) }) {
                             player.selectTrack(C.TRACK_TYPE_TEXT, null)
                             onDismiss()
                         }
                     }
                     itemsIndexed(captions, key = { i, _ -> "captions-$i" }, contentType = { _, _ -> "choice" }) { _, choice ->
-                        Choice(choice.label, choice.group.isTrackSelected(choice.index)) {
+                        Choice(choice.label, active = choice.group.isTrackSelected(choice.index)) {
                             player.selectTrack(C.TRACK_TYPE_TEXT, choice)
                             onDismiss()
                         }
@@ -155,7 +155,7 @@ internal fun PlaybackOptions(
                 if (audio.size > 1) {
                     item { Heading("Audio") }
                     itemsIndexed(audio, key = { i, _ -> "audio-$i" }, contentType = { _, _ -> "choice" }) { _, choice ->
-                        Choice(choice.label, choice.group.isTrackSelected(choice.index)) {
+                        Choice(choice.label, active = choice.group.isTrackSelected(choice.index)) {
                             player.selectTrack(C.TRACK_TYPE_AUDIO, choice)
                             onDismiss()
                         }
@@ -166,7 +166,7 @@ internal fun PlaybackOptions(
                     listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f),
                     key = { "speed-$it" }, contentType = { "choice" },
                 ) { speed ->
-                    Choice(if (speed == 1f) "Normal" else "$speed×", player.playbackParameters.speed == speed) {
+                    Choice(if (speed == 1f) "Normal" else "$speed×", active = player.playbackParameters.speed == speed) {
                         player.setPlaybackSpeed(speed)
                         onDismiss()
                     }
@@ -175,7 +175,7 @@ internal fun PlaybackOptions(
                     item { Heading("Chapters") }
                     itemsIndexed(plan.chapters, key = { i, _ -> "chapter-$i" }, contentType = { _, _ -> "chapter" }) { index, entry ->
                         val ms = entry.startTicks / TICKS_PER_MS
-                        Choice("${formatDurationMs(ms)}  ${entry.title(index)}", index == chapter) {
+                        Choice("${formatDurationMs(ms)}  ${entry.title(index)}", active = index == chapter) {
                             player.seekTo(ms)
                             onDismiss()
                         }
@@ -185,7 +185,7 @@ internal fun PlaybackOptions(
                     item { Heading("Episodes") }
                     if (episodes == null) item { Heading(if (episodeError) "Couldn't load episodes." else "Loading…") }
                     items(episodes.orEmpty(), key = { "episode-${it.id}" }, contentType = { "episode" }) { episode ->
-                        Choice("${contextLine(episode)}  ${episode.name}", episode.id == item.id) {
+                        Choice("${contextLine(episode)}  ${episode.name}", active = episode.id == item.id) {
                             onDismiss()
                             if (episode.id != item.id) nav.replace(Route.Player(episode))
                         }

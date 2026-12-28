@@ -199,8 +199,9 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
             }
         }
     }
-    val inPip = PlaybackIntegration(
-        controls, listener, live = true,
+    var playerView by remember(player) { mutableStateOf<PlayerView?>(null) }
+    val inPip = playbackIntegration(
+        controls, listener, live = true, surface = playerView?.videoSurfaceView,
         onTransfer = {
             player.setAudioAttributes(player.audioAttributes, true)
             player.setHandleAudioBecomingNoisy(true)
@@ -287,6 +288,7 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
             AndroidView(
                 factory = {
                     PlayerView(it).apply {
+                        playerView = this
                         useController = false
                         setKeepContentOnPlayerReset(true)
                         keepScreenOn = true
@@ -344,6 +346,11 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
         activity = System.currentTimeMillis()
     }
 
+    var editingFilter by remember(posture) { mutableStateOf(false) }
+    PlayerKeys(
+        enabled = !drawer && !editingFilter, playPause = togglePlayPause,
+        mute = toggleMute, close = { nav.back() },
+    )
     when (posture) {
         DevicePosture.Normal -> {
             val scope = rememberCoroutineScope()
@@ -452,6 +459,7 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                     error = ui.error,
                     filter = channelFilter,
                     onFilterChange = { channelFilter = it },
+                    onEditing = { editingFilter = it },
                     onBack = { nav.back() },
                     onPlayPause = togglePlayPause,
                     onGoLive = goLive,
@@ -603,6 +611,7 @@ private fun LiveCompanionDeck(
     error: String?,
     filter: String,
     onFilterChange: (String) -> Unit,
+    onEditing: (Boolean) -> Unit,
     onBack: () -> Unit,
     onPlayPause: () -> Unit,
     onGoLive: () -> Unit,
@@ -678,6 +687,7 @@ private fun LiveCompanionDeck(
                 primary = true,
             )
             DeckActionButton(Icons.Filled.LiveTv, "Go live", onGoLive)
+            OutputButton()
             DeckActionButton(Icons.Filled.SkipPrevious, "Prev Ch", onPrevChannel)
             DeckActionButton(Icons.Filled.SkipNext, "Next Ch", onNextChannel)
             if (hasLastChannel) {
@@ -695,7 +705,7 @@ private fun LiveCompanionDeck(
         ChannelFilterField(
             value = filter,
             onValueChange = onFilterChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().onFocusChanged { onEditing(it.isFocused) },
         )
 
         // Filterable Live TV channel list (2-column grid on wide Clamshell bottom screen, 1-column on narrow panes)
@@ -927,6 +937,7 @@ private fun TentLiveHud(
                 primary = true,
             )
             DeckActionButton(Icons.Filled.LiveTv, "Go live", onGoLive)
+            OutputButton()
             DeckActionButton(Icons.Filled.SkipPrevious, "Prev", onPrevChannel)
             DeckActionButton(Icons.Filled.SkipNext, "Next", onNextChannel)
             DeckActionButton(Icons.AutoMirrored.Filled.List, "Guide", onOpenGuide)
@@ -971,7 +982,7 @@ private fun TentGuideDrawer(
             Text("Live TV Guide", style = Tokens.ShelfTitle, color = Tokens.Text)
             DeckActionButton(Icons.Filled.Close, "Close", onClose, showLabel = false)
         }
-        val filtered = ChannelFilters(rows)
+        val filtered = channelFilters(rows)
         if (filtered.isEmpty()) EmptyLine("No matching channels.")
         LazyColumn(
             state = state,

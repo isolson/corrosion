@@ -32,6 +32,8 @@ Android TV (`UI_MODE_TYPE_TELEVISION`) always resolves to the Normal posture, so
 | Book | Vertical hinge or fold | Video on the left screen. Controls and channels on the right screen. |
 | Tent | Touchscreen with no active fold | Full-bleed video. Touch gestures and auto-hiding controls at the bottom. |
 
+Touch playback offers the Android system output picker from Android 14. Keyboard shortcuts use the same profile checks as deep links. The foreground network observer reports a missing default network and warns briefly for metered playback. A local network needs no internet validation.
+
 ### iOS, iPadOS and macOS native integration
 
 - **Playback and system media:** iOS VOD playback uses `AVPlayerViewController` (with an inline WebVTT subtitle overlay; system PiP and external AirPlay do not display the inline overlay) for automatic Picture in Picture and native transport controls; Live TV attaches `AVPictureInPictureController` to its `AVPlayerLayer` and releases the tuner lease (including any in-flight channel switch) after a 500 ms grace period whenever backgrounded without active PiP (including if PiP closes while backgrounded), re-tuning on foreground return. Both VOD and Live TV publish `MPNowPlayingInfoCenter` metadata and artwork and respond to `MPRemoteCommandCenter` (Lock Screen, Control Center, AirPods), manage `AVAudioSession` interruptions and headphone disconnect auto-pause, expose an `AVRoutePickerView` AirPlay button in the HUD, and hide the status bar and home indicator during full-screen playback.

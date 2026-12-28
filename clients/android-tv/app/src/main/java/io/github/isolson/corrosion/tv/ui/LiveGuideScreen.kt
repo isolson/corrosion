@@ -197,7 +197,7 @@ fun LiveGuideScreen(nav: Nav, session: Session, searchKey: Flow<Unit> = emptyFlo
             }
             else -> {
                 val rows = if (touchLayout) {
-                    ChannelFilters(ui.rows, Modifier.padding(horizontal = horizontalPad))
+                    channelFilters(ui.rows, Modifier.padding(horizontal = horizontalPad))
                 } else ui.rows
                 TouchRefresh(ui.refreshing, { vm.refresh(manual = true) }) {
                     LazyColumn(
@@ -222,7 +222,7 @@ fun LiveGuideScreen(nav: Nav, session: Session, searchKey: Flow<Unit> = emptyFlo
 }
 
 @Composable
-internal fun ChannelFilters(rows: List<GuideRow>, modifier: Modifier = Modifier): List<GuideRow> {
+internal fun channelFilters(rows: List<GuideRow>, modifier: Modifier = Modifier): List<GuideRow> {
     var query by rememberSaveable { mutableStateOf("") }
     var selection by rememberSaveable { mutableStateOf<String?>(null) }
     val groups = remember(rows) { GuideFilter.groups(rows) }

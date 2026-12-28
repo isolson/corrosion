@@ -256,6 +256,13 @@ fun CorrosionRoot(graph: AppGraph, links: Flow<DeepLink>) {
                     }
                 }
             }
+            if (touch && !launching) {
+                val route = stack.lastOrNull()?.route
+                NetworkNotice(
+                    playing = route is Route.Player || route is Route.LivePlayer,
+                    modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding(),
+                )
+            }
         }
     }
 }

@@ -221,6 +221,26 @@ class Emulator:
         self.key(126)
         harness.wait_for(lambda: self.session("3|PLAYING"), 15, "resumed session")
 
+    def phone_controls(self):
+        self.key(62)  # Space with the touch HUD hidden.
+        harness.wait_for(lambda: self.session("2|PAUSED"), 10, "keyboard pause")
+        if int(self.shell("getprop ro.build.version.sdk")) >= 34:
+            # Paused controls remain visible while the system inspects the hierarchy.
+            bounds = self.find("Play").get("bounds")
+            left, top, right, bottom = map(int, re.findall(r"\d+", bounds))
+            y = (top + bottom) // 2
+            self.shell(f"input swipe {(left + right) // 2} {y} 12 {y} 200")
+            self.tap("Audio output")
+            def system_dialog():
+                return any("com.android.systemui" in line for line in
+                           self.shell("dumpsys window").splitlines() if "mCurrentFocus=" in line)
+            harness.wait_for(system_dialog, 10, "Android system output switcher")
+            self.key(4)
+            harness.wait_for(lambda: not system_dialog(), 10, "dismiss output switcher")
+        self.key(62)
+        harness.wait_for(lambda: self.session("3|PLAYING"), 10, "keyboard resume")
+        print("Keyboard transport and audio output checks passed", flush=True)
+
     def pip(self, label, used=None):
         self.key(3)
         harness.wait_for(self.pinned, 15, "phone PiP")
@@ -358,7 +378,7 @@ def check_links(device, state, used):
     harness.wait_for(lambda: used() == 0 and device.session_count() == 0, 15, "link out of live playback")
     device.find("Play|Resume")
     if not device.tv:
-        open_link("settings")
+        device.shell("input keycombination 113 55")  # Ctrl+comma
         device.tap("Sign out")
         harness.wait_for(lambda: not published(), 10, "remove signed-out shortcuts")
     device.key(3)
@@ -430,6 +450,7 @@ def run(device, state, baseline, links_only=False):
             device.key(4)
             time.sleep(0.5)
         else:
+            device.phone_controls()
             device.pip("VOD")
     device.key(4)
     device.find("Live TV")

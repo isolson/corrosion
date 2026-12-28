@@ -452,7 +452,9 @@ pub struct Auth {
     quick_starts: Limiter,
     login_starts: Limiter,
     password_attempts: Limiter,
-    hashing: tokio::sync::Mutex<()>,
+    pub(crate) hashing: Arc<tokio::sync::Mutex<()>>,
+    #[cfg(test)]
+    pub(crate) hash_gate: Arc<tokio::sync::Mutex<()>>,
     #[cfg(feature = "oidc")]
     oidc_starts: Limiter,
     #[cfg(feature = "oidc")]
@@ -491,6 +493,8 @@ impl Auth {
             login_starts: Default::default(),
             password_attempts: Default::default(),
             hashing: Default::default(),
+            #[cfg(test)]
+            hash_gate: Default::default(),
             #[cfg(feature = "oidc")]
             oidc_starts: Default::default(),
             #[cfg(feature = "oidc")]
@@ -623,12 +627,20 @@ async fn password_login(a: &App, r: &Call) -> Result {
             let (key, stored) = found.ok_or(e)?;
             let pw = pw.to_owned();
             // The hash is slow by design. Run one at a time, off the async threads.
-            let _turn = auth.hashing.lock().await;
-            tokio::task::spawn_blocking(move || stored.verify(&pw))
-                .await
-                .map_err(|_| ERR)?
-                .then_some(key)
-                .ok_or(NO)?
+            // Keep the guard inside the blocking task so a dropped request cannot release it early.
+            let turn = auth.hashing.clone().lock_owned().await;
+            #[cfg(test)]
+            let gate = auth.hash_gate.clone();
+            tokio::task::spawn_blocking(move || {
+                let _turn = turn;
+                #[cfg(test)]
+                drop(gate.blocking_lock());
+                stored.verify(&pw)
+            })
+            .await
+            .map_err(|_| ERR)?
+            .then_some(key)
+            .ok_or(NO)?
         }
     };
     change(a, |db| db.app_login(a, r, &digest))

@@ -323,7 +323,7 @@ impl Db {
     }
 
     // Store a Jellyfin password as the user's revocable app password. A repeat replaces the hash.
-    #[cfg(feature = "jellyfin-import")]
+    #[cfg(any(test, feature = "jellyfin-import"))]
     pub fn set_jellyfin_password(&mut self, uid: &str, raw: String) {
         if let Some(d) = self
             .devices

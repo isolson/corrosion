@@ -731,6 +731,45 @@ async fn jellyfin_passwords_become_revocable_app_passwords() {
 }
 
 #[tokio::test]
+async fn abandoned_jellyfin_password_login_keeps_hashing_lock() {
+    let s = Site::new(json!({})).await;
+    let uid = s.post("/account/users", json!({"Username":"Viewer"})).await["Id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hash = "$PBKDF2-SHA512$iterations=1000$000102030405060708090A0B0C0D0E0F$3BC18D0C12F7496ED4CCC9FBC2AD0385F6D5D98B2E4D5BBF8BE7A981AC2AE2D21174B32051E2AD99ABBFA4EC8CF78E6791C383924E54DA61786D93F150495874";
+    s.app
+        .db
+        .lock()
+        .unwrap()
+        .set_jellyfin_password(&uid, hash.into());
+
+    let gate = s.app.auth.hash_gate.clone().lock_owned().await;
+    let client = tokio::spawn(
+        s.public("POST", "/Users/AuthenticateByName")
+            .json(&json!({"Username":"Viewer","Pw":"Old horse 1"}))
+            .send(),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while s.app.auth.hashing.try_lock().is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // The client leaves mid-hash. Hyper drops the handler; the blocking task keeps the lock.
+    client.abort();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(s.app.auth.hashing.try_lock().is_err());
+    drop(gate);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let _ = s.app.auth.hashing.lock().await;
+    })
+    .await
+    .unwrap();
+}
+
+#[tokio::test]
 async fn public_info_logout_cookie_favicon_and_robots() {
     let s = Site::new(json!({})).await;
     let available = |b: RequestBuilder| async move { value(b).await["BootstrapAvailable"].clone() };

@@ -121,19 +121,28 @@ class AppGraph(private val context: Context) {
     val profile: JsonObject by lazy { DeviceProfile.build(supports = ::supported) }
     val liveProfile: JsonObject by lazy { DeviceProfile.build(forLive = true, supports = ::supported) }
 
+    private val decoderMimes: Set<String> by lazy {
+        buildSet {
+            for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
+                if (info.isEncoder) continue
+                for (type in info.supportedTypes) add(type.lowercase())
+            }
+        }
+    }
+
     @OptIn(UnstableApi::class)
-    private fun supported(codec: String): Boolean {
-        val mime = DeviceProfile.MIME[codec] ?: return false
-        val decoders = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-        if (decoders.any { !it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }) return true
+    @Suppress("DEPRECATION")
+    private val audioCapabilities: AudioCapabilities by lazy { AudioCapabilities.getCapabilities(context) }
+
+    @OptIn(UnstableApi::class)
+    private fun supported(codec: String): Boolean = DeviceProfile.isCodecSupported(codec, decoderMimes) { c ->
         // Surround formats often play by HDMI passthrough with no decoder on the device.
-        val encoding = when (codec) {
+        val encoding = when (c) {
             "ac3" -> C.ENCODING_AC3
             "eac3" -> C.ENCODING_E_AC3
             "dts" -> C.ENCODING_DTS
-            else -> return false
+            else -> return@isCodecSupported false
         }
-        @Suppress("DEPRECATION")
-        return AudioCapabilities.getCapabilities(context).supportsEncoding(encoding)
+        audioCapabilities.supportsEncoding(encoding)
     }
 }

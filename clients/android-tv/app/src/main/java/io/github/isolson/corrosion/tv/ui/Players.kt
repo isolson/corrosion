@@ -93,7 +93,7 @@ fun buildPlayer(context: Context, headers: Map<String, String> = emptyMap()): Ex
  * and sends the anonymous MediaBrowser client header on every HLS request.
  */
 @OptIn(UnstableApi::class)
-fun buildLivePlayer(context: Context, headers: Map<String, String> = emptyMap()): ExoPlayer {
+fun buildLivePlayer(context: Context, headers: Map<String, String> = emptyMap(), preview: Boolean = false): ExoPlayer {
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
             /* minBufferMs = */ 4_000,
@@ -112,9 +112,19 @@ fun buildLivePlayer(context: Context, headers: Map<String, String> = emptyMap())
         .setLoadControl(loadControl)
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
-            /* handleAudioFocus = */ true,
+            /* handleAudioFocus = */ !preview,
         )
         .build()
+        .apply {
+            // The guide hands off the lease, never this player. Skip unused decoders before prepare.
+            if (preview) {
+                volume = 0f
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+            }
+        }
 }
 
 /**
@@ -170,7 +180,7 @@ fun DeckActionButton(
     }
     Surface(
         onClick = onClick,
-        modifier = modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
+        modifier = modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp).touchTap(onClick),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = container,

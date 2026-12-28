@@ -29,19 +29,23 @@ data class ClientInfo(
     val deviceId: String,
     val version: String,
 ) {
-    fun header(token: String?): String {
-        val q = ::headerValue
-        val base = "MediaBrowser Client=\"${q(client)}\", Device=\"${q(device)}\", " +
-            "DeviceId=\"${q(deviceId)}\", Version=\"${q(version)}\""
-        return if (token.isNullOrEmpty()) base else "$base, Token=\"${q(token)}\""
-    }
+    private val baseHeader: String =
+        "MediaBrowser Client=\"${headerValue(client)}\", Device=\"${headerValue(device)}\", " +
+            "DeviceId=\"${headerValue(deviceId)}\", Version=\"${headerValue(version)}\""
+
+    private val anonymousHeaderMap: Map<String, String> = mapOf("Authorization" to baseHeader)
+
+    fun header(token: String?): String =
+        if (token.isNullOrEmpty()) baseHeader else "$baseHeader, Token=\"${headerValue(token)}\""
 
     /**
      * Headers for Coil and ExoPlayer. Auth rides in `?tag=` or `api_key`/`LiveStreamId`; the
      * token-less header only names the client, so the server can attribute these requests.
      */
-    fun anonymousHeaders(): Map<String, String> = mapOf("Authorization" to header(null))
+    fun anonymousHeaders(): Map<String, String> = anonymousHeaderMap
 }
+
+private val MULTI_SPACE = Regex(" {2,}")
 
 /**
  * Header-safe value. The server does not percent-decode, so map typographic quotes to ASCII,
@@ -54,7 +58,7 @@ fun headerValue(v: String): String {
             '\\' -> append('/')
             else -> if (c in ' '..'~') append(c)
         }
-    }.replace(Regex(" {2,}"), " ").trim()
+    }.replace(MULTI_SPACE, " ").trim()
     return s.ifEmpty { "Android TV" }
 }
 

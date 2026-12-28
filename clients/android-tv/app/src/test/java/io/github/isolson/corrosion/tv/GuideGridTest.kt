@@ -1,6 +1,7 @@
 package io.github.isolson.corrosion.tv
 
 import io.github.isolson.corrosion.tv.data.Item
+import io.github.isolson.corrosion.tv.domain.GridCell
 import io.github.isolson.corrosion.tv.domain.GuideGrid
 import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockWebServer
@@ -68,7 +69,14 @@ class GuideGridTest {
         val a = row.cells.first()
         assertTrue(a.isAiring(Instant.parse("2026-12-21T22:00:00Z")))
         assertFalse(a.isAiring(Instant.parse("2026-12-21T22:20:00Z")))
+        assertEquals(Instant.parse("2026-12-21T19:15:00Z"), a.programStart)
+        assertEquals(Instant.parse("2026-12-21T22:15:00Z"), a.programEnd)
+        assertNull("a gap has no pre-parsed programme bounds", row.cells.last().programStart)
         assertFalse("a gap never airs", row.cells.last().isAiring(start))
+
+        val manual = GridCell("m", program("m", "c1", "21:00", "22:00"), start, end, continued = false)
+        assertTrue(manual.isAiring(Instant.parse("2026-12-21T21:30:00Z")))
+        assertFalse(manual.isAiring(Instant.parse("2026-12-21T22:00:00Z")))
     }
 
     @Test fun displayNameDropsTheCountryTag() {

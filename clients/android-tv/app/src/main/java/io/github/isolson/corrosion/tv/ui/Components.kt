@@ -8,6 +8,11 @@ import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.runtime.rememberUpdatedState
+import androidx.compose.ui.input.pointer.pointerInput
+import io.github.isolson.corrosion.tv.domain.DevicePosture
+import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -157,12 +162,20 @@ fun Modifier.rememberFocus(key: String?): Modifier {
     return focusRequester(fr).onFocusChanged { if (it.isFocused) mem.key = key }
 }
 
+/** TV Material handles keys and accessibility actions but needs a pointer handler on touch devices. */
+@Composable
+internal fun Modifier.touchTap(onClick: () -> Unit): Modifier {
+    if (LocalDevicePosture.current is DevicePosture.Normal) return this
+    val action by rememberUpdatedState(onClick)
+    return pointerInput(Unit) { detectTapGestures { action() } }
+}
+
 /** Only the art scales and glows on focus; the caption below stays put. */
 @Composable
 fun ArtCard(onClick: () -> Unit, modifier: Modifier = Modifier, focusKey: String? = null, content: @Composable () -> Unit) {
     Card(
         onClick = onClick,
-        modifier = modifier.rememberFocus(focusKey),
+        modifier = modifier.rememberFocus(focusKey).touchTap(onClick),
         shape = CardDefaults.shape(Tokens.CardShape),
         colors = CardDefaults.colors(containerColor = Tokens.Surface, focusedContainerColor = Tokens.Surface),
         scale = CardDefaults.scale(focusedScale = Tokens.FocusScale),
@@ -253,7 +266,7 @@ fun Chip(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, selec
 private fun PillButton(text: String, icon: ImageVector?, onClick: () -> Unit, modifier: Modifier, primary: Boolean, focusKey: String?) {
     Button(
         onClick = onClick,
-        modifier = modifier.rememberFocus(focusKey),
+        modifier = modifier.rememberFocus(focusKey).touchTap(onClick),
         shape = ButtonDefaults.shape(RoundedCornerShape(50)),
         scale = ButtonDefaults.scale(focusedScale = 1.06f),
         colors = if (primary) {

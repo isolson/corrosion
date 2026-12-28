@@ -24,7 +24,7 @@ The one APK serves Android TV, phones, tablets and foldables. Android TV (`UI_MO
 |---|---|---|
 | Clamshell, Tabletop | Horizontal hinge or fold, half-opened or separating | Video on the upper screen. Playback controls and the Live TV channel switcher on the lower screen. The hinge stays black. |
 | Book | Vertical hinge or fold | Video on the left screen. Controls and channels on the right screen. |
-| Tent | Compact landscape touchscreen with no active fold | Full-bleed video. Touch gestures and auto-hiding controls at the bottom. |
+| Tent | Touchscreen with no active fold | Full-bleed video. Touch gestures and auto-hiding controls at the bottom. |
 
 ### iOS, iPadOS and macOS native integration
 

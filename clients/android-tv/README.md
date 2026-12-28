@@ -1,4 +1,4 @@
-# Corrosion for Android TV
+# Corrosion for Android and Android TV
 
 Kotlin, Compose for TV (`androidx.tv:tv-material`), Media3 ExoPlayer. Direct play only. Spec: [docs/native-clients.md](../../docs/native-clients.md).
 
@@ -20,6 +20,10 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # platform 35, bui
 ```
 
 Without the binary or `python3` the suite is skipped (JUnit Assume), so `./gradlew testDebugUnitTest` stays green on hosts without Rust. With the `--tests '*e2e*'` filter alone, Gradle reports "No tests found" when the suite skips; that is expected.
+
+## Phone emulator check
+
+On a fresh portrait API 34 phone emulator with the debug APK installed, run `python3 clients/e2e/android_touch.py emulator-5554` from the repository root (use the serial from `adb devices`). Requires adb, Python, Cargo and ffmpeg on PATH. The check signs in to a temporary loopback server, taps Live TV and News, then verifies presented video frames with SurfaceFlinger. The sample frame rate depends on host load and graphics emulation. Use a disposable emulator since it retains the temporary sign-in.
 
 ## Run on a device
 

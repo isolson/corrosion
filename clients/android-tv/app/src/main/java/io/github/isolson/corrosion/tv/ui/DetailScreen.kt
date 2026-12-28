@@ -213,7 +213,7 @@ private fun EpisodeRow(ep: Item, nav: Nav) {
     val compact = LocalConfiguration.current.screenWidthDp < 500
     Surface(
         onClick = { nav.play(ep) },
-        modifier = Modifier.padding(horizontal = if (compact) 16.dp else Tokens.SafeX, vertical = 6.dp).fillMaxWidth().rememberFocus(ep.id),
+        modifier = Modifier.padding(horizontal = if (compact) 16.dp else Tokens.SafeX, vertical = 6.dp).fillMaxWidth().rememberFocus(ep.id).touchTap { nav.play(ep) },
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Tokens.Glass),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),

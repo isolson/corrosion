@@ -160,8 +160,10 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
         }
     }
 
-    val selectionRow = allRows.firstOrNull { it.channel.id == selectedChannel }
+    val allRowById = remember(allRows) { allRows.associateBy { it.channel.id } }
+    val selectionRow = selectedChannel?.let { allRowById[it] }
     val selection = selectionRow?.let { r -> r to (r.cells.firstOrNull { it.id == selectedCell } ?: GuideGrid.cell(r, now)) }
+    val canPageBack = windowStart > GuideGrid.slotStart(now)
 
     val fieldFocus = remember { FocusRequester() }
     val pillFocus = remember { FocusRequester() }
@@ -247,7 +249,7 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
                             now = now,
                             windowStart = windowStart,
                             windowEnd = windowEnd,
-                            canPageBack = windowStart > GuideGrid.slotStart(Instant.now()),
+                            canPageBack = canPageBack,
                             refocus = refocus,
                             onRefocused = { refocus = null },
                             onFocusCell = { cell ->
@@ -311,9 +313,9 @@ private fun PreviewLifecycle(nav: Nav, vm: LiveGuideViewModel, focused: () -> St
 @Composable
 private fun PreviewPane(nav: Nav, vm: LiveGuideViewModel, channel: Item?) {
     val context = LocalContext.current
-    val headers = nav.graph.client.anonymousHeaders()
+    val headers = remember(nav.graph.client) { nav.graph.client.anonymousHeaders() }
     val state by vm.preview.ui.collectAsState()
-    val player = remember { buildLivePlayer(context, headers).apply { volume = 0f; playWhenReady = true } }
+    val player = remember { buildLivePlayer(context, headers, preview = true).apply { playWhenReady = true } }
     DisposableEffect(player) { onDispose { player.release() } }
     LaunchedEffect(state.tune?.url) {
         val url = state.tune?.url
@@ -512,7 +514,9 @@ private fun GridRowView(
                             (if (cell.continued) "‹ " else "") + (cell.program?.name ?: "No information"),
                             style = Tokens.Label, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        cell.program?.startDate?.let { Text(timeOf(it), style = Tokens.Caption, maxLines = 1) }
+                        cell.program?.startDate?.let { startStr ->
+                            Text(remember(startStr) { timeOf(startStr) }, style = Tokens.Caption, maxLines = 1)
+                        }
                     }
                 }
             }

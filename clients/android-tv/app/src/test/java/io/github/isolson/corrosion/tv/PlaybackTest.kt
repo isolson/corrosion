@@ -10,6 +10,7 @@ import io.github.isolson.corrosion.tv.domain.PlaybackPlan
 import io.github.isolson.corrosion.tv.domain.PlayerInfo
 import io.github.isolson.corrosion.tv.domain.nextEpisode
 import io.github.isolson.corrosion.tv.domain.nextToPlay
+import io.github.isolson.corrosion.tv.domain.nextSecondTickDelayMs
 import io.github.isolson.corrosion.tv.domain.LiveErrorAction
 import io.github.isolson.corrosion.tv.domain.liveErrorAction
 import androidx.media3.common.PlaybackException
@@ -332,5 +333,29 @@ class PlaybackTest {
         val live = LiveTune("ch1", "lease1", "https://tv.test/master.m3u8?api_key=secret-tok", "ps")
         assertFalse(live.toString().contains("secret-tok"))
         assertFalse(live.toString().contains("api_key"))
+    }
+
+    @Test fun nextSecondTickDelayAlignsToWholeSecondBoundaries() {
+        assertEquals(1_000L, nextSecondTickDelayMs(0L))
+        assertEquals(750L, nextSecondTickDelayMs(250L))
+        assertEquals(100L, nextSecondTickDelayMs(950L))
+        assertEquals(1_000L, nextSecondTickDelayMs(1_000L))
+        assertEquals(1_000L, nextSecondTickDelayMs(-50L))
+    }
+
+    @Test fun deviceProfileCodecSupportChecksDecodersAndSurroundPassthrough() {
+        val mimes = setOf("video/avc", "audio/mp4a-latm")
+        assertTrue(DeviceProfile.isCodecSupported("h264", mimes))
+        assertFalse(DeviceProfile.isCodecSupported("hevc", mimes))
+        assertFalse("passthrough never enables video codecs", DeviceProfile.isCodecSupported("hevc", emptySet()) { true })
+        assertTrue(DeviceProfile.isCodecSupported("ac3", emptySet()) { it == "ac3" })
+        assertFalse(DeviceProfile.isCodecSupported("eac3", emptySet()) { it == "ac3" })
+        assertTrue(DeviceProfile.isCodecSupported("dts", emptySet()) { it == "dts" })
+        assertFalse(DeviceProfile.isCodecSupported("unknown", mimes) { true })
+
+        val dp = DeviceProfile.build { c -> DeviceProfile.isCodecSupported(c, mimes) { it == "ac3" } }["DeviceProfile"]!!
+            .jsonObject["DirectPlayProfiles"]!!.jsonArray[0].jsonObject
+        assertEquals("h264", dp["VideoCodec"]!!.jsonPrimitive.content)
+        assertEquals("aac,ac3", dp["AudioCodec"]!!.jsonPrimitive.content)
     }
 }

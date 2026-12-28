@@ -48,6 +48,7 @@ import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
+import androidx.compose.runtime.LongState
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
@@ -89,6 +90,7 @@ import io.github.isolson.corrosion.tv.domain.PlaybackReporter.Companion.TICKS_PE
 import io.github.isolson.corrosion.tv.domain.StreamVariant
 import io.github.isolson.corrosion.tv.domain.hasUnsupportedRequiredTrack
 import io.github.isolson.corrosion.tv.domain.isIncompatibleError
+import io.github.isolson.corrosion.tv.domain.nextSecondTickDelayMs
 import io.github.isolson.corrosion.tv.domain.nextToPlay
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.delay
@@ -197,9 +199,10 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     }
     var activeVariantId by remember(player) { mutableStateOf(plan.variants.firstOrNull()?.id ?: plan.mediaSourceId) }
     var failedVariantIds by remember(player) { mutableStateOf(emptySet<String>()) }
+    var advancing by remember(player) { mutableStateOf(player.isPlaying) }
     var isPlaying by remember(player) { mutableStateOf(player.playWhenReady) }
     var isMuted by remember(player) { mutableStateOf(player.volume == 0f) }
-    var positionMs by remember(player) { mutableLongStateOf(plan.startTicks / TICKS_PER_MS) }
+    val positionMs = remember(player) { mutableLongStateOf(plan.startTicks / TICKS_PER_MS) }
     var durationMs by remember(player) { mutableLongStateOf((item.runTimeTicks / TICKS_PER_MS).coerceAtLeast(0L)) }
     var hasSubtitles by remember(player) { mutableStateOf(plan.subtitles.isNotEmpty()) }
     var subtitlesOn by remember(player) { mutableStateOf(false) }
@@ -243,7 +246,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
             override fun onPlaybackStateChanged(state: Int) {
                 val d = player.duration
                 if (d != C.TIME_UNSET && d > 0) durationMs = d
-                positionMs = player.currentPosition.coerceAtLeast(0L)
+                positionMs.longValue = player.currentPosition.coerceAtLeast(0L)
                 when (state) {
                     Player.STATE_READY -> report { start(ticks()) }
                     Player.STATE_ENDED -> {
@@ -252,6 +255,11 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                         playNext(nav, item)
                     }
                 }
+            }
+
+            override fun onIsPlayingChanged(isPlaying: Boolean) {
+                advancing = isPlaying
+                positionMs.longValue = player.currentPosition.coerceAtLeast(0L)
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
@@ -269,7 +277,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
             }
 
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
-                positionMs = new.positionMs.coerceAtLeast(0L)
+                positionMs.longValue = new.positionMs.coerceAtLeast(0L)
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                     val t = new.positionMs * TICKS_PER_MS
                     report { seeked(t, !player.playWhenReady) }
@@ -294,21 +302,23 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     }
     LaunchedEffect(player) {
         while (true) {
-            delay(1_000)
-            val t = ticks()
-            val paused = !player.playWhenReady
-            reporter.tick(t, paused)
+            val waitMs = reporter.nextProgressDelayMs() ?: break
+            delay(waitMs.coerceAtLeast(1L))
+            reporter.tick(ticks(), !player.playWhenReady)
         }
     }
-    LaunchedEffect(player, posture) {
-        if (posture is DevicePosture.Normal) return@LaunchedEffect
+    // TV uses Media3 controls. Touch controls need position updates only while visible and moving.
+    val showProgress = when (posture) {
+        DevicePosture.Normal -> false
+        DevicePosture.Tent -> tentHudVisible || !isPlaying || isScrubbing
+        else -> true
+    }
+    LaunchedEffect(player, showProgress, advancing, isScrubbing) {
+        if (!showProgress || !advancing || isScrubbing) return@LaunchedEffect
         while (true) {
-            val d = player.duration
-            if (d != C.TIME_UNSET && d > 0) durationMs = d
-            if (!isScrubbing) {
-                positionMs = player.currentPosition.coerceAtLeast(0L)
-            }
-            delay(500)
+            val position = player.currentPosition.coerceAtLeast(0L)
+            positionMs.longValue = position
+            delay(nextSecondTickDelayMs(position))
         }
     }
     LaunchedEffect(tentActivity, tentHudVisible, isPlaying, isScrubbing, posture) {
@@ -363,7 +373,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     val seekTo: (Long) -> Unit = { targetMs ->
         val clamped = if (durationMs > 0L) targetMs.coerceIn(0L, durationMs) else targetMs.coerceAtLeast(0L)
         player.seekTo(clamped)
-        positionMs = clamped
+        positionMs.longValue = clamped
         tentActivity = System.currentTimeMillis()
     }
     val seekBy: (Long) -> Unit = { deltaMs ->
@@ -433,7 +443,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                     },
                 )
                 AnimatedVisibility(
-                    visible = tentHudVisible || !isPlaying || isScrubbing,
+                    visible = showProgress,
                     enter = fadeIn(),
                     exit = fadeOut(),
                     modifier = Modifier.fillMaxSize(),
@@ -467,7 +477,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
 @Composable
 private fun VodControlDeck(
     item: Item,
-    positionMs: Long,
+    positionMs: LongState,
     durationMs: Long,
     isPlaying: Boolean,
     isMuted: Boolean,
@@ -545,7 +555,7 @@ private fun VodControlDeck(
 @Composable
 private fun TentVodHud(
     item: Item,
-    positionMs: Long,
+    positionMs: LongState,
     durationMs: Long,
     isPlaying: Boolean,
     isMuted: Boolean,
@@ -628,7 +638,7 @@ private fun TentVodHud(
 /** Touch-friendly scrub/progress bar supporting both tap-to-seek and drag-to-scrub. */
 @Composable
 private fun TouchScrubBar(
-    positionMs: Long,
+    positionMs: LongState,
     durationMs: Long,
     onSeekTo: (Long) -> Unit,
     onScrubbingChange: (Boolean) -> Unit,
@@ -636,9 +646,10 @@ private fun TouchScrubBar(
 ) {
     var dragFraction by remember { mutableStateOf<Float?>(null) }
     val safeDuration = durationMs.coerceAtLeast(0L)
-    val liveFraction = if (safeDuration > 0L) (positionMs.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f) else 0f
+    val position = positionMs.longValue
+    val liveFraction = if (safeDuration > 0L) (position.toFloat() / safeDuration.toFloat()).coerceIn(0f, 1f) else 0f
     val displayFraction = dragFraction ?: liveFraction
-    val displayPositionMs = if (dragFraction != null) (displayFraction * safeDuration).toLong() else positionMs
+    val displayPositionMs = if (dragFraction != null) (displayFraction * safeDuration).toLong() else position
     val remainingMs = (safeDuration - displayPositionMs).coerceAtLeast(0L)
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {

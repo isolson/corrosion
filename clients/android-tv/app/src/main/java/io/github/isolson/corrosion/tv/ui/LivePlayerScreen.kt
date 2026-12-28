@@ -669,7 +669,7 @@ private fun CompanionChannelCard(
     val activeBorder = Border(BorderStroke(1.5.dp, Tokens.Accent), shape = RoundedCornerShape(12.dp))
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().touchTap(onClick),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ClickableSurfaceDefaults.colors(
             containerColor = if (active) Tokens.Accent.copy(alpha = 0.16f) else Tokens.Glass,

@@ -20,6 +20,7 @@ import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.collectAsState
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -39,6 +40,8 @@ import io.github.isolson.corrosion.tv.AppGraph
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.data.Session
+import io.github.isolson.corrosion.tv.domain.DevicePosture
+import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
 import io.github.isolson.corrosion.tv.domain.GuideComposer
 import io.github.isolson.corrosion.tv.domain.GuideGrid
 import io.github.isolson.corrosion.tv.domain.GuidePreview
@@ -157,7 +160,7 @@ fun LiveGuideScreen(nav: Nav, session: Session, searchKey: Flow<Unit> = emptyFlo
             }
             !ui.loading && !ui.failed && ui.rows.isEmpty() ->
                 EmptyLine(if (session.isAdmin) "No channels. Check the tuner on the server." else "No channels available.")
-            !compact -> GuideGridView(nav, vm, ui, searchKey)
+            !compact && LocalDevicePosture.current is DevicePosture.Normal -> GuideGridView(nav, vm, ui, searchKey)
             else -> LazyColumn(contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(ui.rows, key = { it.channel.id }, contentType = { "channel" }) { row ->
                     ChannelRow(row, api, ui.now) { nav.push(Route.LivePlayer(row.channel.id)) }
@@ -167,16 +170,18 @@ fun LiveGuideScreen(nav: Nav, session: Session, searchKey: Flow<Unit> = emptyFlo
     }
 }
 
+private val ChannelLogoShape = RoundedCornerShape(8.dp)
+
 @Composable
 fun ChannelLogo(channel: Item, api: CorrosionApi, size: Int = 48) {
-    val logoUrl = api.channelLogoUrl(channel, size * 3)
-    val shape = RoundedCornerShape(8.dp)
+    val primaryTag = channel.imageTags["Primary"]
+    val logoUrl = remember(channel.id, primaryTag, api, size) { api.channelLogoUrl(channel, size * 3) }
     Box(
         Modifier
             .width((size * 1.25f).dp)
             .height(size.dp)
-            .clip(shape)
-            .background(Tokens.Glass, shape),
+            .clip(ChannelLogoShape)
+            .background(Tokens.Glass, ChannelLogoShape),
         contentAlignment = Alignment.Center,
     ) {
         if (logoUrl != null) {
@@ -197,7 +202,7 @@ fun ChannelRow(row: GuideRow, api: CorrosionApi, now: Instant, onClick: () -> Un
     val compact = LocalConfiguration.current.screenWidthDp < 600
     Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth(),
+        modifier = Modifier.fillMaxWidth().touchTap(onClick),
         shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
         colors = ClickableSurfaceDefaults.colors(containerColor = Tokens.Glass, focusedContainerColor = Tokens.GlassStrong),
         scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),

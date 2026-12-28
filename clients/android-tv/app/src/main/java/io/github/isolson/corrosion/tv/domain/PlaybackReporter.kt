@@ -29,9 +29,17 @@ class PlaybackReporter(
         post(START, ticks, false)
     }
 
-    /** Call often (e.g. every second). Posts progress once per interval. */
+    /** Call often or when [nextProgressDelayMs] elapses. Posts progress once per interval. */
     suspend fun tick(ticks: Long, paused: Boolean) {
         if (started && !stopped && clock() - last >= intervalMs) post(PROGRESS, ticks, paused)
+    }
+
+    /** Milliseconds until the next periodic progress report is due, or `null` once stopped. */
+    fun nextProgressDelayMs(): Long? = when {
+        stopped -> null
+        !started -> intervalMs.coerceAtLeast(0L)
+        intervalMs <= 0L -> 0L
+        else -> (intervalMs - (clock() - last)).coerceIn(0L, intervalMs)
     }
 
     suspend fun pauseChanged(ticks: Long, paused: Boolean) {

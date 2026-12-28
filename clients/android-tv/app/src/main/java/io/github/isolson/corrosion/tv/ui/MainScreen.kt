@@ -6,7 +6,6 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
@@ -15,7 +14,6 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
@@ -52,7 +50,7 @@ private enum class TopTab(val label: String, val icon: ImageVector) {
     Settings("Settings", Icons.Filled.Settings),
 }
 
-/** Floating glass pill nav over full-bleed content. Tabs select on focus, as on tvOS. */
+/** Floating glass pill nav over full-bleed content. Only activation changes tabs. */
 @Composable
 fun MainScreen(nav: Nav, session: Session) {
     val tabs = TopTab.entries.filter {
@@ -95,7 +93,8 @@ fun MainScreen(nav: Nav, session: Session) {
             } else {
                 Spacer(Modifier.width(10.dp))
             }
-            Box(if (compact) Modifier.weight(1f).horizontalScroll(rememberScrollState()) else Modifier) {
+            // TabRow owns horizontal scrolling and needs a finite viewport.
+            Box(if (compact) Modifier.weight(1f) else Modifier) {
                 TabRow(
                     selectedTabIndex = selected,
                     modifier = Modifier.background(Tokens.Glass, RoundedCornerShape(50)).padding(4.dp),
@@ -115,6 +114,7 @@ fun MainScreen(nav: Nav, session: Session) {
                             // Select on click: passing over tabs must not load screens or start the guide poll.
                             onFocus = {},
                             onClick = { selected = i },
+                            modifier = Modifier.touchTap { selected = i },
                             colors = TabDefaults.pillIndicatorTabColors(
                                 contentColor = Tokens.Text2, selectedContentColor = Tokens.Ink,
                                 focusedContentColor = Tokens.Ink, focusedSelectedContentColor = Tokens.Ink,

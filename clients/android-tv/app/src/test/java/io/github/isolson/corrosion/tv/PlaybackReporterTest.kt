@@ -7,6 +7,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonObject
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
+import org.junit.Assert.assertNull
 import org.junit.Test
 
 class PlaybackReporterTest {
@@ -48,5 +49,30 @@ class PlaybackReporterTest {
         val body = Json.parseToJsonElement(req.body.readUtf8()).jsonObject
         assertEquals(setOf("ItemId", "PositionTicks", "PlaySessionId", "MediaSourceId", "IsPaused"), body.keys)
         server.shutdown()
+    }
+
+    @Test fun nextProgressDelayTracksDeadlineAndStops() = runBlocking {
+        var now = 1_000L
+        val r = PlaybackReporter("i1", "ps1", "src1", { _, _ -> }, { now }, intervalMs = 15_000L)
+
+        assertEquals(15_000L, r.nextProgressDelayMs())
+        r.start(0)
+        assertEquals(15_000L, r.nextProgressDelayMs())
+
+        now = 6_000L
+        assertEquals(10_000L, r.nextProgressDelayMs())
+
+        now = 16_000L
+        assertEquals(0L, r.nextProgressDelayMs())
+        r.tick(160_000_000L, false)
+        assertEquals(15_000L, r.nextProgressDelayMs())
+
+        now = 21_000L
+        r.seeked(500_000_000L, false)
+        now = 25_000L
+        assertEquals(11_000L, r.nextProgressDelayMs())
+
+        r.stop(500_000_000L)
+        assertNull(r.nextProgressDelayMs())
     }
 }

@@ -134,6 +134,12 @@ fun liveErrorAction(errorCode: Int): LiveErrorAction =
 const val LIVE_TARGET_OFFSET_MS = 3_000L
 const val LIVE_MAX_OFFSET_MS = 6_000L
 
+/** Delay in ms until the next whole-second playback position boundary, clamped to avoid tight wakeups. */
+fun nextSecondTickDelayMs(positionMs: Long): Long {
+    val remainder = positionMs.coerceAtLeast(0L) % 1_000L
+    return (1_000L - remainder).coerceIn(100L, 1_000L)
+}
+
 /** Live leases. An interface so the zapping logic is testable without a server. */
 interface LiveTuner {
     suspend fun tune(channelId: String): LiveTune

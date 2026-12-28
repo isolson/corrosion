@@ -183,7 +183,14 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     val graph = nav.graph
     val posture = LocalDevicePosture.current
     val reporter = remember(plan) {
-        PlaybackReporter(plan.itemId, plan.playSessionId, plan.mediaSourceId, { p, r -> graph.api.report(p, r) }, SystemClock::elapsedRealtime)
+        val api = graph.api
+        val profile = graph.session
+        PlaybackReporter(plan.itemId, plan.playSessionId, plan.mediaSourceId, { path, report ->
+            api.report(path, report)
+            if (path == PlaybackReporter.STOPPED && posture != DevicePosture.Normal && graph.session === profile) {
+                graph.widgets.refresh(profile)
+            }
+        }, SystemClock::elapsedRealtime)
     }
     val player = remember(plan) {
         buildPlayer(context, graph.memory, graph.client.anonymousHeaders()).apply {

@@ -25,7 +25,7 @@ Without the binary or `python3` the suite is skipped (JUnit Assume), so `./gradl
 
 Use a fresh disposable API 34 phone or Android TV emulator with adb, Python, Cargo and ffmpeg on PATH. Build with `./gradlew assembleBenchmark` for release optimization and a local development signature. Install `app/build/outputs/apk/benchmark/app-benchmark.apk` on the emulator. From the repository root run `python3 clients/e2e/android_touch.py emulator-5554` using the serial from `adb devices`.
 
-The test signs in to a temporary loopback server, plays a 720p30 movie and a 360p25 live channel, checks system media controls and verifies lease cleanup. Phones exercise touch and picture-in-picture. TV uses the D-pad and checks the muted guide preview and both directions of a Better Picture switch. Clear the test app's data before repeating. For a build predating the media controls, use `--baseline` and lock the phone in landscape before launch.
+The test signs in to a temporary loopback server, plays a 720p30 movie and a 360p25 live channel, checks system media controls and verifies lease cleanup. Phones exercise touch and picture-in-picture. TV uses the D-pad and checks the muted guide preview and both directions of a Better Picture switch. Use the stock Android TV Home launcher with its default channels to check Recently Added, opening details and clearing recommendations after sign-out. Clear the test app's data before repeating. For a build predating the media controls, use `--baseline` and lock the phone in landscape before launch.
 
 For widgets, run `python3 clients/e2e/android_widgets.py emulator-5554` on a fresh, signed-out phone emulator with JDK 17 and Android SDK 35 (`ANDROID_HOME`, Build Tools 35.0.0). It temporarily installs a widget host, grants it binding access and removes it after checking artwork, both tap destinations and sign-out.
 
@@ -63,6 +63,10 @@ The token is sealed with an AES-GCM Android Keystore key in `noBackupFilesDir`. 
 On a phone or tablet, hold the launcher icon for Search, Live TV, Movies and Shows. The available shortcuts follow the signed-in profile. Signing out removes them.
 
 When signed in, open `corrosion://movies`, `corrosion://shows`, `corrosion://live`, `corrosion://settings` or `corrosion://search?q=Harbor`. Use `corrosion://item/<id>` for details, `corrosion://play/<id>` to play and `corrosion://tune/<id>` for a channel. Links refer to the current server.
+
+## Android TV Home
+
+On launchers that support channels, open Corrosion after signing in to populate **Recently Added**. Select a poster to open details. Use the launcher’s channel settings to hide the row. Signing out removes the titles and revokes access to their posters.
 
 ## Phone and tablet widgets
 

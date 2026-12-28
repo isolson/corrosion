@@ -1,5 +1,6 @@
 package io.github.isolson.corrosion.tv
 
+import android.app.SearchManager
 import android.app.UiModeManager
 import android.content.Intent
 import android.content.pm.PackageManager
@@ -40,11 +41,18 @@ import kotlinx.coroutines.launch
 class LinkActivity : android.app.Activity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
-        if (intent.action == Intent.ACTION_VIEW && DeepLink.parse(intent.dataString) != null) {
+        val destination = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.takeIf { it.length <= 256 }?.let {
+                android.net.Uri.parse("corrosion://search").buildUpon().appendQueryParameter("q", it).build()
+            }
+            else -> null
+        }
+        if (destination != null && DeepLink.parse(destination.toString()) != null) {
             val tv = getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
                 packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
             val target = if (tv) TvActivity::class.java else MainActivity::class.java
-            startActivity(Intent(this, target).setAction(Intent.ACTION_VIEW).setData(intent.data))
+            startActivity(Intent(this, target).setAction(Intent.ACTION_VIEW).setData(destination))
         }
         finish()
     }

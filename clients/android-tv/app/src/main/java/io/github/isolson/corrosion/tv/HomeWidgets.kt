@@ -61,6 +61,10 @@ open class HomeWidget : AppWidgetProvider() {
     }
 }
 
+internal suspend fun CorrosionApi.recentTitles(): List<Item> =
+    items("Recursive" to "true", "IncludeItemTypes" to "Movie,Series", "SortBy" to "DateCreated",
+        "SortOrder" to "Descending", "Limit" to "8").items
+
 internal fun widgetItems(items: List<Item>, upNext: Boolean): List<Item> =
     items.asSequence()
         .filter { it.type == "Movie" || it.type == (if (upNext) "Episode" else "Series") }
@@ -81,6 +85,7 @@ internal class HomeWidgets(private val context: Context, private val graph: AppG
     private val publishing = Mutex()
     private var update: Job? = null
     private var profile: Pair<String, String>? = null
+    private var pendingClear = false
 
     fun forget(upNext: Boolean) {
         cards.remove(upNext)
@@ -88,8 +93,9 @@ internal class HomeWidgets(private val context: Context, private val graph: AppG
 
     fun refresh(session: Session?) {
         val account = session?.takeUnless { it.liveOnly }?.let { it.server to it.userId }
-        val clear = account == null || account != profile
-        if (clear) cards.clear()
+        pendingClear = pendingClear || account == null || account != profile
+        if (pendingClear) cards.clear()
+        profile = account
         update?.cancel()
         update = graph.appScope.launch {
             val manager = AppWidgetManager.getInstance(context) ?: return@launch
@@ -99,8 +105,10 @@ internal class HomeWidgets(private val context: Context, private val graph: AppG
                 }.filter { it.second.isNotEmpty() }
             }
             cards.keys.retainAll(targets.map { it.first }.toSet())
-            if (clear) for ((upNext, ids) in targets) render(manager, ids, upNext)
-            profile = account
+            if (pendingClear) {
+                for ((upNext, ids) in targets) render(manager, ids, upNext)
+                pendingClear = false
+            }
             if (session == null || account == null || targets.isEmpty() || graph.session !== session) return@launch
             val api = graph.api
             for ((upNext, ids) in targets) {
@@ -129,8 +137,7 @@ internal class HomeWidgets(private val context: Context, private val graph: AppG
             val resume = api.resume().items
             resume + HomeComposer.upNext(HomeTab.Shows, resume, api.nextUp().items)
         } else {
-            api.items("Recursive" to "true", "IncludeItemTypes" to "Movie,Series", "SortBy" to "DateCreated",
-                "SortOrder" to "Descending", "Limit" to "8").items
+            api.recentTitles()
         }
         val cached = cards[upNext].orEmpty()
         return widgetItems(items, upNext).map { item ->
@@ -144,7 +151,7 @@ internal class HomeWidgets(private val context: Context, private val graph: AppG
                     .diskCachePolicy(CachePolicy.DISABLED).build()
                 graph.imageLoader.execute(request).drawable?.toBitmap()
             }
-            val title = listOfNotNull(item.seriesName, item.name).joinToString(" · ")
+            val title = listOfNotNull(item.seriesName, item.name).filter(String::isNotBlank).joinToString(" · ")
             WidgetCard(title, "corrosion://${if (upNext) "play" else "item"}/${item.id}", art.url, bitmap)
         }
     }
@@ -162,8 +169,8 @@ internal class HomeWidgets(private val context: Context, private val graph: AppG
                 ensureActive()
                 try {
                     publish(manager, id, upNext, list)
-                } catch (_: IllegalArgumentException) {
-                    // Launcher removed this widget while the catalog was loading.
+                } catch (_: RuntimeException) {
+                    // A removed widget or failed launcher transaction must not block other IDs.
                 }
             }
         }

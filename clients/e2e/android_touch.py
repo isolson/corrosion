@@ -285,6 +285,75 @@ class Emulator:
             self.sample(label + " resumed full screen")
 
 
+def check_tv_home(device, state, open_link):
+    """Drive the stock API 34 Android TV launcher with the remote."""
+    expected = set(state["titles"]["movies"] + state["titles"]["series"])
+
+    def hierarchy():
+        xml = device.adb("exec-out", "uiautomator", "dump", "/dev/tty")
+        return ET.fromstring(xml[xml.index("<hierarchy"):xml.index("</hierarchy>") + 12])
+
+    def labels(root):
+        return {n.get("text") or n.get("content-desc") for n in root.iter("node")}
+
+    def posters():
+        grants = device.shell("dumpsys activity permissions")
+        return set(re.findall(r"content://" + re.escape(PACKAGE) + r"\.posters/posters/[a-f0-9-]+\.jpg", grants))
+
+    harness.wait_for(lambda: len(posters()) == len(expected), 15, "profile poster grants")
+    device.key(3)
+    time.sleep(2)
+    for _ in range(8):
+        root = hierarchy()
+        focused = root.find(".//node[@focused='true']")
+        if focused is not None and focused.get("package") == "com.google.android.tvlauncher":
+            selected = labels(focused) & expected
+            if selected:
+                if len(selected) != 1 or not expected.issubset(labels(root)):
+                    raise RuntimeError("TV Home did not show the seven synthetic movies and series")
+                break
+        device.key(20)
+        time.sleep(.6)
+    else:
+        raise RuntimeError("Recently Added missing from Android TV Home")
+    device.key(23)
+    device.find(re.escape(selected.pop()))
+    device.find("Favorite")
+    open_link("settings")
+    device.find("Sign out")
+    # A TV Material button owns focus while its child text supplies its label.
+    for _ in range(5):
+        focused = hierarchy().find(".//node[@focused='true']")
+        if focused is not None and "Sign out" in labels(focused):
+            device.key(23)
+            break
+        if focused is not None and any((s or "").startswith("Autoplay") for s in labels(focused)):
+            device.key(22)
+        else:
+            device.key(21, 21, 21, 21)
+            time.sleep(.4)
+            device.key(20)
+        time.sleep(.5)
+    else:
+        raise RuntimeError("Sign out not reachable by remote")
+    device.find("Server, e.g. tv.example.com")
+    harness.wait_for(lambda: not posters(), 10, "revoke TV poster grants")
+    device.key(3)
+    time.sleep(2)
+    for _ in range(8):
+        root = hierarchy()
+        visible = labels(root)
+        if expected & visible:
+            raise RuntimeError("signed-out titles still visible on TV Home")
+        if any("Choose the channels" in (s or "") or "Customize channels" in (s or "") for s in visible):
+            break
+        device.key(20)
+        time.sleep(.6)
+    else:
+        raise RuntimeError("could not verify the end of the TV Home feed")
+    print("TV Home, detail launch and sign-out checks passed", flush=True)
+
+
 def check_links(device, state, used):
     def open_link(path):
         uri = shlex.quote("corrosion://" + path)
@@ -298,6 +367,11 @@ def check_links(device, state, used):
             return all(name in result for name in ("search", "movies", "shows", "live"))
         harness.wait_for(published, 10, "four launcher shortcuts")
 
+    result = device.shell(f"am start -W -a android.intent.action.SEARCH --es query Blue -p {PACKAGE}")
+    if "Error:" in result:
+        raise RuntimeError("system search did not resolve")
+    device.find("Blue Night")
+    print("System search intent passed", flush=True)
     open_link("search?q=Harbor")
     device.find("Harbor Lights")
     if not device.tv:
@@ -389,6 +463,8 @@ def check_links(device, state, used):
         device.shell("input keyboard keycombination 113 55")  # Ctrl+comma
         device.tap("Sign out")
         harness.wait_for(lambda: not published(), 10, "remove signed-out shortcuts")
+    else:
+        check_tv_home(device, state, open_link)
     device.key(3)
     print("Deep link checks passed", flush=True)
 

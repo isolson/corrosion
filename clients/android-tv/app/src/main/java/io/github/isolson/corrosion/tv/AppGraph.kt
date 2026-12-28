@@ -62,6 +62,12 @@ class AppGraph(private val context: Context) {
     /** Outlives screens, so `/Stopped` and lease closes still send while a screen is torn down. */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    internal val tvHome by lazy {
+        if (context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)) {
+            TvHome(context, this)
+        } else null
+    }
+
     internal val widgets by lazy { HomeWidgets(context, this) }
 
     internal val memory by lazy {
@@ -108,8 +114,10 @@ class AppGraph(private val context: Context) {
 
     var session: Session? = null
         set(value) {
+            if (field !== value) LibrarySuggestions.clear()
             field = value
             if (value == null) {
+                tvHome?.refresh(null)
                 cachedSession = null
                 cachedApi = null
                 cachedPlayback = null

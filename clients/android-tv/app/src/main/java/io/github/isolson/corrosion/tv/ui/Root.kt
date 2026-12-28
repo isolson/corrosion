@@ -203,8 +203,9 @@ fun CorrosionRoot(graph: AppGraph, links: Flow<DeepLink>) {
         }
         val lifecycle = LocalLifecycleOwner.current.lifecycle
         LaunchedEffect(launching, session, touch, lifecycle) {
-            if (!launching && touch) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
-                graph.widgets.refresh(session)
+            if (!launching) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                if (touch) graph.widgets.refresh(session)
+                else if (session != null) graph.tvHome?.refresh(session)
             }
         }
         LaunchedEffect(launching, session, links, lifecycle) {

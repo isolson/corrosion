@@ -54,6 +54,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import io.github.isolson.corrosion.tv.AppGraph
+import io.github.isolson.corrosion.tv.LibrarySuggestions
+import io.github.isolson.corrosion.tv.data.ApiException
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.data.Session
@@ -115,10 +117,18 @@ class HomeViewModel(private val graph: AppGraph, private val tab: HomeTab) : Vie
         if (previous !is Load.Ready) state.value = Load.Loading
         viewModelScope.launch {
             try {
-                state.value = Load.Ready(loadHome(graph.api, tab, LocalDate.now(), genrePool))
+                val profile = graph.session ?: return@launch
+                val home = loadHome(graph.api, tab, LocalDate.now(), genrePool)
+                if (profile !== graph.session) return@launch
+                if (!profile.liveOnly) {
+                    val recent = home.shelves.firstOrNull { it.title == "Recently Added" }?.items.orEmpty()
+                    LibrarySuggestions.replace(tab, home.upNext.asSequence() + recent.asSequence())
+                }
+                state.value = Load.Ready(home)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
+                if (e is ApiException && e.code == 401) LibrarySuggestions.clear()
                 if (previous is Load.Ready) refreshFailed.value = true else state.value = Load.Failed
             } finally {
                 refreshing.value = false

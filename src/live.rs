@@ -736,13 +736,13 @@ fn listings(cat: &Catalog, mapping: &Map<String, String>) -> Vec<Listing> {
 }
 // The playlist logo wins; else the first guide, in source order, with an icon.
 // The tag names the final URL, so a changed logo gets a new tag.
-fn logos(cat: &mut Catalog, mapping: &Map<String, String>) {
+fn logos(cat: &mut Catalog, mapping: &Map<String, String>, tag_key: &str) {
     for ch in cat.channels.values_mut() {
         let guide = mapping.get(&ch.guide).unwrap_or(&ch.guide);
         let url =
             (ch.tvg_logo.clone()).or_else(|| cat.icons.iter().find_map(|m| m.get(guide)).cloned());
         ch.logo = url.map(|u| {
-            let tag = hash(u.as_str())[..16].to_owned();
+            let tag = keyed_tag(tag_key, u.as_str());
             (u, tag)
         });
         ch.data["ImageTags"] = match &ch.logo {
@@ -809,6 +809,7 @@ impl Slots {
 }
 pub struct Live {
     cfg: Config,
+    tag_key: String,
     provider: Provider,
     logos: logo::Logos,
     cat: RwLock<Catalog>,
@@ -929,7 +930,7 @@ impl Drop for Direct {
     }
 }
 impl Live {
-    pub fn new(cfg: &Config, live_only: bool) -> Self {
+    pub fn new(cfg: &Config, live_only: bool, tag_key: String) -> Self {
         assert!(
             cfg.deadline_ms > 0 && cfg.idle_ms >= 2,
             "invalid tuner deadlines"
@@ -952,6 +953,7 @@ impl Live {
             .unwrap_or_else(|_| panic!("bad tuner configuration"));
         Self {
             cfg: cfg.clone(),
+            tag_key,
             provider: Provider {
                 http,
                 catalog,
@@ -1026,7 +1028,7 @@ impl Live {
             // Keep logos from the stored guides while new guides download.
             let mut cat = self.cat.write().unwrap();
             cat.channels = channels;
-            logos(&mut cat, &self.cfg.mapping);
+            logos(&mut cat, &self.cfg.mapping, &self.tag_key);
         }
         // Keep only programmes for mapped channels, so large guides stay small.
         let wanted: Arc<HashSet<String>> = Arc::new({
@@ -1070,7 +1072,7 @@ impl Live {
         let old = {
             let mut cat = self.cat.write().unwrap();
             let old = std::mem::replace(&mut cat.listings, built);
-            logos(&mut cat, &self.cfg.mapping);
+            logos(&mut cat, &self.cfg.mapping, &self.tag_key);
             old
         };
         drop(old);
@@ -1147,6 +1149,7 @@ impl Live {
             )
         };
         let bounded = self.slots.usage().0 != 0 && self.cfg.playlist_slots.is_empty();
+        let is_api_key = owner == hash(&a.cfg.api_key);
         if !evict && !has_room(&self.leases.lock().unwrap(), &owner) {
             return Err(Code::TOO_MANY_REQUESTS);
         }
@@ -1211,7 +1214,9 @@ impl Live {
             return Err(e);
         }
         // Concurrent tunes may all have passed the first check.
-        if bounded && evict {
+        // User sessions always stay within PER_OWNER leases, even with per-playlist
+        // or unlimited tuner limits. Loopback API automation may span playlists when unbounded.
+        if (bounded || !is_api_key) && evict {
             make_room(&mut active, &owner);
         } else if !evict && !has_room(&active, &owner) {
             return Err(Code::TOO_MANY_REQUESTS);
@@ -1539,11 +1544,18 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             let (min_start, max_start) = (date("minstartdate"), date("maxstartdate"));
             let (min_end, max_end) = (date("minenddate"), date("maxenddate"));
             let channels = r.get("channelids");
+            let channel_set: Option<HashSet<&str>> = (!channels.is_empty()).then(|| {
+                channels
+                    .split(',')
+                    .filter(|id| !id.is_empty())
+                    .take(256)
+                    .collect()
+            });
             let airing = r.get("isairing") == "true";
             let start = r.num("startindex").unwrap_or(0);
             let limit = r.num("limit");
             let unfiltered = !airing
-                && channels.is_empty()
+                && channel_set.is_none()
                 && min_start.is_none()
                 && max_start.is_none()
                 && min_end.is_none()
@@ -1574,8 +1586,9 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 let mut items = Vec::with_capacity(take.min(256));
                 for p in listings.iter() {
                     if (!airing || (p.start <= now && p.end > now))
-                        && (channels.is_empty()
-                            || channels.split(',').any(|id| p.channel.as_ref() == id))
+                        && channel_set
+                            .as_ref()
+                            .is_none_or(|set| set.contains(p.channel.as_ref()))
                         && min_start.is_none_or(|d| p.start >= d)
                         && max_start.is_none_or(|d| p.start <= d)
                         && min_end.is_none_or(|d| p.end >= d)
@@ -1902,6 +1915,7 @@ mod tests {
                 ..Default::default()
             },
             false,
+            String::new(),
         )
     }
     // About 160 MiB of XMLTV in 64 KiB chunks, more than the old 128 MiB cap.
@@ -1995,6 +2009,7 @@ mod tests {
                 ..Default::default()
             },
             false,
+            String::new(),
         );
         let stalled = tokio::spawn(async move {
             let (_socket, _peer) = socket.accept().await.unwrap();

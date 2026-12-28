@@ -1285,3 +1285,207 @@ async fn manager_can_manage_only_standard_users() {
     )
     .await;
 }
+
+#[cfg(feature = "oidc")]
+#[tokio::test]
+async fn oidc_rejects_unknown_subpaths_and_invalid_callbacks_before_discovery() {
+    use std::sync::atomic::{AtomicUsize, Ordering::SeqCst};
+    let hits = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(Mutex::new(String::new()));
+    let mock = Router::new().fallback({
+        let hits = hits.clone();
+        let provider = provider.clone();
+        move |req: Request| {
+            let hits = hits.clone();
+            let iss = provider.lock().unwrap().clone();
+            async move {
+                if req.uri().path() == "/.well-known/openid-configuration" {
+                    hits.fetch_add(1, SeqCst);
+                    ok(json!({
+                        "issuer": iss,
+                        "authorization_endpoint": format!("{iss}/authorize"),
+                        "token_endpoint": format!("{iss}/token"),
+                        "jwks_uri": format!("{iss}/keys"),
+                        "response_types_supported": ["code"],
+                        "subject_types_supported": ["public"],
+                        "id_token_signing_alg_values_supported": ["RS256"]
+                    }))
+                } else {
+                    Err(MISS)
+                }
+            }
+        }
+    });
+    let issuer = serve(mock).await;
+    *provider.lock().unwrap() = issuer.clone();
+    let s = Site::new(
+        json!({"oidc":{"issuer":issuer,"client_id":"local","subjects":{"member":"admin"}}}),
+    )
+    .await;
+    // Unknown OIDC subpaths return 404 without contacting the IdP.
+    expect(s.public("GET", "/auth/oidc/unknown"), 404).await;
+    expect(s.public("GET", "/auth/oidc/callback/extra"), 404).await;
+    assert_eq!(hits.load(SeqCst), 0);
+
+    // Invalid or forged callback states fail locally before IdP discovery.
+    for req in [
+        s.public("GET", "/auth/oidc/callback"),
+        s.public("GET", "/auth/oidc/callback?state=bogus"),
+        s.public("GET", "/auth/oidc/callback?state=bogus")
+            .header("cookie", "__Host-oidc=bogus"),
+    ] {
+        expect(req, 401).await;
+    }
+    assert_eq!(hits.load(SeqCst), 0);
+
+    // OIDC callback endpoint is rate-limited per client IP.
+    let cb = |ip: &str| {
+        s.public("GET", "/auth/oidc/callback?state=bogus")
+            .header("x-corrosion-public", "1")
+            .header("x-real-ip", ip)
+    };
+    for _ in 0..60 {
+        expect(cb("198.51.100.10"), 401).await;
+    }
+    expect(cb("198.51.100.10"), 429).await;
+    expect(cb("198.51.100.11"), 401).await;
+    assert_eq!(hits.load(SeqCst), 0);
+}
+
+#[cfg(feature = "oidc")]
+#[tokio::test]
+async fn oidc_uses_host_prefixed_cookie_on_https_and_clears_after_callback() {
+    use rsa::{Generate, PrivateKey, traits::PublicKeyParts};
+    let key = PrivateKey::generate();
+    let jwks = json!({
+        "keys": [{"kty": "RSA", "kid": "test", "use": "sig", "alg": "RS256",
+        "n": B64.encode(key.n_bytes()), "e": B64.encode(key.e_bytes())}]
+    });
+    let provider = Arc::new(Mutex::new(String::new()));
+    let expected = Arc::new(Mutex::new((String::new(), String::new())));
+    let mock = Router::new().fallback({
+        let expected = expected.clone();
+        let provider = provider.clone();
+        let key = Arc::new(key);
+        move |req: Request| {
+            let iss = provider.lock().unwrap().clone();
+            let expected = expected.clone();
+            let key = key.clone();
+            let jwks = jwks.clone();
+            async move {
+                match req.uri().path() {
+                    "/.well-known/openid-configuration" => ok(json!({
+                        "issuer": iss,
+                        "authorization_endpoint": format!("{iss}/authorize"),
+                        "token_endpoint": format!("{iss}/token"),
+                        "jwks_uri": format!("{iss}/keys"),
+                        "response_types_supported": ["code"],
+                        "subject_types_supported": ["public"],
+                        "id_token_signing_alg_values_supported": ["RS256"]
+                    })),
+                    "/keys" => ok(jwks),
+                    "/token" => {
+                        let body = axum::body::to_bytes(req.into_body(), 4096).await.unwrap();
+                        let q = url::form_urlencoded::parse(&body)
+                            .into_owned()
+                            .collect::<Map<_, _>>();
+                        let (nonce, challenge) = expected.lock().unwrap().clone();
+                        if B64.encode(Sha256::digest(&q["code_verifier"])) != challenge {
+                            return Err(BAD);
+                        }
+                        let now = chrono::Utc::now().timestamp();
+                        let claims = json!({"iss":iss,"aud":"local","sub":"member","nonce":nonce,"iat":now,"exp":now+60});
+                        let header = B64.encode(json!({"alg":"RS256","kid":"test"}).to_string());
+                        let data = format!("{header}.{}", B64.encode(claims.to_string()));
+                        let sig = key
+                            .pkcs1v15_sign::<rsa::sha2::Sha256>(data.as_bytes())
+                            .unwrap();
+                        ok(json!({
+                            "token_type": "Bearer",
+                            "access_token": id(),
+                            "id_token": format!("{data}.{}", B64.encode(sig))
+                        }))
+                    }
+                    _ => Err(MISS),
+                }
+            }
+        }
+    });
+    let issuer = serve(mock).await;
+    *provider.lock().unwrap() = issuer.clone();
+
+    // HTTPS origin uses __Host-oidc with Secure + Max-Age=300 and clears it after callback.
+    let s = Site::new(json!({
+        "origin": "https://tv.example.com",
+        "oidc": {"issuer": issuer, "client_id": "local", "subjects": {"member": "admin"}}
+    }))
+    .await;
+    let start = expect(s.public("GET", "/auth/oidc"), 303).await;
+    let set_cookie = start.headers()["set-cookie"].to_str().unwrap();
+    assert!(set_cookie.starts_with("__Host-oidc="), "{set_cookie}");
+    assert!(set_cookie.contains("; Secure"));
+    assert!(set_cookie.contains("; Max-Age=300"));
+    let url = url::Url::parse(start.headers()["location"].to_str().unwrap()).unwrap();
+    let params = url.query_pairs().into_owned().collect::<Map<_, _>>();
+    *expected.lock().unwrap() = (params["nonce"].clone(), params["code_challenge"].clone());
+    let cb = expect(
+        s.public(
+            "GET",
+            &format!("/auth/oidc/callback?code=ok&state={}", params["state"]),
+        )
+        .header("cookie", set_cookie.split(';').next().unwrap()),
+        303,
+    )
+    .await;
+    let cookies: Vec<&str> = cb
+        .headers()
+        .get_all("set-cookie")
+        .iter()
+        .map(|v| v.to_str().unwrap())
+        .collect();
+    assert!(cookies.iter().any(|c| c.starts_with("__Host-session=")));
+    assert!(
+        cookies
+            .iter()
+            .any(|c| c.starts_with("__Host-oidc=;") && c.contains("Max-Age=0")),
+        "{cookies:?}"
+    );
+
+    // Plain HTTP origin uses unprefixed oidc cookie without Secure.
+    let http_site = Site::new(json!({
+        "origin": "http://localhost:8096",
+        "oidc": {"issuer": issuer, "client_id": "local", "subjects": {"member": "admin"}}
+    }))
+    .await;
+    let http_start = expect(http_site.public("GET", "/auth/oidc"), 303).await;
+    let http_cookie = http_start.headers()["set-cookie"].to_str().unwrap();
+    assert!(http_cookie.starts_with("oidc="), "{http_cookie}");
+    assert!(!http_cookie.contains("; Secure"));
+    assert!(http_cookie.contains("; Max-Age=300"));
+}
+
+#[tokio::test]
+async fn password_login_is_rate_limited_per_client_ip() {
+    let s = Site::new(json!({})).await;
+    let user = s.post("/account/users", json!({"Username": "Alice"})).await;
+    let pw = s
+        .post("/account/passwords", json!({"UserId": user["Id"]}))
+        .await;
+    let attempt = |ip: &str, pass: &str| {
+        s.public("POST", "/Users/AuthenticateByName")
+            .header("x-corrosion-public", "1")
+            .header("x-real-ip", ip)
+            .json(&json!({"Username": "Alice", "Pw": pass}))
+    };
+    for _ in 0..15 {
+        expect(attempt("198.51.100.20", "wrong-pass-word"), 401).await;
+    }
+    expect(
+        attempt("198.51.100.20", pw["Password"].as_str().unwrap()),
+        429,
+    )
+    .await;
+    // A different client IP is unaffected and can still sign in.
+    let ok = value(attempt("198.51.100.21", pw["Password"].as_str().unwrap())).await;
+    assert_eq!(ok["User"]["Name"], "Alice");
+}

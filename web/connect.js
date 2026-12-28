@@ -513,8 +513,8 @@ function creds(pw) {
         stopPolling();
         badge.dataset.state = "connected";
         badge.replaceChildren(h("i", { class: "ok" }), h("span", { text: "Connected · " + me.device_label }));
-        // The one-time password leaves the page as soon as the app has used it.
-        $("generated").textContent = "Used";
+        // Hide the password from the page once the app connects; it stays active until revoked.
+        $("generated").textContent = "Hidden";
         $("generated").dataset.used = "";
         $("generated").closest(".copy-field").querySelector("button")?.remove();
       } else if (Date.now() - started > 60000)
@@ -524,11 +524,12 @@ function creds(pw) {
     }
   };
   poll = setInterval(tick, 3000);
-  // Safety ceiling: the one-time password never stays in the page for more than five minutes.
+  // Hide the password from the page after five minutes; it remains active in Connected devices until revoked.
   pending = setTimeout(() => {
     if ($("generated")?.isConnected && badge.dataset.state !== "connected") {
       stopPolling();
-      $("generated").textContent = "Expired";
+      $("generated").textContent = "Hidden";
+      badge.querySelector("span").textContent = "Password hidden — still active in Connected devices until revoked.";
       $("generated").closest(".copy-field").querySelector("button")?.remove();
     }
   }, 300000);

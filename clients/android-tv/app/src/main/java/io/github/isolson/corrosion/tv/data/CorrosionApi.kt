@@ -291,6 +291,19 @@ class CorrosionApi(
         }
     }
 
+    suspend fun pictureOffer(lease: String): PictureOffer? {
+        val json = send("GET", "/LiveStreams/Better", listOf("LiveStreamId" to lease))
+        if (json.isBlank()) return null
+        return CorrosionJson.decodeFromString(PictureOffer.serializer(), json)
+            .takeIf { !it.name.isNullOrBlank() && !it.token.isNullOrBlank() }
+    }
+
+    suspend fun openPicture(token: String): MediaSource =
+        sendAndDecode(
+            LiveOpenResponse.serializer(), "POST", "/LiveStreams/Open",
+            body = buildJsonObject { put("OpenToken", token) },
+        ).source
+
     suspend fun closeLiveStream(liveStreamId: String) {
         send("POST", "/LiveStreams/Close", listOf("LiveStreamId" to liveStreamId))
     }

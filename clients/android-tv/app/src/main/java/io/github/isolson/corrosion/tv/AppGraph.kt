@@ -29,6 +29,11 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.JsonObject
 
+interface PictureChoices {
+    fun enabled(id: String): Boolean
+    fun set(id: String, enabled: Boolean)
+}
+
 /** Hand-wired dependencies. One per process; no DI framework. */
 class AppGraph(private val context: Context) {
     private val http = defaultHttpClient()
@@ -40,6 +45,19 @@ class AppGraph(private val context: Context) {
     val store = SessionStore(context.noBackupFilesDir, KeystoreCipher())
     val history = ServerHistory(context.getSharedPreferences(ServerHistory.FILE, Context.MODE_PRIVATE))
     private val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
+
+    internal fun pictureChoices(): PictureChoices {
+        val profile = checkNotNull(session)
+        val prefix = "better/${profile.server}/${profile.userId}/"
+        return object : PictureChoices {
+            override fun enabled(id: String) = settings.getBoolean(prefix + id, false)
+            override fun set(id: String, enabled: Boolean) {
+                val edit = settings.edit()
+                if (enabled) edit.putBoolean(prefix + id, true) else edit.remove(prefix + id)
+                edit.apply()
+            }
+        }
+    }
 
     /** Outlives screens, so `/Stopped` and lease closes still send while a screen is torn down. */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)

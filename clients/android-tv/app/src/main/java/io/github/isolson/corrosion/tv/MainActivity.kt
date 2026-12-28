@@ -55,7 +55,7 @@ open class MainActivity : ComponentActivity() {
     private val destinations = Channel<DeepLink>(Channel.CONFLATED)
     private val links = destinations.receiveAsFlow()
     private val postureState = MutableStateFlow<DevicePosture>(DevicePosture.Normal)
-    private val isTv by lazy {
+    internal val isTv by lazy {
         this is TvActivity || getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
             (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
     }

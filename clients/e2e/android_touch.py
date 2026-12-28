@@ -261,6 +261,28 @@ def check_links(device, state, used):
         harness.wait_for(lambda: device.session("3|PLAYING", title), 20, "live deep link")
         if used() != 1 or device.session_count() != 1:
             raise RuntimeError("linked channel must own exactly one lease and media session")
+    if device.tv:
+        # Only Sports Net offers the alternate. Check real frames on both promoted surfaces,
+        # a single session, and release of the outgoing lease before the next change.
+        for label, scene in (("Better Picture", "Sharp feed"), ("1080p60", "Standard feed")):
+            time.sleep(4)
+            device.key(23)
+            device.find(label)
+            # UIAutomator can outlast the HUD on a constrained emulator. Start from hidden.
+            time.sleep(4)
+            device.key(23)
+            time.sleep(.5)
+            device.key(23)
+            harness.wait_for(lambda: used() == 2, 10, "parallel picture load")
+            if device.session_count() != 1 or not device.session("3|PLAYING", "Sports Net"):
+                raise RuntimeError("picture change interrupted active session")
+            harness.wait_for(lambda: used() == 1, 15, "outgoing picture release")
+            device.sample(scene, 3)
+            if device.session_count() != 1 or not device.session("3|PLAYING", "Sports Net"):
+                raise RuntimeError("picture change lost the session")
+        device.key(23)
+        device.find("Better Picture")
+        print("Better Picture checks passed", flush=True)
     open_link("movies")
     harness.wait_for(lambda: used() == 0 and device.session_count() == 0, 15, "link out of live playback")
     device.find("Play|Resume")

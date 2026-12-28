@@ -6,6 +6,15 @@ import kotlinx.serialization.Serializable
 import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.JsonObject
 
+@Serializable
+class PictureOffer(
+    @SerialName("Name") val name: String? = null,
+    @SerialName("OpenToken") val token: String? = null,
+)
+
+@Serializable
+internal class LiveOpenResponse(@SerialName("MediaSource") val source: MediaSource)
+
 /** Lenient JSON: the server adds fields freely and may send nulls. */
 val CorrosionJson = Json {
     ignoreUnknownKeys = true

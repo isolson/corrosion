@@ -89,6 +89,10 @@ private inline fun ComponentActivity.tryPip(block: () -> Unit) {
     }
 }
 
+private class SessionOwner {
+    var session: MediaSession? = null
+}
+
 /** Only a full player owns a session. The guide preview never takes system media controls. */
 @OptIn(UnstableApi::class)
 @Composable
@@ -96,6 +100,7 @@ internal fun PlaybackIntegration(
     player: Player,
     listener: Player.Listener,
     live: Boolean,
+    onTransfer: () -> Unit = {},
     onFinish: () -> Unit = {},
 ): Boolean {
     val activity = LocalContext.current.hostActivity()
@@ -105,23 +110,38 @@ internal fun PlaybackIntegration(
     }
     var inPip by remember(activity) { mutableStateOf(activity.isInPictureInPictureMode) }
     val finish by rememberUpdatedState(onFinish)
-    DisposableEffect(activity, player, live) {
-        val open = PendingIntent.getActivity(
-            activity, 0, Intent(activity, activity.javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
-            PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
-        )
-        player.addListener(listener)
-        val session = MediaSession.Builder(activity, player)
-            .setId(UUID.randomUUID().toString())
-            .setSessionActivity(open)
-            .setCallback(TransportControls(live))
-            .build()
+    val owner = remember(activity, live) { SessionOwner() }
+    DisposableEffect(owner) {
         onDispose {
-            player.removeListener(listener)
-            session.release()
-            finish()
-            player.release()
+            owner.session?.let { session ->
+                val last = session.player
+                session.release()
+                finish()
+                last.release()
+            }
         }
+    }
+    DisposableEffect(owner, player) {
+        player.addListener(listener)
+        val session = owner.session
+        if (session == null) {
+            val open = PendingIntent.getActivity(
+                activity, 0, Intent(activity, activity.javaClass).addFlags(Intent.FLAG_ACTIVITY_SINGLE_TOP),
+                PendingIntent.FLAG_IMMUTABLE or PendingIntent.FLAG_UPDATE_CURRENT,
+            )
+            owner.session = MediaSession.Builder(activity, player)
+                .setId(UUID.randomUUID().toString())
+                .setSessionActivity(open)
+                .setCallback(TransportControls(live))
+                .build()
+        } else {
+            val previous = session.player
+            session.setPlayer(player)
+            previous.clearVideoSurface()
+            previous.release()
+            onTransfer()
+        }
+        onDispose { player.removeListener(listener) }
     }
     if (canPip) {
         DisposableEffect(activity, player) {

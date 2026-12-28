@@ -99,7 +99,7 @@ internal fun buildPlayer(context: Context, memory: PlaybackMemory, headers: Map<
  * Media3 can shorten the startup threshold near the live edge. Preview keeps a smaller queue.
  */
 @OptIn(UnstableApi::class)
-internal fun buildLivePlayer(context: Context, memory: PlaybackMemory, headers: Map<String, String>, preview: Boolean = false): ExoPlayer {
+internal fun buildLivePlayer(context: Context, memory: PlaybackMemory, headers: Map<String, String>, preview: Boolean = false, standby: Boolean = false): ExoPlayer {
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
             /* minBufferMs = */ 4_000,
@@ -110,23 +110,24 @@ internal fun buildLivePlayer(context: Context, memory: PlaybackMemory, headers: 
         .apply { memory.targetBytes(live = true, preview = preview)?.let { setTargetBufferBytes(it) } }
         .setPrioritizeTimeOverSizeThresholds(!memory.constrained)
         .build()
-    return ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+    return ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(!standby))
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(
                 DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setDefaultRequestProperties(headers)),
             ),
         )
         .setLoadControl(loadControl)
-        .setHandleAudioBecomingNoisy(!preview)
+        .setHandleAudioBecomingNoisy(!preview && !standby)
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
-            /* handleAudioFocus = */ !preview,
+            /* handleAudioFocus = */ !preview && !standby,
         )
         .build()
         .apply {
             if (BuildConfig.BUILD_TYPE == "benchmark") {
                 addAnalyticsListener(PlaybackMetrics(if (preview) "preview" else "live", playWhenReady))
             }
+            if (standby) volume = 0f
             // The guide hands off the lease, never this player. Skip unused decoders before prepare.
             if (preview) {
                 volume = 0f

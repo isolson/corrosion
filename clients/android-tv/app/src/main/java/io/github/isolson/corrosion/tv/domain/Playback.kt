@@ -3,6 +3,8 @@ package io.github.isolson.corrosion.tv.domain
 import androidx.compose.runtime.Immutable
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
+import io.github.isolson.corrosion.tv.data.MediaSource
+import io.github.isolson.corrosion.tv.data.PictureOffer
 import io.github.isolson.corrosion.tv.data.Chapter
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
@@ -63,7 +65,7 @@ sealed interface PlaybackPlan {
 @Immutable
 data class LiveTune(val channelId: String, val liveStreamId: String, val url: String, val playSessionId: String?) {
     /** The URL may carry `api_key` on Jellyfin servers. */
-    override fun toString() = "LiveTune(channelId=$channelId, liveStreamId=$liveStreamId)"
+    override fun toString() = "LiveTune(channelId=$channelId)"
 }
 
 /** What the TV player shows for a title above the controls. Same fields as the Apple `PlayerInfo`. */
@@ -148,12 +150,17 @@ interface LiveTuner {
     suspend fun close(liveStreamId: String)
 }
 
+interface PictureTuner : LiveTuner {
+    suspend fun pictureOffer(lease: String): PictureOffer?
+    suspend fun openPicture(channelId: String, token: String): LiveTune
+}
+
 /** PlaybackInfo negotiation and live leases. */
 class Playback(
     private val api: CorrosionApi,
     private val profile: JsonObject,
     private val liveProfile: JsonObject = DeviceProfile.build(forLive = true),
-) : LiveTuner {
+) : PictureTuner {
     /**
      * Re-fetch the item first: search hits and stale lists may lack the current `UserData`,
      * so resume would start at 0.
@@ -219,7 +226,15 @@ class Playback(
      */
     override suspend fun tune(channelId: String): LiveTune {
         val info = api.playbackInfo(channelId, liveProfile)
-        val source = info.mediaSources.firstOrNull()
+        return resolveLive(channelId, info.mediaSources.firstOrNull(), info.playSessionId)
+    }
+
+    override suspend fun pictureOffer(lease: String) = api.pictureOffer(lease)
+
+    override suspend fun openPicture(channelId: String, token: String) =
+        resolveLive(channelId, api.openPicture(token), null)
+
+    private suspend fun resolveLive(channelId: String, source: MediaSource?, session: String?): LiveTune {
         val lease = source?.liveStreamId ?: throw IllegalStateException(CHANNEL_UNAVAILABLE)
         val url = when {
             !source.transcodingUrl.isNullOrEmpty() ->
@@ -235,7 +250,7 @@ class Playback(
             withContext(NonCancellable) { runCatching { api.closeLiveStream(lease) } }
             throw IllegalStateException(CHANNEL_UNAVAILABLE)
         }
-        return LiveTune(channelId, lease, url, info.playSessionId)
+        return LiveTune(channelId, lease, url, session)
     }
 
     override suspend fun close(liveStreamId: String) = api.closeLiveStream(liveStreamId)

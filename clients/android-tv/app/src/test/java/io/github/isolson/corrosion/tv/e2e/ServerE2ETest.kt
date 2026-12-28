@@ -408,6 +408,34 @@ class ServerE2ETest {
         assertEquals(0, used())
     }
 
+    @Test fun t08c_betterPictureOpensBesideTheCurrentStream() = runBlocking {
+        val a = api(admin)
+        val sports = a.channels().single { it.name == "Sports Net" }.id
+        val playback = Playback(a, DeviceProfile.build())
+        val standard = playback.tune(sports)
+        val offer = checkNotNull(playback.pictureOffer(standard.liveStreamId))
+        assertEquals("1080p60", offer.name)
+        assertEquals(1, used())
+        val sharp = playback.openPicture(sports, checkNotNull(offer.token))
+        assertEquals(2, used())
+        val back = "standard.${sharp.liveStreamId}"
+        try {
+            playback.openPicture(sports, back)
+            fail("Opening a third stream should fail")
+        } catch (e: ApiException) {
+            assertEquals(429, e.code)
+        }
+        assertEquals(2, used())
+        playback.close(standard.liveStreamId)
+        val next = playback.openPicture(sports, back)
+        assertEquals(2, used())
+        playback.close(sharp.liveStreamId)
+        assertEquals(1, used())
+        assertNotNull(playback.pictureOffer(next.liveStreamId))
+        playback.close(next.liveStreamId)
+        assertEquals(0, used())
+    }
+
     @Test fun t09_kidIsolation() = runBlocking {
         val k = api(kid)
         assertEquals(setOf("Deep Field", "Alpha Rising", "9 Lives"), movies(kid).map { it.name }.toSet())

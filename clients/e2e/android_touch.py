@@ -301,6 +301,40 @@ def check_links(device, state, used):
         if used() != 1 or device.session_count() != 1:
             raise RuntimeError("linked channel must own exactly one lease and media session")
     if device.tv:
+        def tune_requests():
+            with open(state["requestsLog"], encoding="utf-8") as requests:
+                return sum('"/Items/{id}/PlaybackInfo"' in line for line in requests)
+
+        # Open on Sports Net and dwell on News longer than the main guide's preview delay.
+        before = tune_requests()
+        device.key(82)
+        device.find("Full guide")
+        device.key(21)
+        device.find(r"\d{1,2}:\d{2} [AP]M")
+        device.key(19)
+        time.sleep(3)
+        if (used() != 1 or tune_requests() != before or device.session_count() != 1
+                or not device.session("3|PLAYING", "Sports Net")):
+            raise RuntimeError("browsing the full guide interrupted playback or tuned a preview")
+        device.key(4)
+        device.find("Full guide")
+        device.key(4)
+        time.sleep(.5)
+        if not device.session("3|PLAYING", "Sports Net"):
+            raise RuntimeError("closing the drawer exited live playback")
+        device.key(82)
+        device.find("Full guide")
+        device.key(21)
+        device.find(r"\d{1,2}:\d{2} [AP]M")
+        device.key(19)
+        time.sleep(.5)
+        device.key(23)
+        harness.wait_for(lambda: device.session("3|PLAYING", "News"), 15, "full guide tune")
+        if used() != 1 or tune_requests() != before + 1:
+            raise RuntimeError("full guide selection must tune exactly once")
+        print("In-player guide checks passed", flush=True)
+        open_link("tune/" + channels["Sports Net"])
+        harness.wait_for(lambda: device.session("3|PLAYING", "Sports Net"), 20, "return to Sports Net")
         # Only Sports Net offers the alternate. Check real frames on both promoted surfaces,
         # a single session, and release of the outgoing lease before the next change.
         for label, scene in (("Better Picture", "Sharp feed"), ("1080p60", "Standard feed")):

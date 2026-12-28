@@ -88,6 +88,7 @@ class Nav(
     private val onSignOut: () -> Unit,
     private val onPop: (Entry) -> Unit,
 ) {
+    val mainOwner: ViewModelStoreOwner get() = stack.first()
     val top: Route get() = stack.last().route
     val libraryVersion get() = stack.last().libraryVersion
     fun showActions(item: Item) { stack.last().actions = item }

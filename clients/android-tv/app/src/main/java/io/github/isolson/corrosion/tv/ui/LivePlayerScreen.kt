@@ -81,6 +81,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -409,7 +410,7 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                 picker.target?.let { id ->
                     ChannelPickerPanel(allRows, id, Modifier.align(Alignment.CenterStart))
                 }
-                AnimatedVisibility(!strip && picker.target == null && (hud || banner || change?.visible == true || ui.error != null), enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomStart)) {
+                AnimatedVisibility(!drawer && !strip && picker.target == null && (hud || banner || change?.visible == true || ui.error != null), enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomStart)) {
                     LiveHud(nav, row, ui.error, change)
                 }
                 AnimatedVisibility(
@@ -423,8 +424,8 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                         if (it == ui.channelId) togglePlayPause() else vm.select(it)
                     }
                 }
-                AnimatedVisibility(drawer, modifier = Modifier.align(Alignment.CenterStart).closeOnBack { drawer = false }) {
-                    GuideDrawer(nav, allRows, ui.channelId) {
+                if (drawer) {
+                    GuideDrawer(nav, allRows, ui.channelId, onClose = { drawer = false }) {
                         vm.select(it)
                         drawer = false
                     }
@@ -1037,21 +1038,48 @@ private fun LiveHud(nav: Nav, row: GuideRow?, error: String?, change: PictureUi?
 }
 
 @Composable
-private fun GuideDrawer(nav: Nav, rows: List<GuideRow>, current: String, onPick: (String) -> Unit) {
+private fun GuideDrawer(
+    nav: Nav,
+    rows: List<GuideRow>,
+    current: String,
+    onClose: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var focused by remember(current) { mutableStateOf(current) }
+    if (expanded) {
+        BackHandler { expanded = false }
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .84f)).padding(vertical = 20.dp)) {
+            GuideGridView(nav, rows, initialChannel = focused, onCollapse = { expanded = false }, onPlay = onPick)
+        }
+        return
+    }
     val now by tickingNow()
-    val api = nav.graph.api
-    val start = remember(rows, current) { rows.indexOfFirst { it.channel.id == current }.coerceAtLeast(0) }
-    val state = rememberLazyListState(start)
-    val first = initialFocus()
-    LazyColumn(
-        state = state,
-        modifier = Modifier.width(520.dp).fillMaxHeight().background(Color.Black.copy(alpha = .82f)),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
+    val start = remember(rows.isEmpty()) { rows.indexOfFirst { it.channel.id == focused }.coerceAtLeast(0) }
+    val first = initialFocus(rows.isNotEmpty())
+    Column(
+        Modifier.width(520.dp).fillMaxHeight().background(Color.Black.copy(alpha = .82f))
+            .closeOnBack(onClose)
+            .onPreviewKeyEvent { e ->
+                if (e.nativeKeyEvent.keyCode != AKeyEvent.KEYCODE_DPAD_LEFT || rows.isEmpty()) return@onPreviewKeyEvent false
+                if (e.type == KeyEventType.KeyUp) expanded = true
+                true
+            }
+            .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(rows, key = { it.channel.id }, contentType = { "drawer-channel" }) { row ->
-            Box(if (row.channel.id == current) Modifier.focusRequester(first) else Modifier) {
-                ChannelRow(row, api, now) { onPick(row.channel.id) }
+        if (rows.isEmpty()) {
+            Text("Loading channels…", style = Tokens.Body, color = Tokens.Text)
+            return@Column
+        }
+        Pill("Full guide", Icons.AutoMirrored.Filled.List, { expanded = true })
+        val state = rememberLazyListState(start)
+        LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(rows, key = { it.channel.id }, contentType = { "drawer-channel" }) { row ->
+                val target = if (row.channel.id == rows.getOrNull(start)?.channel?.id) Modifier.focusRequester(first) else Modifier
+                Box(target.onFocusChanged { if (it.hasFocus) focused = row.channel.id }) {
+                    ChannelRow(row, nav.graph.api, now) { onPick(row.channel.id) }
+                }
             }
         }
     }

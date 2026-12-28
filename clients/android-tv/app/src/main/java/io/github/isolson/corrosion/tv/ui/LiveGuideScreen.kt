@@ -30,6 +30,7 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -59,6 +60,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
@@ -86,10 +88,9 @@ data class GridData(
     val fetchedAt: Instant? = null,
 )
 
-class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
-    val ui = MutableStateFlow(GuideUi())
+/** Share the schedule between the main guide and the player without sharing a tuner. */
+internal class ProgramGridViewModel(private val api: CorrosionApi) : ViewModel() {
     val grid = MutableStateFlow(GridData())
-    val preview = GuidePreview(graph.playback, graph.appScope)
     private var gridLoading = false
 
     /**
@@ -107,7 +108,7 @@ class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
             try {
                 val from = minOf(start, GuideGrid.slotStart(now))
                 val until = maxOf(end, start.plus(GRID_AHEAD))
-                val list = graph.api.programs(rfc3339(from), rfc3339(until))
+                val list = api.programs(rfc3339(from), rfc3339(until))
                 grid.value = GridData(list, from, until, now)
             } catch (e: CancellationException) {
                 throw e
@@ -118,6 +119,11 @@ class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
             }
         }
     }
+}
+
+class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
+    val ui = MutableStateFlow(GuideUi())
+    val preview = GuidePreview(graph.playback, graph.appScope)
 
     override fun onCleared() {
         graph.appScope.launch { preview.stop() }
@@ -178,7 +184,17 @@ fun LiveGuideScreen(nav: Nav, session: Session, searchKey: Flow<Unit> = emptyFlo
             }
             !touchLayout && !ui.loading && !ui.failed && ui.rows.isEmpty() ->
                 EmptyLine(if (session.isAdmin) "No channels. Check the tuner on the server." else "No channels available.")
-            !compact && LocalDevicePosture.current is DevicePosture.Normal -> GuideGridView(nav, vm, ui, searchKey)
+            !compact && LocalDevicePosture.current is DevicePosture.Normal -> {
+                val guideScope = rememberCoroutineScope()
+                GuideGridView(nav, ui.rows, searchKey, preview = vm.preview) { id ->
+                    vm.preview.open(id) { handed ->
+                        val visible = guideScope.isActive && nav.top == Route.Main &&
+                            lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                        if (visible) nav.push(Route.LivePlayer(id, handed))
+                        visible
+                    }
+                }
+            }
             else -> {
                 val rows = if (touchLayout) {
                     ChannelFilters(ui.rows, Modifier.padding(horizontal = horizontalPad))

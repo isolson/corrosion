@@ -30,6 +30,25 @@
             </intent-filter>
         </activity>
         <activity
+            android:name=".LinkActivity"
+            android:exported="true"
+            android:theme="@android:style/Theme.NoDisplay">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="corrosion" />
+                <data android:host="movies" />
+                <data android:host="shows" />
+                <data android:host="live" />
+                <data android:host="search" />
+                <data android:host="settings" />
+                <data android:host="item" />
+                <data android:host="play" />
+                <data android:host="tune" />
+            </intent-filter>
+        </activity>
+        <activity
             android:name=".TvActivity"
             android:exported="true"
             android:launchMode="singleTask"

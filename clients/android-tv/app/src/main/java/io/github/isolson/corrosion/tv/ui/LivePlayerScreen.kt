@@ -62,6 +62,7 @@ import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.runtime.Composable
+import io.github.isolson.corrosion.tv.domain.DeepLink
 import androidx.compose.runtime.LaunchedEffect
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.compose.LocalLifecycleOwner
@@ -132,6 +133,13 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
     val graph = nav.graph
     val vm: LivePlayerViewModel = viewModel(key = "live-$channelId") {
         LivePlayerViewModel(graph.playback, { graph.api.channels() }, { loadGuide(graph.api) }, channelId, graph.appScope, handed = handed)
+    }
+    val link = nav.pendingLink as? DeepLink.Tune
+    LaunchedEffect(link) {
+        if (link != null) {
+            vm.select(link.id)
+            nav.consume(link)
+        }
     }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val posture = LocalDevicePosture.current
@@ -332,9 +340,7 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
             val order = remember(allRows) { allRows.map { it.channel.id } }
             val picker = remember(vm, scope) { ChannelPicker(scope, vm::select) }
             ExitOnStop { picker.cancel() }
-            LaunchedEffect(order) {
-                if (picker.target?.let { it !in order } == true || order.size < 2) picker.cancel()
-            }
+            LaunchedEffect(order, ui.channelId) { picker.cancel() }
             BackHandler(picker.target != null, onBack = picker::cancel)
             Box(
                 Modifier.fillMaxSize().background(Color.Black)

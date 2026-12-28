@@ -28,6 +28,6 @@ Suites that use it:
 
 ## Android phone and TV emulators
 
-On a fresh API 34 virtual device, install the APK and run `python3 clients/e2e/android_touch.py emulator-5554` with its actual adb serial. The test uses Quick Connect against a disposable server and checks video presentation, media keys and live leases. Phone runs cover picture-in-picture. TV runs cover the D-pad, playback options and preview hand-off. See [Android build and benchmark instructions](../android-tv/README.md#phone-and-tv-emulator-checks).
+On a fresh API 34 virtual device, install the APK and run `python3 clients/e2e/android_touch.py emulator-5554` with its actual adb serial. The test uses Quick Connect against a disposable server and checks video presentation, media keys and live leases. Phone runs cover picture-in-picture and launcher shortcuts. TV runs cover the D-pad, playback options, the channel picker and preview hand-off. Both test search and channel links. Use `--links-only` to run just sign-in and link checks. See [Android build and benchmark instructions](../android-tv/README.md#phone-and-tv-emulator-checks).
 
 The harness's `--playback-sample` flag requires ffmpeg. It supplies a two-minute H.264/AAC movie so playback lasts through lifecycle and steady-state frame checks. Omit the flag for the standard mixed-format library.

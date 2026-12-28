@@ -18,6 +18,8 @@ Minimum OS is 26 on every Apple platform (operator decision, 2026-12-20), so Liq
 
 ### Android postures and playback
 
+Android accepts the same `corrosion://` section, search, item, play and tune links as Apple, including optional positive `ticks` on a single playable title. IDs refer to the active profile and server. Invalid links and unavailable sections are ignored. Touch launchers get dynamic shortcuts for the profile’s available sections. Sign-out removes them.
+
 The one APK serves Android TV, phones, tablets and foldables. Touch devices use Material 3 navigation and filterable channel cards. Full playback owns the Media3 session. The muted guide preview skips audio and subtitle decoders and has no session. On supported touch devices Home enters picture-in-picture during active playback, keeping the same player and live lease. A five-second pause in picture-in-picture releases the tuner until Play. Stopping the activity releases playback. Android TV exits playback on Home.
 
 VOD Options exposes available versions, audio tracks, subtitles, speed, chapters and episodes. Source changes preserve position and pause state. On TV, Menu or Up with the controls hidden opens Options.

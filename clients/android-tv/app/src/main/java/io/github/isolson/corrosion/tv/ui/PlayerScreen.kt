@@ -105,7 +105,7 @@ private sealed interface PlayerState {
 
 /** Media3 PlayerView with default TV controls, foldable/duo posture decks, progress reporting and next-episode autoplay. */
 @Composable
-fun PlayerScreen(nav: Nav, item: Item, startOver: Boolean = false) {
+fun PlayerScreen(nav: Nav, item: Item, startOver: Boolean = false, ticks: Long? = null) {
     var state by remember(item.id) { mutableStateOf<PlayerState>(PlayerState.Loading) }
     var attempt by remember(item.id) { mutableIntStateOf(0) }
     ExitOnStop { nav.back() }
@@ -114,7 +114,7 @@ fun PlayerScreen(nav: Nav, item: Item, startOver: Boolean = false) {
         state = try {
             // prepare() re-fetches the item, so search hits and retries resume at the server position.
             when (val plan = nav.graph.playback.prepare(item, startOver = startOver && attempt == 0)) {
-                is PlaybackPlan.Vod -> PlayerState.Ready(plan)
+                is PlaybackPlan.Vod -> PlayerState.Ready(if (ticks != null && attempt == 0) plan.copy(startTicks = ticks) else plan)
                 PlaybackPlan.Incompatible -> PlayerState.Failed(INCOMPATIBLE, retry = false)
             }
         } catch (e: CancellationException) {

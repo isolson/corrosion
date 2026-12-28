@@ -56,6 +56,12 @@ The token is sealed with an AES-GCM Android Keystore key in `noBackupFilesDir`. 
 - `domain/`: pure Kotlin. `HomeComposer` (hero shuffle bit-identical to the web), `GuideComposer`, `DeviceProfile`, `Playback`, `PlaybackReporter`, `BlurHash`.
 - `ui/`: Compose screens. Each back-stack entry owns its ViewModels, so leaving the live player closes its lease.
 
+## Shortcuts and links
+
+On a phone or tablet, hold the launcher icon for Search, Live TV, Movies and Shows. The available shortcuts follow the signed-in profile. Signing out removes them.
+
+When signed in, open `corrosion://movies`, `corrosion://shows`, `corrosion://live`, `corrosion://settings` or `corrosion://search?q=Harbor`. Use `corrosion://item/<id>` for details, `corrosion://play/<id>` to play and `corrosion://tune/<id>` for a channel. Links refer to the current server.
+
 ## Touch and playback
 
 Phones use bottom navigation. Larger screens use a navigation rail. Pull down on Movies or Shows to refresh. Choose Start over on a partially watched title to play it from the beginning. Filter the guide or the player drawer by channel number, channel name, programme or group. Tap video for controls, swipe vertically to change channel or swipe left for the guide. Go live returns to the live edge.
@@ -75,6 +81,8 @@ In the live player, press D-pad Up or Down to show the current channel and its n
 VOD player: the title, episode or year, and description show with the controls. The CC button lists available subtitle tracks. Press Menu or press Up with the controls hidden to open Options.
 
 ## Verified on the emulator
+
+API 34 phone and Android TV emulators with two virtual CPUs and 1,536 MiB of memory (2026-12-27) ran the optimized benchmark build against synthetic media. Both covered Quick Connect, direct-play movies, live channels, system playback controls, search links, switching linked channels and lease cleanup. Phone checks covered touch, PiP pause and resume, full-screen restoration, launcher shortcuts and sign-out. TV checks included the Leanback launcher, muted guide preview, playback options, D-pad channel browsing, cancellation, Select and timed tuning.
 
 Android TV API 34 emulator against `clients/e2e/harness.py` (2026-12-21): sign-in, Home, focus from the far right of a long row into a shorter row, search, VOD playback with the title line and a side-loaded WebVTT track picked from the CC menu, the guide grid with paging and the preview, the hand-off to full screen (one `PlaybackInfo`, one lease), the channel strip, last channel, and lease release on Back and on Home.
 

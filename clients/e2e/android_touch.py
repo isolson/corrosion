@@ -54,7 +54,8 @@ class Emulator:
             if "<hierarchy" in xml and "</hierarchy>" in xml:
                 root = ET.fromstring(xml[xml.index("<hierarchy"):xml.index("</hierarchy>") + 12])
                 for node in root.iter("node"):
-                    if node.get("package") == PACKAGE and re.fullmatch(pattern, node.get("text", "")):
+                    label = node.get("text") or node.get("content-desc", "")
+                    if node.get("package") == PACKAGE and re.fullmatch(pattern, label):
                         return node
             time.sleep(1)
         raise RuntimeError(f"missing UI element matching {pattern}")
@@ -235,7 +236,43 @@ class Emulator:
             self.sample(label + " resumed full screen")
 
 
-def run(device, state, baseline):
+def check_links(device, state, used):
+    def open_link(path):
+        uri = shlex.quote("corrosion://" + path)
+        result = device.shell(f"am start -W -a android.intent.action.VIEW -d {uri} -p {PACKAGE}")
+        if "Error:" in result:
+            raise RuntimeError("deep link did not resolve")
+
+    if not device.tv:
+        def published():
+            result = device.shell(f"cmd shortcut get-shortcuts --flags 2 {PACKAGE}")
+            return all(name in result for name in ("search", "movies", "shows", "live"))
+        harness.wait_for(published, 10, "four launcher shortcuts")
+
+    open_link("search?q=Harbor")
+    device.find("Harbor Lights")
+    status, _, data = harness.request(state["baseURL"], "GET", "/LiveTv/Channels",
+                                      headers={"Cookie": state["cookie"]})
+    if status != 200:
+        raise RuntimeError("missing synthetic channels")
+    channels = {item["Name"]: item["Id"] for item in json.loads(data)["Items"]}
+    for title in ("News", "Sports Net"):
+        open_link("tune/" + channels[title])
+        harness.wait_for(lambda: device.session("3|PLAYING", title), 20, "live deep link")
+        if used() != 1 or device.session_count() != 1:
+            raise RuntimeError("linked channel must own exactly one lease and media session")
+    open_link("movies")
+    harness.wait_for(lambda: used() == 0 and device.session_count() == 0, 15, "link out of live playback")
+    device.find("Play|Resume")
+    if not device.tv:
+        open_link("settings")
+        device.tap("Sign out")
+        harness.wait_for(lambda: not published(), 10, "remove signed-out shortcuts")
+    device.key(3)
+    print("Deep link checks passed", flush=True)
+
+
+def run(device, state, baseline, links_only=False):
     def used():
         status, _, data = harness.request(state["baseURL"], "GET", "/LiveTv/Status",
                                           headers={"Cookie": state["cookie"]})
@@ -271,6 +308,10 @@ def run(device, state, baseline):
                                    {"Cookie": state["cookie"]})
     if status != 200:
         raise RuntimeError(f"Quick Connect authorization returned {status}")
+    if links_only:
+        device.find("Play")
+        check_links(device, state, used)
+        return
     if device.diagnostics:
         device.find("Play")
         device.report_memory("Home", device.shell(f"dumpsys meminfo {PACKAGE}"))
@@ -352,7 +393,9 @@ def run(device, state, baseline):
         raise RuntimeError("unexpected PiP on Home")
     if device.diagnostics:
         device.report_decoder()
-    print("Playback and lease checks passed")
+    print("Playback and lease checks passed", flush=True)
+    if not baseline:
+        check_links(device, state, used)
 
 
 def main():
@@ -360,12 +403,16 @@ def main():
     parser.add_argument("serial", help="emulator-5554, for example")
     parser.add_argument("--baseline", action="store_true", help="use D-pad and skip new media integration checks")
     parser.add_argument("--diagnostics", action="store_true", help="include guest codecs, graphics and heap breakdown")
+    parser.add_argument("--links-only", action="store_true", help="check links after signing in and skip benchmarks")
     args = parser.parse_args()
     device = Emulator(args.serial, args.diagnostics)
-    with subprocess.Popen([sys.executable, harness.__file__, "--playback-sample"], stdin=subprocess.PIPE,
+    command = [sys.executable, harness.__file__]
+    if not args.links_only:
+        command.append("--playback-sample")
+    with subprocess.Popen(command, stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as server:
         try:
-            run(device, json.loads(server.stdout.readline()), args.baseline)
+            run(device, json.loads(server.stdout.readline()), args.baseline, args.links_only)
         finally:
             server.stdin.close()
 

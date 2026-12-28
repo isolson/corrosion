@@ -7,6 +7,8 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import io.github.isolson.corrosion.tv.domain.DeepLink
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Immutable
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
@@ -78,6 +80,13 @@ class SearchViewModel(private val graph: AppGraph) : ViewModel() {
 @Composable
 fun SearchScreen(nav: Nav) {
     val vm: SearchViewModel = viewModel(key = "search") { SearchViewModel(nav.graph) }
+    val link = nav.pendingLink as? DeepLink.Search
+    LaunchedEffect(link) {
+        if (link != null) {
+            vm.setQuery(link.query)
+            nav.consume(link)
+        }
+    }
     val ui by vm.ui.collectAsStateWithLifecycle()
     val api = nav.graph.api
     Column(Modifier.fillMaxSize().padding(top = if (touchLayout) 16.dp else 80.dp)) {

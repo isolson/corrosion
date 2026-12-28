@@ -22,6 +22,7 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
@@ -45,6 +46,7 @@ import androidx.tv.material3.Text
 import androidx.compose.ui.graphics.vector.ImageVector
 import io.github.isolson.corrosion.tv.R
 import io.github.isolson.corrosion.tv.data.Session
+import io.github.isolson.corrosion.tv.domain.DeepLink
 import io.github.isolson.corrosion.tv.domain.HomeTab
 import kotlinx.coroutines.flow.MutableSharedFlow
 
@@ -68,6 +70,19 @@ fun MainScreen(nav: Nav, session: Session) {
         }
     }
     var selected by rememberSaveable(session.liveOnly, session.liveTv) { mutableIntStateOf(0) }
+    val destination = nav.pendingLink
+    LaunchedEffect(destination) {
+        if (destination == null) return@LaunchedEffect
+        val target = when (destination) {
+            DeepLink.Section.Live -> TopTab.Live
+            DeepLink.Section.Shows -> TopTab.Shows
+            DeepLink.Section.Settings -> TopTab.Settings
+            is DeepLink.Search -> TopTab.Search
+            else -> TopTab.Movies
+        }
+        selected = tabs.indexOf(target).coerceAtLeast(0)
+        if (destination !is DeepLink.Search) nav.consume(destination)
+    }
     val tab = tabs[selected.coerceIn(0, tabs.lastIndex)]
     // The remote's Search key and `/` open the guide's own search while Live TV shows. A focused text
     // field consumes `/` first, so this bubbling handler only sees it when nobody is typing.

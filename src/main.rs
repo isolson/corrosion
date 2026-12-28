@@ -48,6 +48,35 @@ fn hash_bytes(input: &[u8]) -> String {
     }
     hex
 }
+// 128-bit HMAC-SHA256 tag (RFC 2104) keyed with the installation secret.
+fn keyed_tag(secret: &str, input: &str) -> String {
+    use std::fmt::Write;
+    let mut block = [0u8; 64];
+    let key = secret.as_bytes();
+    if key.len() > block.len() {
+        block[..32].copy_from_slice(&Sha256::digest(key));
+    } else {
+        block[..key.len()].copy_from_slice(key);
+    }
+    let mut ipad = [0x36u8; 64];
+    let mut opad = [0x5cu8; 64];
+    for i in 0..64 {
+        ipad[i] ^= block[i];
+        opad[i] ^= block[i];
+    }
+    let mut inner = Sha256::new();
+    inner.update(ipad);
+    inner.update(input.as_bytes());
+    let inner_digest = inner.finalize();
+    let mut outer = Sha256::new();
+    outer.update(opad);
+    outer.update(inner_digest);
+    let mut hex = String::with_capacity(32);
+    for byte in &outer.finalize()[..16] {
+        write!(hex, "{byte:02x}").expect("writing to a String cannot fail");
+    }
+    hex
+}
 fn ok(v: V) -> Result {
     Ok(Json(v).into_response())
 }
@@ -125,6 +154,9 @@ impl Config {
                     return Err("invalid android_apps sha256_cert_fingerprints entry".into());
                 }
             }
+        }
+        if !self.origin.is_empty() && self.origin.ends_with('/') {
+            return Err("origin must not have a trailing slash".into());
         }
         Ok(())
     }
@@ -245,6 +277,7 @@ struct Server {
     cfg: Config,
     db: Mutex<auth::Db>,
     auth: auth::Auth,
+    tag_key: String,
     // Requests take a cheap snapshot and borrow from it.
     items: RwLock<Arc<library::Catalog>>,
     // Canonical directory of imported artwork.
@@ -276,8 +309,9 @@ impl Server {
             "Set a random api_key of at least 24 characters"
         );
         let db = auth::Db::load(&cfg.state);
+        let tag_key = db.tag_key.clone();
         #[cfg(feature = "live-tv")]
-        let live = live::Live::new(&cfg.tuner, cfg.live_only());
+        let live = live::Live::new(&cfg.tuner, cfg.live_only(), tag_key.clone());
         #[cfg(feature = "live-tv")]
         if let Some(slots) = db.tuner_slots {
             live.set_slots(slots)
@@ -294,6 +328,7 @@ impl Server {
         let extra_origins = cfg.android_origins();
         Arc::new(Self {
             auth: auth::Auth::new(&cfg.origin, &extra_origins),
+            tag_key,
             items: RwLock::new(Arc::new(library::Catalog::new(items))),
             artwork: library::artwork_root(&cfg.state),
             art: library::Art::new(&cfg.state),
@@ -322,7 +357,15 @@ impl Server {
             let prev = self.items.read().unwrap().clone();
             let imported = library::Imported::load(&self.cfg.state);
             let (movies, shows) = (&self.cfg.movies, &self.cfg.shows);
-            let mut scan = library::scan(movies, shows, &cache, &nfos, &prev, &imported);
+            let mut scan = library::scan(
+                movies,
+                shows,
+                &cache,
+                &nfos,
+                &prev,
+                &imported,
+                &self.tag_key,
+            );
             if let Some(rules) = &self.cfg.genre_rules {
                 rules.retain_movie_genres(&mut scan.items, &prev);
             }
@@ -698,7 +741,9 @@ fn browser_fields(h: &HeaderMap) -> Map<String, String> {
 fn client_ip(peer: Option<IpAddr>, h: &HeaderMap) -> IpAddr {
     let peer = peer.map_or(IpAddr::V4(Ipv4Addr::LOCALHOST), |ip| ip.to_canonical());
     if peer.is_loopback()
-        && h.get("x-corrosion-public").is_some_and(|v| !v.is_empty())
+        && h.get_all("x-corrosion-public")
+            .iter()
+            .any(|v| !v.is_empty())
         && let Some(ip) = h
             .get("x-real-ip")
             .and_then(|v| v.to_str().ok())
@@ -714,6 +759,14 @@ fn session_cookie_name(origin: &str) -> &'static str {
         "__Host-session"
     } else {
         "session"
+    }
+}
+#[cfg(feature = "oidc")]
+fn oidc_cookie_name(origin: &str) -> &'static str {
+    if origin.starts_with("https://") {
+        "__Host-oidc"
+    } else {
+        "oidc"
     }
 }
 fn session_id(token: &str) -> String {
@@ -793,7 +846,10 @@ impl Call {
     }
     // Set by the public reverse proxy on every request it forwards.
     fn public(&self) -> bool {
-        !self.header("x-corrosion-public").is_empty()
+        self.h
+            .get_all("x-corrosion-public")
+            .iter()
+            .any(|v| !v.is_empty())
     }
 }
 fn telemetry(r: &Call) -> V {
@@ -1090,7 +1146,11 @@ async fn dispatch(a: &App, r: &Call) -> Result {
         .collect::<Vec<_>>();
     let p = path.as_slice();
     let method = r.method.as_str();
-    if r.h.contains_key("origin") && r.header("origin") != a.cfg.origin {
+    if r.h
+        .get_all("origin")
+        .iter()
+        .any(|v| v.to_str().ok() != Some(a.cfg.origin.as_str()))
+    {
         return Err(DENY);
     }
     if method == "GET" {

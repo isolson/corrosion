@@ -119,6 +119,7 @@ fn unchanged_files_reuse_cached_probes_and_changes_are_detected() {
             &Default::default(),
             &[],
             &Default::default(),
+            "",
         )
     };
     let streams = |s: &library::Scan, name: &str| {
@@ -280,6 +281,7 @@ fn single_listing_scanner_rejects_symlinked_media_art_subtitles_and_nfo() {
         &Default::default(),
         &[],
         &Default::default(),
+        "",
     );
     let paths = scan
         .items
@@ -397,6 +399,7 @@ fn unreadable_roots_keep_their_index_and_empty_roots_do_not() {
             &prev.nfos,
             &prev.items,
             &Default::default(),
+            "",
         )
     };
     let keys = |s: &library::Scan| s.items.iter().map(|i| i.key.clone()).collect::<Vec<_>>();
@@ -407,6 +410,7 @@ fn unreadable_roots_keep_their_index_and_empty_roots_do_not() {
         &Default::default(),
         &[],
         &Default::default(),
+        "",
     );
     assert_eq!((first.items.len(), first.unreadable), (6, 0));
 
@@ -613,6 +617,7 @@ fn scan_benchmark() {
             &nfos,
             &[],
             &Default::default(),
+            "",
         );
         let n = (scan.items.len(), scan.probed, scan.nfo_read);
         eprintln!(
@@ -650,6 +655,7 @@ fn hidden_files_and_folders_are_never_indexed() {
         &Default::default(),
         &[],
         &Default::default(),
+        "",
     );
     let names = scan
         .items
@@ -683,6 +689,7 @@ fn parent_backdrop_links_only_when_the_series_is_no_stricter() {
             &Default::default(),
             &[],
             &Default::default(),
+            "",
         );
         let e = scan.items.iter().find(|i| i.kind() == "Episode").unwrap();
         e.data().clone()
@@ -733,6 +740,7 @@ fn unchanged_nfos_are_not_reread_and_changes_or_symlinks_invalidate_them() {
             &prev.nfos,
             &prev.items,
             &Default::default(),
+            "",
         )
     };
     let movie = |s: &library::Scan| {
@@ -1217,6 +1225,7 @@ fn items_carry_chapters_only_when_the_file_has_them() {
         &Default::default(),
         &[],
         &Default::default(),
+        "",
     );
     let movie = |name: &str| {
         scan.items
@@ -1576,6 +1585,7 @@ async fn version_1_library_cache_serves_immediately_and_reuses_probes_and_nfos()
         &nfos,
         &prev,
         &imported,
+        &app.tag_key,
     );
     assert_eq!(scan.probed, 0);
     assert_eq!(scan.nfo_read, 0);
@@ -1654,6 +1664,7 @@ fn mp4_audio_skips_commentary_named_only_in_the_handler() {
         &Default::default(),
         &[],
         &Default::default(),
+        "",
     );
     let film = scan
         .items

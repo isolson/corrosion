@@ -369,8 +369,8 @@ impl Logos {
             return Err(MISS);
         }
         let data = self.fetch_raw(url, tag).await?;
-        let res = art.logo(k, data, w as u32, h as u32, fmt).await;
-        if res.is_err() {
+        let res = art.logo(k, data, w as u32, h as u32, fmt, r.ip).await;
+        if res.is_err() && res.as_ref().err() != Some(&Code::TOO_MANY_REQUESTS) {
             self.fail(tag)
         }
         res

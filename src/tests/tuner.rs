@@ -2345,3 +2345,69 @@ async fn live_permission_revocation_closes_existing_streams() {
 fn playlist_limits_must_match_source_count() {
     assert!(parse_config(br#"{"tuner":{"playlists":[],"playlist_slots":[1]}}"#).is_err());
 }
+
+#[tokio::test]
+async fn user_device_sessions_stay_within_per_owner_cap_without_global_slot_limit() {
+    for tuner_cfg in [
+        // Live-only / uncapped global slots (slots == 0)
+        |base: &str| {
+            json!({
+                "movies": [],
+                "shows": [],
+                "tuner": {
+                    "playlists": [format!("{base}/scale")],
+                    "idle_ms": 30000,
+                    "deadline_ms": 5000
+                }
+            })
+        },
+        // Per-playlist slot limits without a global slot limit
+        |base: &str| {
+            json!({
+                "tuner": {
+                    "slots": 0,
+                    "playlists": [format!("{base}/scale")],
+                    "playlist_slots": [6],
+                    "guides": [],
+                    "idle_ms": 30000,
+                    "deadline_ms": 5000
+                }
+            })
+        },
+    ] {
+        let m = Arc::new(Mock::default());
+        let base = serve(Router::new().fallback(upstream).with_state(m.clone())).await;
+        *m.base.lock().unwrap() = base.clone();
+        let s = Site::new(tuner_cfg(&base)).await;
+        s.app.live.refresh().await.unwrap();
+        let token = device(&s).await;
+        for i in 0..4 {
+            let k = &hash(&i.to_string())[..32];
+            value(
+                s.public("POST", &format!("/Items/{k}/PlaybackInfo"))
+                    .header("x-emby-token", &token),
+            )
+            .await;
+        }
+        let status = s.get("/LiveTv/Status").await;
+        assert!(
+            status["Viewers"].as_array().unwrap().len() <= 2,
+            "regular device owner must stay within per-owner lease cap: {status}"
+        );
+        assert!(status["Used"].as_u64().unwrap() <= 2);
+    }
+}
+
+#[tokio::test]
+async fn programs_channel_ids_filter_handles_large_lists() {
+    let (s, _) = site(1).await;
+    let first = hash("ts")[..32].to_owned();
+    let mut ids: Vec<String> = (0..300).map(|i| format!("{i:032x}")).collect();
+    ids[0] = first.clone();
+    let q = ids.join(",");
+    let res = s.get(&format!("/LiveTv/Programs?ChannelIds={q}")).await;
+    assert!(res["Items"].is_array());
+    for item in res["Items"].as_array().unwrap() {
+        assert_eq!(item["ChannelId"], first);
+    }
+}

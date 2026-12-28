@@ -315,9 +315,9 @@ pub struct Item {
 fn key(path: &Path) -> String {
     hash(&path.to_string_lossy())[..32].into()
 }
-// Path plus size and mtime. Replacing a file changes its tag, so a tagged
-// URL can be cached as immutable. Without metadata, the path alone.
-fn image_tag(file: &Path) -> String {
+// Path plus size and mtime, keyed with the installation secret. Replacing a
+// file changes its tag, so a tagged URL can be cached as immutable.
+fn image_tag(file: &Path, tag_key: &str) -> String {
     let stamp = fs::symlink_metadata(file).ok().map(|m| {
         let mtime = m
             .modified()
@@ -326,7 +326,7 @@ fn image_tag(file: &Path) -> String {
             .map(|d| d.as_nanos());
         (m.len(), mtime)
     });
-    hash(&format!("{}/{stamp:?}", file.to_string_lossy()))[..32].into()
+    keyed_tag(tag_key, &format!("{}/{stamp:?}", file.to_string_lossy()))
 }
 fn stem(p: &Path) -> &str {
     p.file_stem().and_then(|v| v.to_str()).unwrap_or("")
@@ -629,9 +629,10 @@ fn parse_nfo(xml: &str, size: u64, mtime: (i64, i64)) -> Nfo {
     nfo.streams = streams.into_boxed_slice();
     nfo
 }
-// What every build in one scan shares: imported metadata and the NFO caches.
+// What every build in one scan shares: imported metadata, tag key, and NFO caches.
 struct Context<'a> {
     imported: &'a Imported,
+    tag_key: &'a str,
     nfos: &'a Nfos,
     fresh: Mutex<Nfos>,
     read: std::sync::atomic::AtomicUsize,
@@ -1118,7 +1119,7 @@ fn build(
             .find(|p| listed(p));
         let from_import = local.is_none();
         if let Some(file) = local.or_else(|| imported.image(found?.images.get(label_str)?)) {
-            let tag = image_tag(&file);
+            let tag = image_tag(&file, ctx.tag_key);
             // A Jellyfin BlurHash describes only the imported image, never a local sidecar.
             if from_import && let Some(hash) = found.and_then(|m| m.blurhashes.get(label_str)) {
                 blurhashes.push((
@@ -1583,6 +1584,7 @@ pub fn scan(
     nfos: &Nfos,
     prev: &[Item],
     imported: &Imported,
+    tag_key: &str,
 ) -> Scan {
     let mut out = Scan {
         items: vec![],
@@ -1594,6 +1596,7 @@ pub fn scan(
     };
     let ctx = Context {
         imported,
+        tag_key,
         nfos,
         fresh: Default::default(),
         read: Default::default(),
@@ -1698,7 +1701,7 @@ pub fn scan(
                                     && let Some(file) =
                                         season_poster(&series, u64::from(season_num), &dirs)
                                 {
-                                    let tag = image_tag(&file);
+                                    let tag = image_tag(&file, ctx.tag_key);
                                     if let Some(ratio) = aspect(root, &imported.art, &file) {
                                         folder.primary_aspect = ratio;
                                     }
@@ -2431,6 +2434,8 @@ async fn stream(it: &Item, r: &Call) -> Result {
 // Artwork work is bounded: a few decodes at once, output never larger than the
 // source or ART_MAX on a side, and recent results kept within a byte budget.
 pub(crate) const ART_JOBS: usize = 4;
+// Per-client cache-miss decode budget per minute; cache hits are unlimited.
+pub(crate) const ART_MISSES: usize = 120;
 const ART_MAX: u32 = 1920;
 const ART_CACHE: usize = 32 << 20;
 const ART_ENTRIES: usize = 2048;
@@ -2480,6 +2485,7 @@ async fn wait_flight(mut rx: tokio::sync::watch::Receiver<Option<FlightResult>>)
 }
 pub struct Art {
     jobs: Arc<tokio::sync::Semaphore>,
+    misses: auth::Limiter,
     cache: Arc<Mutex<ArtCache>>,
     inflight: InFlight,
     disk: Option<Arc<Thumbs>>,
@@ -2494,6 +2500,7 @@ impl Art {
         let disk = Thumbs::open(thumb_dir(state), THUMB_CACHE);
         Self {
             jobs: Arc::new(tokio::sync::Semaphore::new(ART_JOBS)),
+            misses: Default::default(),
             cache: Default::default(),
             inflight: Default::default(),
             disk,
@@ -2874,7 +2881,15 @@ impl Art {
     // Bytes that are not a supported image fail; they are never passed on.
     // Concurrent requests for the same key coalesce into one decode.
     #[cfg(feature = "live-tv")]
-    pub(crate) async fn logo(&self, k: String, data: Bytes, w: u32, h: u32, fmt: &str) -> Result {
+    pub(crate) async fn logo(
+        &self,
+        k: String,
+        data: Bytes,
+        w: u32,
+        h: u32,
+        fmt: &str,
+        ip: IpAddr,
+    ) -> Result {
         let (format, _) = art_format(fmt);
         let guard = loop {
             match self.enter_flight(&k) {
@@ -2887,6 +2902,7 @@ impl Art {
                 Flight::Lead(guard) => break guard,
             }
         };
+        self.misses.hit(ip, ART_MISSES)?;
         let permit = self.jobs.clone().acquire_owned().await.map_err(|_| ERR)?;
         if let Some((hit_mime, hit_data)) = self.cache.lock().unwrap().get_raw(&k) {
             guard.finish(Ok((hit_mime, hit_data.clone())));
@@ -2933,6 +2949,7 @@ impl Art {
         w: Option<usize>,
         h: Option<usize>,
         fmt: &str,
+        ip: IpAddr,
     ) -> Result {
         use std::os::unix::fs::MetadataExt;
         let meta = file.metadata().map_err(|_| MISS)?;
@@ -3005,6 +3022,7 @@ impl Art {
                 Flight::Lead(guard) => break guard,
             }
         };
+        self.misses.hit(ip, ART_MISSES)?;
         let permit = self.jobs.clone().acquire_owned().await.map_err(|_| ERR)?;
         // A request that waited for a permit may find its result ready.
         if let Some((hit_mime, hit_data)) = self.cache.lock().unwrap().get_raw(&k) {
@@ -3078,7 +3096,7 @@ async fn image(a: &App, r: &Call, item: &Item, label: &str) -> Result {
         )
             .into_response()
     } else {
-        a.art.serve(checked, &file, w, h, &fmt).await?
+        a.art.serve(checked, &file, w, h, &fmt, r.ip).await?
     };
     // Only the current tag names this version. Browsers may keep it for a day.
     let tag = r.get("tag");
@@ -4712,11 +4730,18 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
     if !sortby.is_empty() {
         let asc = r.get("sortorder").eq_ignore_ascii_case("ascending");
         let desc = r.get("sortorder").eq_ignore_ascii_case("descending");
-        let fields: Vec<String> = sortby
-            .rsplit(',')
-            .filter(|f| !f.is_empty())
-            .map(str::to_ascii_lowercase)
-            .collect();
+        // Keep at most 4 distinct primary sort keys; apply least-significant first.
+        let mut fields: Vec<String> = Vec::new();
+        for f in sortby.split(',').filter(|f| !f.is_empty()) {
+            let key = f.to_ascii_lowercase();
+            if !fields.contains(&key) {
+                fields.push(key);
+                if fields.len() == 4 {
+                    break;
+                }
+            }
+        }
+        fields.reverse();
         let last_pass = fields.len().saturating_sub(1);
         for (pass, field) in fields.iter().enumerate() {
             if field == "random" {
@@ -4948,7 +4973,8 @@ impl Art {
         h: Option<usize>,
         fmt: &str,
     ) -> Result {
-        self.serve(file, path, w, h, fmt).await
+        self.serve(file, path, w, h, fmt, IpAddr::V4(Ipv4Addr::LOCALHOST))
+            .await
     }
 }
 #[cfg(test)]

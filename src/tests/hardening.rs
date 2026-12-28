@@ -1271,3 +1271,164 @@ async fn fill_size_resizes_artwork() {
         assert_eq!((img.width(), img.height()), want, "{query}");
     }
 }
+
+#[tokio::test]
+async fn artwork_tags_are_keyed_per_installation_and_persisted() {
+    let s = Site::new(json!({})).await;
+    assert_eq!(s.app.tag_key.len(), 64);
+    let film = s.movie().await;
+    let k = film["Id"].as_str().unwrap();
+    let tag = film["ImageTags"]["Primary"].as_str().unwrap();
+    assert_eq!(tag.len(), 32);
+
+    // Unkeyed SHA-256 guesses and truncated tags are rejected for anonymous artwork fetches.
+    let poster = s._dir.path().join("Movies/poster.png");
+    let meta = fs::metadata(&poster).unwrap();
+    let mtime = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
+        .map_or(0, |d| d.as_secs());
+    let unkeyed = hash(&format!("{}:{}:{}", poster.display(), meta.len(), mtime));
+    assert_ne!(tag, &unkeyed[..32]);
+    for guess in [&unkeyed[..16], &unkeyed[..32], &tag[..16]] {
+        expect(
+            s.public("GET", &format!("/Items/{k}/Images/Primary?tag={guess}")),
+            401,
+        )
+        .await;
+    }
+    expect(
+        s.public("GET", &format!("/Items/{k}/Images/Primary?tag={tag}")),
+        200,
+    )
+    .await;
+
+    // A different installation key yields a different tag for the exact same file.
+    let movies = s._dir.path().join("Movies");
+    let scan_a = library::scan(
+        std::slice::from_ref(&movies),
+        &[],
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+        "key-alpha",
+    );
+    let scan_b = library::scan(
+        std::slice::from_ref(&movies),
+        &[],
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+        "key-beta",
+    );
+    let primary = |scan: &library::Scan| {
+        scan.items
+            .iter()
+            .find(|i| i.kind() == "Movie" && i.data()["Name"] == "The Film")
+            .unwrap()
+            .data()["ImageTags"]["Primary"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    assert_ne!(primary(&scan_a), primary(&scan_b));
+
+    // Upgrading an older state file without tag_key generates and persists one on flush.
+    let dir = tempfile::tempdir().unwrap();
+    let state = dir.path().join("state.json");
+    fs::write(&state, br#"{"users":{},"devices":{},"imported":false}"#).unwrap();
+    let upgraded =
+        Server::new(serde_json::from_value(json!({"state": state, "api_key": id()})).unwrap());
+    assert_eq!(upgraded.tag_key.len(), 64);
+    auth::flush(&upgraded).unwrap();
+    let reloaded = auth::Db::load(&upgraded.cfg.state);
+    assert_eq!(reloaded.tag_key, upgraded.tag_key);
+}
+
+#[tokio::test]
+async fn artwork_decode_cache_misses_are_rate_limited_per_client_ip() {
+    let s = Site::new(json!({})).await;
+    let film = s.movie().await;
+    let k = film["Id"].as_str().unwrap();
+    let tag = film["ImageTags"]["Primary"].as_str().unwrap();
+    image::RgbImage::new(200, 100)
+        .save(s._dir.path().join("Movies/poster.png"))
+        .unwrap();
+    let fetch = |ip: &str, w: usize| {
+        s.public(
+            "GET",
+            &format!("/Items/{k}/Images/Primary?tag={tag}&maxWidth={w}"),
+        )
+        .header("x-corrosion-public", "1")
+        .header("x-real-ip", ip)
+    };
+    for w in 1..=library::ART_MISSES {
+        expect(fetch("198.51.100.30", w), 200).await;
+    }
+    // Next uncached resize from the same IP is rate-limited.
+    expect(fetch("198.51.100.30", library::ART_MISSES + 1), 429).await;
+    // Cached variants stay available to that IP, and another IP can decode misses.
+    expect(fetch("198.51.100.30", 1), 200).await;
+    expect(fetch("198.51.100.31", library::ART_MISSES + 1), 200).await;
+}
+
+#[tokio::test]
+async fn public_header_origin_and_config_validation_fail_closed() {
+    // Config rejects trailing slash on origin.
+    assert!(parse_config(br#"{"origin":"https://tv.example.com/"}"#).is_err());
+
+    let s = Site::new(json!({"origin": "https://tv.example.com"})).await;
+    // Non-UTF-8 X-Corrosion-Public header still marks the request public, rejecting api_key.
+    let req = Request::builder()
+        .uri("/Users/Me")
+        .header("x-emby-token", &s.app.cfg.api_key)
+        .header(
+            "x-corrosion-public",
+            axum::http::HeaderValue::from_bytes(&[0xff]).unwrap(),
+        )
+        .body(Body::empty())
+        .unwrap();
+    let res = handle(State(s.app.clone()), req).await;
+    assert_eq!(res.status(), 401);
+
+    // Repeated Origin headers with any non-matching value are rejected with 403.
+    let req = Request::builder()
+        .method("POST")
+        .uri("/auth/bootstrap")
+        .header("origin", "https://tv.example.com")
+        .header("origin", "https://other.example.com")
+        .body(Body::empty())
+        .unwrap();
+    let res = handle(State(s.app.clone()), req).await;
+    assert_eq!(res.status(), 403);
+}
+
+#[tokio::test]
+async fn sort_by_bounds_and_deduplicates_keys() {
+    let s = Site::new(json!({})).await;
+    let mut keys = vec![
+        "ProductionYear",
+        "SortName",
+        "ProductionYear",
+        "Id",
+        "DateCreated",
+    ];
+    keys.extend(std::iter::repeat_n("SortName", 64));
+    keys.extend(["DatePlayed", "Random", "CommunityRating"]);
+    let query = format!(
+        "/Items?IncludeItemTypes=Movie&Recursive=true&SortBy={}",
+        keys.join(",")
+    );
+    let res = s.get(&query).await;
+    assert_eq!(res["TotalRecordCount"], 2);
+    let names: Vec<&str> = res["Items"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["Name"].as_str().unwrap())
+        .collect();
+    assert_eq!(names, ["Restricted", "The Film"]);
+}

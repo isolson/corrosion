@@ -86,6 +86,9 @@ pub struct Db {
     pub tuner_slots: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_code: Option<SetupCode>,
+    // Per-installation secret keying artwork capability tags.
+    #[serde(default, skip_serializing_if = "String::is_empty")]
+    pub tag_key: String,
     // A web session refresh waits to be written.
     #[serde(skip)]
     pub touched: bool,
@@ -108,10 +111,17 @@ impl Db {
                 let now = chrono::Utc::now();
                 db.devices
                     .retain(|_, d| d.has_provenance() && !d.expired(now));
+                if db.tag_key.is_empty() {
+                    db.tag_key = id() + &id();
+                    db.dirty = true;
+                }
                 db
             }
             Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
-                let mut db = Self::default();
+                let mut db = Self {
+                    tag_key: id() + &id(),
+                    ..Default::default()
+                };
                 db.users.insert(ADMIN.into(), User::named("admin"));
                 db
             }
@@ -252,9 +262,9 @@ const CLIENTS: usize = 4096;
 // One-minute sliding window per client address. A full table drops the client
 // idle longest, which only resets that client's own limit.
 #[derive(Default)]
-struct Limiter(Mutex<Map<IpAddr, VecDeque<Instant>>>);
+pub(crate) struct Limiter(Mutex<Map<IpAddr, VecDeque<Instant>>>);
 impl Limiter {
-    fn hit(&self, ip: IpAddr, max: usize) -> Result<()> {
+    pub(crate) fn hit(&self, ip: IpAddr, max: usize) -> Result<()> {
         let ip = prefix(ip);
         let mut m = self.0.lock().unwrap();
         m.retain(|_, q| {
@@ -439,8 +449,13 @@ pub struct Auth {
     identities: Challenges<(Nonce, PkceCodeVerifier)>,
     quick_starts: Limiter,
     login_starts: Limiter,
+    password_attempts: Limiter,
     #[cfg(feature = "oidc")]
     oidc_starts: Limiter,
+    #[cfg(feature = "oidc")]
+    oidc_callbacks: Limiter,
+    #[cfg(feature = "oidc")]
+    oidc_http: reqwest::Client,
     flushed: Mutex<Option<Instant>>,
 }
 impl Auth {
@@ -455,6 +470,12 @@ impl Auth {
             }
         }
         let web = builder.build().unwrap();
+        #[cfg(feature = "oidc")]
+        let oidc_http = reqwest::Client::builder()
+            .redirect(reqwest::redirect::Policy::none())
+            .timeout(Duration::from_secs(8))
+            .build()
+            .expect("oidc http client");
         Self {
             web,
             quick: Default::default(),
@@ -465,8 +486,13 @@ impl Auth {
             identities: Default::default(),
             quick_starts: Default::default(),
             login_starts: Default::default(),
+            password_attempts: Default::default(),
             #[cfg(feature = "oidc")]
             oidc_starts: Default::default(),
+            #[cfg(feature = "oidc")]
+            oidc_callbacks: Default::default(),
+            #[cfg(feature = "oidc")]
+            oidc_http,
             flushed: Default::default(),
         }
     }
@@ -488,14 +514,14 @@ pub(super) fn session_cookie(a: &App, mut res: Response, token: &str) -> Respons
     res
 }
 #[cfg(feature = "oidc")]
-fn cookie(mut res: Response, key: &str, val: &str) -> Response {
-    res.headers_mut().insert(
-        "set-cookie",
-        format!("{key}={val}; Path=/; HttpOnly; Secure; SameSite=Lax")
-            .parse()
-            .unwrap(),
-    );
-    res
+fn oidc_cookie_header(origin: &str, val: &str, max_age: i64) -> String {
+    let secure = if origin.starts_with("https://") {
+        "; Secure"
+    } else {
+        ""
+    };
+    let name = oidc_cookie_name(origin);
+    format!("{name}={val}; Path=/; HttpOnly{secure}; SameSite=Lax; Max-Age={max_age}")
 }
 fn target(body: &V) -> Result<Option<&str>> {
     body.get("user_id")
@@ -563,7 +589,9 @@ fn web_login(a: &App, uid: &str, r: &Call, kind: Kind) -> Result {
 pub async fn route(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Option<Result> {
     match p {
         #[cfg(feature = "oidc")]
-        ["auth", "oidc", ..] if r.method == "GET" => Some(oidc(a, r, p).await),
+        ["auth", "oidc"] | ["auth", "oidc", "callback"] if r.method == "GET" => {
+            Some(oidc(a, r, p).await)
+        }
         ["QuickConnect", ..]
         | [
             "Users",
@@ -686,6 +714,7 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
             })
         }
         ("POST", ["Users", "AuthenticateByName"]) => {
+            auth.password_attempts.hit(r.ip, 15)?;
             let pw = b["Pw"].as_str().or(b["Password"].as_str()).ok_or(NO)?;
             let digest = a.db.lock().unwrap().check_password(name, pw)?;
             change(a, |db| db.app_login(a, r, &digest))
@@ -1008,18 +1037,26 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
 async fn oidc(a: &App, r: &Call, p: &[&str]) -> Result {
     use axum::response::Redirect;
     let cfg = a.cfg.oidc.as_ref().ok_or(MISS)?;
-    // Limit before discovery, so a flood cannot drive requests to the provider.
-    if p.len() == 2 {
+    // Validate limits and callback state before discovery, so invalid or
+    // flooded requests cannot drive outbound traffic to the provider.
+    let pending = if p == ["auth", "oidc", "callback"] {
+        a.auth.oidc_callbacks.hit(r.ip, 60)?;
+        let state = r.get("state");
+        let cookie_name = oidc_cookie_name(&a.cfg.origin);
+        if state.is_empty() || state != r.cookie(cookie_name) {
+            return Err(NO);
+        }
+        Some(a.auth.identities.take(state)?)
+    } else if p == ["auth", "oidc"] {
         a.auth.oidc_starts.hit(r.ip, 15)?;
-    }
-    let http = reqwest::Client::builder()
-        .redirect(reqwest::redirect::Policy::none())
-        .timeout(Duration::from_secs(8))
-        .build()
-        .map_err(|_| ERR)?;
+        None
+    } else {
+        return Err(MISS);
+    };
+    let http = &a.auth.oidc_http;
     let meta = CoreProviderMetadata::discover_async(
         IssuerUrl::new(cfg.issuer.clone()).map_err(|_| ERR)?,
-        &http,
+        http,
     )
     .await
     .map_err(|_| Code::BAD_GATEWAY)?;
@@ -1031,7 +1068,7 @@ async fn oidc(a: &App, r: &Call, p: &[&str]) -> Result {
     .set_redirect_uri(
         RedirectUrl::new(format!("{}/auth/oidc/callback", a.cfg.origin)).map_err(|_| ERR)?,
     );
-    if p.len() == 2 {
+    let Some((nonce, verifier)) = pending else {
         let (challenge, verifier) = PkceCodeChallenge::new_random_sha256();
         let (url, state, nonce) = client
             .authorize_url(
@@ -1044,21 +1081,20 @@ async fn oidc(a: &App, r: &Call, p: &[&str]) -> Result {
         a.auth
             .identities
             .insert(state.secret().clone(), (nonce, verifier));
-        return Ok(cookie(
-            Redirect::to(url.as_str()).into_response(),
-            "oidc",
-            state.secret(),
-        ));
-    }
-    if p != ["auth", "oidc", "callback"] || r.get("state") != r.cookie("oidc") {
-        return Err(NO);
-    }
-    let (nonce, verifier) = a.auth.identities.take(r.get("state"))?;
+        let mut res = Redirect::to(url.as_str()).into_response();
+        res.headers_mut().insert(
+            "set-cookie",
+            oidc_cookie_header(&a.cfg.origin, state.secret(), 300)
+                .parse()
+                .unwrap(),
+        );
+        return Ok(res);
+    };
     let tokens = client
         .exchange_code(AuthorizationCode::new(r.get("code").into()))
         .map_err(|_| ERR)?
         .set_pkce_verifier(verifier)
-        .request_async(&http)
+        .request_async(http)
         .await
         .map_err(|_| NO)?;
     let claims = tokens
@@ -1069,7 +1105,12 @@ async fn oidc(a: &App, r: &Call, p: &[&str]) -> Result {
     let user = cfg.subjects.get(claims.subject().as_str()).ok_or(DENY)?;
     let user = if user == "admin" { ADMIN } else { user };
     let token = change(a, |db| db.issue(user, Kind::OidcWeb, Client::web(r)))?;
-    Ok(session_cookie(a, Redirect::to("/").into_response(), &token))
+    let mut res = session_cookie(a, Redirect::to("/").into_response(), &token);
+    res.headers_mut().append(
+        "set-cookie",
+        oidc_cookie_header(&a.cfg.origin, "", 0).parse().unwrap(),
+    );
+    Ok(res)
 }
 
 #[cfg(test)]

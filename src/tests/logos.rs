@@ -133,14 +133,15 @@ async fn playlist_logo_wins_and_guide_icon_fills_in() {
         let id = id.to_owned();
         async move { s.get(&format!("/Items/{}", ch(&id))).await["ImageTags"].clone() }
     };
-    let tag = |url: String| json!({"Primary": &hash(&url)[..16]});
+    let tag = |url: String| json!({"Primary": keyed_tag(&s.app.tag_key, &url)});
     assert_eq!(tags("both").await, tag(format!("{base}/logo.png")));
     assert_eq!(tags("fallback").await, tag(format!("{base}/fallback.png")));
     assert_eq!(tags("none").await, json!({}));
-    // Listings carry the tag, never the provider URL.
+    // Listings carry the keyed tag, never the provider URL or unkeyed URL hash.
     let channels = s.get("/LiveTv/Channels").await.to_string();
     assert!(!channels.contains("://") && !channels.contains("127.0.0.1"));
-    assert!(channels.contains(&hash(&format!("{base}/logo.png"))[..16]));
+    assert!(channels.contains(&keyed_tag(&s.app.tag_key, &format!("{base}/logo.png"))));
+    assert!(!channels.contains(&hash(&format!("{base}/logo.png"))[..16]));
     // The M3U logo is served; the guide icon of that channel is never fetched.
     expect(logo(&s, "both", ""), 200).await;
     expect(logo(&s, "fallback", ""), 200).await;
@@ -152,7 +153,7 @@ async fn playlist_logo_wins_and_guide_icon_fills_in() {
 async fn logos_are_resized_keep_alpha_and_are_cached() {
     let (s, m) = site().await;
     let base = m.base.lock().unwrap().clone();
-    let tag = &hash(&format!("{base}/logo.png"))[..16];
+    let tag = keyed_tag(&s.app.tag_key, &format!("{base}/logo.png"));
     let res = expect(logo(&s, "both", ""), 200).await;
     assert_eq!(res.headers()["content-type"], "image/png");
     assert_eq!(res.headers()["cache-control"], "private, no-store");
@@ -253,11 +254,17 @@ async fn untokened_logos_need_the_current_tag() {
         .unwrap()
         .clone();
     let tag = both["ImageTags"]["Primary"].as_str().unwrap();
+    assert_eq!(tag.len(), 32);
+    let base = m.base.lock().unwrap().clone();
+    let unkeyed = hash(&format!("{base}/logo.png"));
+    assert_ne!(tag, &unkeyed[..32]);
     let k = ch("both");
     for path in [
         format!("/Items/{k}/Images/Primary"),
         format!("/Items/{k}/Images/Primary?tag=bogus"),
         format!("/Items/{k}/Images/Primary?tag={}", &tag[..8]),
+        format!("/Items/{k}/Images/Primary?tag={}", &unkeyed[..16]),
+        format!("/Items/{k}/Images/Primary?tag={}", &unkeyed[..32]),
         format!("/Items/{k}/Images/Backdrop?tag={tag}"),
         format!("/Items/{}/Images/Primary?tag={tag}", ch("missing")),
     ] {

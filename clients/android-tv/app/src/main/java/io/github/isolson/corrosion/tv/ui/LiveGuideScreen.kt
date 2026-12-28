@@ -74,6 +74,7 @@ data class GuideUi(
     val now: Instant = Instant.now(),
     val loading: Boolean = true,
     val failed: Boolean = false,
+    val refreshing: Boolean = false,
 )
 
 /** Programmes for the time grid, any channel, covering [[start], [end]]. */
@@ -122,8 +123,13 @@ class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
         graph.appScope.launch { preview.stop() }
     }
 
-    /** Keeps stale rows on failure. */
-    fun refresh() {
+    private var refreshing = false
+
+    /** Scheduled and manual refreshes share one request. Only a pull shows the indicator. */
+    fun refresh(manual: Boolean = false) {
+        if (manual || ui.value.failed) ui.value = ui.value.copy(refreshing = manual, failed = false)
+        if (refreshing) return
+        refreshing = true
         viewModelScope.launch {
             val now = Instant.now()
             ui.value = try {
@@ -131,7 +137,9 @@ class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                ui.value.copy(loading = false, failed = true)
+                ui.value.copy(loading = false, failed = true, refreshing = false)
+            } finally {
+                refreshing = false
             }
         }
     }
@@ -163,25 +171,33 @@ fun LiveGuideScreen(nav: Nav, session: Session, searchKey: Flow<Unit> = emptyFlo
     val compact = LocalConfiguration.current.screenWidthDp < 600
     val horizontalPad = if (compact) 16.dp else Tokens.SafeX
     Column(Modifier.fillMaxSize().padding(top = if (touchLayout) 8.dp else 70.dp)) {
-        if (ui.failed) ErrorRow(GUIDE_ERROR, vm::refresh)
+        if (ui.failed) ErrorRow(GUIDE_ERROR, { vm.refresh() })
         when {
             ui.loading && ui.rows.isEmpty() -> Column(Modifier.padding(horizontal = horizontalPad), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 repeat(6) { Skeleton(Modifier.fillMaxWidth().height(58.dp)) }
             }
-            !ui.loading && !ui.failed && ui.rows.isEmpty() ->
+            !touchLayout && !ui.loading && !ui.failed && ui.rows.isEmpty() ->
                 EmptyLine(if (session.isAdmin) "No channels. Check the tuner on the server." else "No channels available.")
             !compact && LocalDevicePosture.current is DevicePosture.Normal -> GuideGridView(nav, vm, ui, searchKey)
             else -> {
                 val rows = if (touchLayout) {
                     ChannelFilters(ui.rows, Modifier.padding(horizontal = horizontalPad))
                 } else ui.rows
-                if (rows.isEmpty()) EmptyLine("No matching channels.")
-                LazyColumn(
-                    contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 8.dp),
-                    verticalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    items(rows, key = { it.channel.id }, contentType = { "channel" }) { row ->
-                        ChannelRow(row, api, ui.now) { nav.push(Route.LivePlayer(row.channel.id)) }
+                TouchRefresh(ui.refreshing, { vm.refresh(manual = true) }) {
+                    LazyColumn(
+                        contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (rows.isEmpty() && !ui.failed) item {
+                            EmptyLine(when {
+                                ui.rows.isNotEmpty() -> "No matching channels."
+                                session.isAdmin -> "No channels. Check the tuner on the server."
+                                else -> "No channels available."
+                            })
+                        }
+                        items(rows, key = { it.channel.id }, contentType = { "channel" }) { row ->
+                            ChannelRow(row, api, ui.now) { nav.push(Route.LivePlayer(row.channel.id)) }
+                        }
                     }
                 }
             }

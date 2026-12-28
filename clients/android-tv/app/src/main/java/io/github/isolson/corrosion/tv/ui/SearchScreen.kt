@@ -88,7 +88,6 @@ fun SearchScreen(nav: Nav) {
         }
     }
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val api = nav.graph.api
     Column(Modifier.fillMaxSize().padding(top = if (touchLayout) 16.dp else 80.dp)) {
         GlassField(
             ui.query, vm::setQuery, "Movies, shows, episodes, channels",
@@ -103,8 +102,8 @@ fun SearchScreen(nav: Nav) {
             items(ui.groups, key = { it.title }) { g ->
                 Rail(g.title, g.items) { item ->
                     when (item.type) {
-                        "Movie", "Series" -> PosterCard(item, api) { nav.open(item) }
-                        else -> UpNextCard(item, api) { nav.open(item) }
+                        "Movie", "Series" -> PosterCard(item, nav) { nav.open(item) }
+                        else -> UpNextCard(item, nav) { nav.open(item) }
                     }
                 }
             }

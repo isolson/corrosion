@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -165,10 +166,16 @@ internal fun MediaRow(
     modifier: Modifier,
     background: Color = Tokens.Glass,
     focused: Color = Tokens.GlassStrong,
+    title: Pair<Nav, Item>? = null,
     content: @Composable () -> Unit,
 ) {
     val shape = RoundedCornerShape(12.dp)
-    if (touchLayout) {
+    if (touchLayout && title != null) {
+        androidx.compose.material3.Surface(
+            modifier = modifier.clip(shape).titleGestures(title.first, title.second, onClick),
+            color = background, content = content,
+        )
+    } else if (touchLayout) {
         androidx.compose.material3.Surface(onClick = onClick, modifier = modifier, shape = shape, color = background, content = content)
     } else {
         androidx.tv.material3.Surface(
@@ -184,17 +191,18 @@ internal fun MediaRow(
 
 /** Only the art scales and glows on focus; the caption below stays put. */
 @Composable
-fun ArtCard(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, focusKey: String? = null, content: @Composable () -> Unit) {
+private fun ArtCard(item: Item, nav: Nav, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
     if (touchLayout) {
         androidx.compose.material3.Surface(
-            onClick = onClick, modifier = modifier.semantics { contentDescription = label },
+            modifier = modifier.clip(Tokens.CardShape).titleGestures(nav, item, onClick)
+                .semantics { contentDescription = item.name },
             shape = Tokens.CardShape, color = Tokens.Surface, content = content,
         )
         return
     }
     Card(
         onClick = onClick,
-        modifier = modifier.rememberFocus(focusKey),
+        modifier = modifier.rememberFocus(item.id),
         shape = CardDefaults.shape(Tokens.CardShape),
         colors = CardDefaults.colors(containerColor = Tokens.Surface, focusedContainerColor = Tokens.Surface),
         scale = CardDefaults.scale(focusedScale = Tokens.FocusScale),
@@ -204,9 +212,10 @@ fun ArtCard(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, f
 }
 
 @Composable
-fun PosterCard(item: Item, api: CorrosionApi, onClick: () -> Unit) {
+fun PosterCard(item: Item, nav: Nav, onClick: () -> Unit) {
+    val api = nav.graph.api
     Column(Modifier.width(Tokens.PosterWidth)) {
-        ArtCard(item.name, onClick, Modifier.fillMaxWidth().aspectRatio(2f / 3f), focusKey = item.id) {
+        ArtCard(item, nav, onClick, Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
             ArtImage(api.poster(item), Modifier.fillMaxSize(), fallback = item.name)
         }
         Spacer(Modifier.height(6.dp))
@@ -232,9 +241,10 @@ fun contextLine(item: Item): String = when (item.type) {
 }
 
 @Composable
-fun UpNextCard(item: Item, api: CorrosionApi, onClick: () -> Unit) {
+fun UpNextCard(item: Item, nav: Nav, onClick: () -> Unit) {
+    val api = nav.graph.api
     Column(Modifier.width(Tokens.UpNextWidth)) {
-        ArtCard(item.name, onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f), focusKey = item.id) {
+        ArtCard(item, nav, onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
             Box(Modifier.fillMaxSize()) {
                 ArtImage(api.landscape(item), Modifier.fillMaxSize(), fallback = item.name)
                 if (item.progress > 0f) ProgressBar(item.progress, Modifier.align(Alignment.BottomStart))

@@ -74,6 +74,8 @@ class Entry(val route: Route) : ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
     val id: String = java.util.UUID.randomUUID().toString()
     val focus = FocusMemory()
+    var actions by mutableStateOf<Item?>(null)
+    var libraryVersion by mutableStateOf(0)
     var pendingLink by mutableStateOf<DeepLink?>(null)
 }
 
@@ -87,6 +89,8 @@ class Nav(
     private val onPop: (Entry) -> Unit,
 ) {
     val top: Route get() = stack.last().route
+    val libraryVersion get() = stack.last().libraryVersion
+    fun showActions(item: Item) { stack.last().actions = item }
     val pendingLink get() = stack.last().pendingLink
     fun consume(link: DeepLink) {
         if (pendingLink == link) stack.last().pendingLink = null
@@ -114,6 +118,7 @@ class Nav(
     suspend fun follow(link: DeepLink, session: Session) {
         if (session !== graph.session || !link.allowed(session)) return
         val source = stack.last()
+        source.actions = null
         val route = when (link) {
             is DeepLink.Detail -> Route.Detail(link.id)
             is DeepLink.Tune -> {
@@ -239,6 +244,7 @@ fun CorrosionRoot(graph: AppGraph, links: Flow<DeepLink>) {
                                     is Route.LivePlayer -> LivePlayerScreen(nav, r.channelId, r.handed)
                                     is Route.Library -> Box(insets) { LibraryScreen(nav, r.tab) }
                                 }
+                                entry.actions?.let { TitleActions(nav, entry, it) }
                             }
                         }
                     }

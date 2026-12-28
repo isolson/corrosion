@@ -98,6 +98,13 @@ class HomeViewModel(private val graph: AppGraph, private val tab: HomeTab) : Vie
     val refreshing = MutableStateFlow(false)
     val refreshFailed = MutableStateFlow(false)
 
+    private var libraryVersion = 0
+    fun refreshAfterEdit(version: Int) {
+        if (version == libraryVersion) return
+        libraryVersion = version
+        load()
+    }
+
     init { load() }
 
     fun load() {
@@ -124,6 +131,7 @@ class HomeViewModel(private val graph: AppGraph, private val tab: HomeTab) : Vie
 @Composable
 fun HomeScreen(nav: Nav, tab: HomeTab, session: Session) {
     val vm: HomeViewModel = viewModel(key = "home-${session.userId}-$tab") { HomeViewModel(nav.graph, tab) }
+    LaunchedEffect(nav.libraryVersion) { vm.refreshAfterEdit(nav.libraryVersion) }
     val state by vm.state.collectAsStateWithLifecycle()
     val api = nav.graph.api
     when (val s = state) {
@@ -152,7 +160,7 @@ private fun HomeFeed(home: Home, nav: Nav, tab: HomeTab, session: Session, api: 
             item("pad") { Spacer(Modifier.height(80.dp)) }
         }
         if (home.upNext.isNotEmpty()) {
-            item("upnext") { Rail("Up Next", home.upNext) { UpNextCard(it, api) { nav.play(it) } } }
+            item("upnext") { Rail("Up Next", home.upNext) { UpNextCard(it, nav) { nav.play(it) } } }
         }
         if (home.shelves.isEmpty()) {
             item("empty") {
@@ -163,7 +171,7 @@ private fun HomeFeed(home: Home, nav: Nav, tab: HomeTab, session: Session, api: 
             Pill("All ${tab.title} A–Z", Icons.Filled.GridView, { nav.push(Route.Library(tab)) }, Modifier.padding(start = Tokens.SafeX, top = Tokens.SectionGap), focusKey = "all")
         }
         items(home.shelves, key = { "shelf-" + it.title }) { shelf ->
-            Rail(shelf.title, shelf.items) { PosterCard(it, api) { nav.open(it) } }
+            Rail(shelf.title, shelf.items) { PosterCard(it, nav) { nav.open(it) } }
         }
     }
 }

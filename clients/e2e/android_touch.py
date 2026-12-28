@@ -47,13 +47,15 @@ class Emulator:
         if timing:
             print(f"Activity start {timing[1]} ms", flush=True)
 
-    def find(self, pattern):
+    def find(self, pattern, *, holdable=False):
         # Keep the hierarchy (which includes the temporary code) in memory only.
         for _ in range(8):
             xml = self.adb("exec-out", "uiautomator", "dump", "/dev/tty")
             if "<hierarchy" in xml and "</hierarchy>" in xml:
                 root = ET.fromstring(xml[xml.index("<hierarchy"):xml.index("</hierarchy>") + 12])
                 for node in root.iter("node"):
+                    if holdable and node.get("long-clickable") != "true":
+                        continue
                     label = node.get("text") or node.get("content-desc", "")
                     if node.get("package") == PACKAGE and re.fullmatch(pattern, label):
                         return node
@@ -66,6 +68,12 @@ class Emulator:
         start = time.monotonic()
         self.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
         return start
+
+    def hold(self, pattern):
+        bounds = self.find(pattern, holdable=True).get("bounds")
+        left, top, right, bottom = map(int, re.findall(r"\d+", bounds))
+        x, y = (left + right) // 2, (top + bottom) // 2
+        self.shell(f"input swipe {x} {y} {x} {y} 900")
 
     def frames(self):
         layers = self.shell("dumpsys SurfaceFlinger --list").splitlines()
@@ -251,6 +259,24 @@ def check_links(device, state, used):
 
     open_link("search?q=Harbor")
     device.find("Harbor Lights")
+    if not device.tv:
+        device.hold("Harbor Lights")
+        device.tap("Add to favorites")
+        device.hold("Harbor Lights")
+        device.tap("Remove from favorites")
+        device.hold("Harbor Lights")
+        device.tap("More info")
+        device.find("Mark as Watched|Watched")
+
+        def title_requests():
+            with open(state["requestsLog"], encoding="utf-8") as requests:
+                return sum('"route":"/Items/{id}"' in line for line in requests)
+
+        before = title_requests()
+        w, h = map(int, re.findall(r"(\d+)x(\d+)", device.shell("wm size"))[-1])
+        device.shell(f"input swipe {w//2} {h//4} {w//2} {4*h//5} 500")
+        harness.wait_for(lambda: title_requests() > before, 10, "pull to refresh detail")
+        print("Title actions and pull-to-refresh checks passed", flush=True)
     status, _, data = harness.request(state["baseURL"], "GET", "/LiveTv/Channels",
                                       headers={"Cookie": state["cookie"]})
     if status != 200:

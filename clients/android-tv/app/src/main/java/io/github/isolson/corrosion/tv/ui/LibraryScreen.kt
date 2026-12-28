@@ -30,7 +30,6 @@ import io.github.isolson.corrosion.tv.domain.libraryQuery
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Job
 import kotlinx.coroutines.flow.MutableStateFlow
-import kotlinx.coroutines.flow.update
 import kotlinx.coroutines.launch
 
 @Immutable
@@ -40,6 +39,8 @@ data class LibraryUi(
     val total: Int = Int.MAX_VALUE,
     val loading: Boolean = false,
     val failed: Boolean = false,
+    val refreshing: Boolean = false,
+    val refreshFailed: Boolean = false,
 )
 
 /** A–Z grid, paged 60 at a time with `StartIndex`. */
@@ -57,16 +58,28 @@ class LibraryViewModel(private val api: () -> CorrosionApi, private val type: St
 
     fun loadMore() {
         val u = ui.value
-        if (u.loading || u.items.size >= u.total) return
-        ui.update { it.copy(loading = true, failed = false) }
+        if (!u.loading && u.items.size < u.total) fetch(u, refresh = false)
+    }
+
+    fun refresh() {
+        val u = ui.value
+        if (u.refreshing) return
+        job?.cancel()
+        fetch(u, refresh = true)
+    }
+
+    private fun fetch(u: LibraryUi, refresh: Boolean) {
+        val start = if (refresh) 0 else u.items.size
+        ui.value = u.copy(loading = true, refreshing = refresh, failed = false, refreshFailed = false)
         job = viewModelScope.launch {
             try {
-                val page = api().items(*libraryQuery(type, u.letter, u.items.size).toTypedArray())
-                ui.update { it.copy(items = it.items + page.items, total = page.total, loading = false) }
+                val page = api().items(*libraryQuery(type, u.letter, start).toTypedArray())
+                val items = if (refresh) page.items else u.items + page.items
+                ui.value = LibraryUi(u.letter, items, page.total)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                ui.update { it.copy(loading = false, failed = true) }
+                ui.value = u.copy(loading = false, refreshing = false, failed = true, refreshFailed = refresh)
             }
         }
     }
@@ -76,7 +89,6 @@ class LibraryViewModel(private val api: () -> CorrosionApi, private val type: St
 fun LibraryScreen(nav: Nav, tab: HomeTab) {
     val vm: LibraryViewModel = viewModel(key = "library-$tab") { LibraryViewModel({ nav.graph.api }, tab.itemType) }
     val ui by vm.ui.collectAsStateWithLifecycle()
-    val api = nav.graph.api
     Column(Modifier.fillMaxSize().padding(top = Tokens.SafeY)) {
         Text("All ${tab.title}", style = Tokens.DetailTitle, color = Tokens.Text, modifier = Modifier.padding(start = Tokens.SafeX))
         val first = initialFocus()
@@ -93,21 +105,22 @@ fun LibraryScreen(nav: Nav, tab: HomeTab) {
             }
         }
         when {
-            ui.failed && ui.items.isEmpty() -> ErrorRow(LIBRARY_ERROR, vm::loadMore)
+            ui.failed -> ErrorRow(LIBRARY_ERROR, if (ui.refreshFailed) vm::refresh else vm::loadMore)
             !ui.loading && ui.items.isEmpty() && ui.total == 0 -> EmptyLine("Nothing here.")
         }
-        LazyVerticalGrid(
-            columns = GridCells.Adaptive(Tokens.PosterWidth),
-            contentPadding = PaddingValues(horizontal = Tokens.SafeX, vertical = 8.dp),
-            horizontalArrangement = Arrangement.spacedBy(Tokens.RailGap),
-            verticalArrangement = Arrangement.spacedBy(Tokens.RailGap),
-        ) {
-            itemsIndexed(ui.items, key = { _, it -> it.id }, contentType = { _, _ -> "poster" }) { i, item ->
-                // Fetch the next page when the user nears the end.
-                if (i >= ui.items.size - 12) LaunchedEffect(ui.items.size) { vm.loadMore() }
-                PosterCard(item, api) { nav.open(item) }
+        TouchRefresh(ui.refreshing, vm::refresh) {
+            LazyVerticalGrid(
+                columns = GridCells.Adaptive(Tokens.PosterWidth),
+                contentPadding = PaddingValues(horizontal = Tokens.SafeX, vertical = 8.dp),
+                horizontalArrangement = Arrangement.spacedBy(Tokens.RailGap),
+                verticalArrangement = Arrangement.spacedBy(Tokens.RailGap),
+            ) {
+                itemsIndexed(ui.items, key = { _, it -> it.id }, contentType = { _, _ -> "poster" }) { i, item ->
+                    // Fetch the next page when the user nears the end.
+                    if (i >= ui.items.size - 12 && !ui.failed) LaunchedEffect(ui.items.size, ui.refreshing) { vm.loadMore() }
+                    PosterCard(item, nav) { nav.open(item) }
+                }
             }
         }
-        if (ui.failed && ui.items.isNotEmpty()) ErrorRow(LIBRARY_ERROR, vm::loadMore)
     }
 }

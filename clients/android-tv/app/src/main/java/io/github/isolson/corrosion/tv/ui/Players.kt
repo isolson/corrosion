@@ -54,6 +54,7 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import io.github.isolson.corrosion.tv.BuildConfig
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
 import io.github.isolson.corrosion.tv.domain.PlaybackMemory
 import io.github.isolson.corrosion.tv.domain.DevicePosture
@@ -88,6 +89,9 @@ internal fun buildPlayer(context: Context, memory: PlaybackMemory, headers: Map<
             /* handleAudioFocus = */ true,
         )
         .build()
+        .apply {
+            if (BuildConfig.BUILD_TYPE == "benchmark") addAnalyticsListener(PlaybackMetrics("vod"))
+        }
 }
 
 /**
@@ -121,6 +125,9 @@ internal fun buildLivePlayer(context: Context, memory: PlaybackMemory, headers: 
         )
         .build()
         .apply {
+            if (BuildConfig.BUILD_TYPE == "benchmark") {
+                addAnalyticsListener(PlaybackMetrics(if (preview) "preview" else "live"))
+            }
             // The guide hands off the lease, never this player. Skip unused decoders before prepare.
             if (preview) {
                 volume = 0f

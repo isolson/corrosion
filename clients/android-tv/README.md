@@ -29,6 +29,8 @@ The test signs in to a temporary loopback server, plays a 720p30 movie and a 360
 
 Compare the same emulator, orientation, host load and build type. SurfaceFlinger reports presented frames and the longest gap. CPU measures the app process as a percentage of one core and excludes system decoders. PSS includes the app's share of shared memory. Emulator measurements cannot establish hardware codec support or performance on a physical device.
 
+Add `--diagnostics` for a second sustained playback sample, guest codec and compositor CPU, UI frame stats and a memory breakdown. Benchmark builds also report numeric Media3 decoder totals for each session and buffering intervals. These include startup and playback transitions. Regular debug and release builds omit the listener.
+
 ## Run on a device
 
 ```bash

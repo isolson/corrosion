@@ -14,10 +14,12 @@ PACKAGE = "io.github.isolson.corrosion.tv"
 
 
 class Emulator:
-    def __init__(self, serial):
+    def __init__(self, serial, diagnostics=False):
+        self.diagnostics = diagnostics
         self.serial = serial
         if not re.fullmatch(r"emulator-\d+", serial) or self.shell("getprop ro.kernel.qemu").strip() != "1":
             raise ValueError("use a local emulator")
+        self.started = int(self.shell("date +%s"))
         self.hz = int(self.shell("getconf CLK_TCK"))
         self.tv = "android.software.leanback" in self.shell("pm list features")
 
@@ -77,6 +79,45 @@ class Emulator:
         stat = self.shell(f"cat /proc/$(pidof {PACKAGE})/stat").rsplit(")", 1)[1].split()
         return (int(stat[11]) + int(stat[12])) / self.hz
 
+    def system_cpu(self):
+        # Guest codec services and compositor, excluding host-side emulation.
+        if not self.diagnostics:
+            return {}
+        result = {}
+        stats = self.shell(
+            'for n in media.swcodec mediaserver android.hardware.media.c2@1.0-service-goldfish surfaceflinger; '
+            'do for p in $(pidof "$n"); do cat /proc/$p/stat 2>/dev/null; done; done'
+        )
+        for line in stats.splitlines():
+            prefix, _, fields = line.rpartition(")")
+            fields = fields.split()
+            if len(fields) >= 13:
+                result[prefix] = (int(fields[11]) + int(fields[12])) / self.hz
+        return result
+
+    def report_diagnostics(self, label, memory, start_cpu, end_cpu, elapsed):
+        usage = [f"{key.split('(')[-1]}={(end_cpu[key] - start_cpu[key]) / elapsed:.0%}"
+                 for key in start_cpu.keys() & end_cpu.keys()]
+        print(f"{label} guest CPU: " + ", ".join(sorted(usage)), flush=True)
+        for name in ("Java Heap", "Native Heap", "Code", "Stack", "Graphics", "Private Other", "System"):
+            match = re.search(rf"^\s*{name}:\s+(\d+)", memory, re.MULTILINE)
+            if match:
+                print(f"{label} {name}: {int(match[1]) / 1024:.1f} MiB", flush=True)
+        gfx = self.shell(f"dumpsys gfxinfo {PACKAGE}")
+        summary = re.findall(r"^(?:Total frames rendered|Janky frames|90th percentile): [0-9.()% ms]+$", gfx, re.MULTILINE)
+        # Android emits a sentinel percentile even when no app UI frames were drawn.
+        if summary and summary[0] == "Total frames rendered: 0":
+            summary = summary[:1]
+        print(f"{label} UI since reset: " + ", ".join(summary[:3]), flush=True)
+
+    def report_decoder(self):
+        # Limit output to the numeric summary emitted by benchmark builds in this app process.
+        pid = int(self.shell(f"pidof {PACKAGE}").strip())
+        lines = self.shell(f"logcat -d -v raw -T {self.started}.000 --pid={pid} -s CorrosionFrames:I")
+        for line in lines.splitlines():
+            if re.fullmatch(r"(vod|preview|live) (rebufferMs=\d+|rendered=\d+ dropped=\d+ maxConsecutiveDrops=\d+)", line):
+                print("Media3 session " + line, flush=True)
+
     def sample(self, label, seconds=4):
         # A paused or stale layer retains its last buffer history. Wait for actual presentation
         # before measuring steady playback. Poll inside SurfaceFlinger's 128-frame history.
@@ -92,6 +133,10 @@ class Emulator:
         gap = max(b - a for a, b in zip(warmup, warmup[1:])) / 1e6
         print(f"{label} startup: longest gap {gap:.0f} ms", flush=True)
         times = [warmup[-1]]
+        if self.diagnostics:
+            self.shell(f"dumpsys gfxinfo {PACKAGE} reset")
+        services = self.system_cpu()
+        services_wall = time.monotonic()
         cpu, wall = self.cpu_time(), time.monotonic()
         while time.monotonic() - wall < seconds:
             time.sleep(1)
@@ -101,6 +146,8 @@ class Emulator:
             times.extend(t for t in history if t > times[-1])
         elapsed = time.monotonic() - wall
         load = (self.cpu_time() - cpu) / elapsed
+        end_services = self.system_cpu()
+        services_elapsed = time.monotonic() - services_wall
         span = (times[-1] - times[0]) / 1e9
         if len(times) < 10 or span < elapsed - 1.5:
             raise RuntimeError(f"{label} stopped presenting frames")
@@ -110,6 +157,9 @@ class Emulator:
         pss = int(re.search(r"TOTAL PSS:\s+(\d+)", memory)[1])
         print(f"{label}: {len(times)} frames, {fps:.1f} fps, longest gap {gap:.0f} ms, "
               f"app CPU {load:.0%} of one core, PSS {pss / 1024:.1f} MiB", flush=True)
+
+        if self.diagnostics:
+            self.report_diagnostics(label, memory, services, end_services, services_elapsed)
 
     def pinned(self):
         return any(PACKAGE in line and "mode=pinned" in line.lower()
@@ -199,6 +249,8 @@ def run(device, state, baseline):
     else:
         device.tap("Play")
     device.sample("VOD", 12)
+    if device.diagnostics:
+        device.sample("VOD sustained", 12)
     if not baseline:
         device.transport()
         if device.tv:
@@ -224,6 +276,8 @@ def run(device, state, baseline):
         device.tap("Live TV")
         device.tap("News")
     device.sample("Live TV", 10)
+    if device.diagnostics:
+        device.sample("Live TV sustained", 10)
     if used() != 1:
         raise RuntimeError("expected a single live lease")
     if not baseline:
@@ -248,6 +302,8 @@ def run(device, state, baseline):
         harness.wait_for(lambda: device.session_count() == 0, 10, "live session release")
     if device.pinned():
         raise RuntimeError("unexpected PiP on Home")
+    if device.diagnostics:
+        device.report_decoder()
     print("Playback and lease checks passed")
 
 
@@ -255,8 +311,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("serial", help="emulator-5554, for example")
     parser.add_argument("--baseline", action="store_true", help="use D-pad and skip new media integration checks")
+    parser.add_argument("--diagnostics", action="store_true", help="include guest codecs, graphics and heap breakdown")
     args = parser.parse_args()
-    device = Emulator(args.serial)
+    device = Emulator(args.serial, args.diagnostics)
     with subprocess.Popen([sys.executable, harness.__file__, "--playback-sample"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as server:
         try:

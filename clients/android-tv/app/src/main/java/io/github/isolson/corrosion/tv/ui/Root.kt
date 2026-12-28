@@ -201,6 +201,11 @@ fun CorrosionRoot(graph: AppGraph, links: Flow<DeepLink>) {
             if (!launching && touch) updateShortcuts(context.applicationContext, session)
         }
         val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(launching, session, touch, lifecycle) {
+            if (!launching && touch) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                graph.widgets.refresh(session)
+            }
+        }
         LaunchedEffect(launching, session, links, lifecycle) {
             if (launching) return@LaunchedEffect
             lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {

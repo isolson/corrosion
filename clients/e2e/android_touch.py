@@ -320,14 +320,7 @@ def check_links(device, state, used):
     print("Deep link checks passed", flush=True)
 
 
-def run(device, state, baseline, links_only=False):
-    def used():
-        status, _, data = harness.request(state["baseURL"], "GET", "/LiveTv/Status",
-                                          headers={"Cookie": state["cookie"]})
-        if status != 200:
-            raise RuntimeError(f"Live TV status returned {status}")
-        return json.loads(data)["Used"]
-
+def sign_in(device, state, baseline=False):
     remote = baseline or device.tv
     device.launch(baseline)
     field = "Server, e.g. tv.example.com"
@@ -356,6 +349,18 @@ def run(device, state, baseline, links_only=False):
                                    {"Cookie": state["cookie"]})
     if status != 200:
         raise RuntimeError(f"Quick Connect authorization returned {status}")
+
+
+def run(device, state, baseline, links_only=False):
+    def used():
+        status, _, data = harness.request(state["baseURL"], "GET", "/LiveTv/Status",
+                                          headers={"Cookie": state["cookie"]})
+        if status != 200:
+            raise RuntimeError(f"Live TV status returned {status}")
+        return json.loads(data)["Used"]
+
+    remote = baseline or device.tv
+    sign_in(device, state, baseline)
     if links_only:
         device.find("Play")
         check_links(device, state, used)

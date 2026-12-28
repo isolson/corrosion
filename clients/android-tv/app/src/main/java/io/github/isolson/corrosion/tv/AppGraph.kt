@@ -62,6 +62,8 @@ class AppGraph(private val context: Context) {
     /** Outlives screens, so `/Stopped` and lease closes still send while a screen is torn down. */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
+    internal val widgets by lazy { HomeWidgets(context, this) }
+
     internal val memory by lazy {
         val manager = context.getSystemService(ActivityManager::class.java)
         val info = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)

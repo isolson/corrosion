@@ -1,5 +1,6 @@
 """UI and playback checks for a disposable API 34 phone or TV emulator."""
 import argparse
+import concurrent.futures
 import json
 import re
 import shlex
@@ -61,6 +62,18 @@ class Emulator:
                         return node
             time.sleep(1)
         raise RuntimeError(f"missing UI element matching {pattern}")
+
+    def check_picture_hud(self, label):
+        # A UIAutomator process can take longer to start than the three-second TV HUD.
+        # Select reveals it. Info keeps it visible without pressing the picture action.
+        self.key(23)
+        with concurrent.futures.ThreadPoolExecutor(max_workers=1) as pool:
+            lookup = pool.submit(self.find, label)
+            while not concurrent.futures.wait([lookup], timeout=1.5).done:
+                self.key(165)
+            lookup.result()
+        if not self.session("3|PLAYING", "Sports Net"):
+            raise RuntimeError("revealing the picture control paused the active stream")
 
     def tap(self, pattern):
         bounds = self.find(pattern).get("bounds")
@@ -292,9 +305,8 @@ def check_links(device, state, used):
         # a single session, and release of the outgoing lease before the next change.
         for label, scene in (("Better Picture", "Sharp feed"), ("1080p60", "Standard feed")):
             time.sleep(4)
-            device.key(23)
-            device.find(label)
-            # UIAutomator can outlast the HUD on a constrained emulator. Start from hidden.
+            device.check_picture_hud(label)
+            # Exercise two Select presses starting from hidden controls.
             time.sleep(4)
             device.key(23)
             time.sleep(.5)
@@ -306,8 +318,7 @@ def check_links(device, state, used):
             device.sample(scene, 3)
             if device.session_count() != 1 or not device.session("3|PLAYING", "Sports Net"):
                 raise RuntimeError("picture change lost the session")
-        device.key(23)
-        device.find("Better Picture")
+        device.check_picture_hud("Better Picture")
         print("Better Picture checks passed", flush=True)
     open_link("movies")
     harness.wait_for(lambda: used() == 0 and device.session_count() == 0, 15, "link out of live playback")

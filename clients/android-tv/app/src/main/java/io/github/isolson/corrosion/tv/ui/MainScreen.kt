@@ -6,8 +6,13 @@ import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -15,9 +20,9 @@ import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
-import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.mutableIntStateOf
@@ -41,6 +46,7 @@ import androidx.tv.material3.Text
 import androidx.compose.ui.graphics.vector.ImageVector
 import io.github.isolson.corrosion.tv.R
 import io.github.isolson.corrosion.tv.data.Session
+import io.github.isolson.corrosion.tv.domain.DeepLink
 import io.github.isolson.corrosion.tv.domain.HomeTab
 import kotlinx.coroutines.flow.MutableSharedFlow
 
@@ -52,7 +58,7 @@ private enum class TopTab(val label: String, val icon: ImageVector) {
     Settings("Settings", Icons.Filled.Settings),
 }
 
-/** Floating glass pill nav over full-bleed content. Tabs select on focus, as on tvOS. */
+/** Floating glass pill nav over full-bleed content. Only activation changes tabs. */
 @Composable
 fun MainScreen(nav: Nav, session: Session) {
     val tabs = TopTab.entries.filter {
@@ -64,6 +70,19 @@ fun MainScreen(nav: Nav, session: Session) {
         }
     }
     var selected by rememberSaveable(session.liveOnly, session.liveTv) { mutableIntStateOf(0) }
+    val destination = nav.pendingLink
+    LaunchedEffect(destination) {
+        if (destination == null) return@LaunchedEffect
+        val target = when (destination) {
+            DeepLink.Section.Live -> TopTab.Live
+            DeepLink.Section.Shows -> TopTab.Shows
+            DeepLink.Section.Settings -> TopTab.Settings
+            is DeepLink.Search -> TopTab.Search
+            else -> TopTab.Movies
+        }
+        selected = tabs.indexOf(target).coerceAtLeast(0)
+        if (destination !is DeepLink.Search) nav.consume(destination)
+    }
     val tab = tabs[selected.coerceIn(0, tabs.lastIndex)]
     // The remote's Search key and `/` open the guide's own search while Live TV shows. A focused text
     // field consumes `/` first, so this bubbling handler only sees it when nobody is typing.
@@ -75,13 +94,20 @@ fun MainScreen(nav: Nav, session: Session) {
             true
         },
     ) {
-        when (tab) {
-            TopTab.Movies -> HomeScreen(nav, HomeTab.Movies, session)
-            TopTab.Shows -> HomeScreen(nav, HomeTab.Shows, session)
-            TopTab.Live -> LiveGuideScreen(nav, session, liveSearch)
-            TopTab.Search -> SearchScreen(nav)
-            TopTab.Settings -> SettingsScreen(nav, session)
+        val content: @Composable () -> Unit = {
+            when (tab) {
+                TopTab.Movies -> HomeScreen(nav, HomeTab.Movies, session)
+                TopTab.Shows -> HomeScreen(nav, HomeTab.Shows, session)
+                TopTab.Live -> LiveGuideScreen(nav, session, liveSearch)
+                TopTab.Search -> SearchScreen(nav)
+                TopTab.Settings -> SettingsScreen(nav, session)
+            }
         }
+        if (touchLayout) {
+            TouchNavigation(tabs, tab, { selected = tabs.indexOf(it) }, content)
+            return@Box
+        }
+        content()
         val compact = LocalConfiguration.current.screenWidthDp < 680
         Row(
             Modifier.fillMaxWidth().padding(top = 14.dp, start = if (compact) 12.dp else Tokens.SafeX, end = if (compact) 12.dp else Tokens.SafeX),
@@ -95,7 +121,8 @@ fun MainScreen(nav: Nav, session: Session) {
             } else {
                 Spacer(Modifier.width(10.dp))
             }
-            Box(if (compact) Modifier.weight(1f).horizontalScroll(rememberScrollState()) else Modifier) {
+            // TabRow owns horizontal scrolling and needs a finite viewport.
+            Box(if (compact) Modifier.weight(1f) else Modifier) {
                 TabRow(
                     selectedTabIndex = selected,
                     modifier = Modifier.background(Tokens.Glass, RoundedCornerShape(50)).padding(4.dp),
@@ -129,6 +156,45 @@ fun MainScreen(nav: Nav, session: Session) {
             if (!compact) {
                 Spacer(Modifier.weight(1f))
                 Spacer(Modifier.width(96.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TouchNavigation(
+    tabs: List<TopTab>,
+    current: TopTab,
+    select: (TopTab) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val config = LocalConfiguration.current
+    // The root already consumes safe drawing and IME insets.
+    val noInsets = WindowInsets(0, 0, 0, 0)
+    if (config.screenWidthDp >= 600 && config.screenHeightDp >= 360) {
+        Row(Modifier.fillMaxSize()) {
+            NavigationRail(windowInsets = noInsets, containerColor = Tokens.Surface) {
+                tabs.forEach { tab ->
+                    NavigationRailItem(
+                        selected = current == tab, onClick = { select(tab) },
+                        icon = { androidx.compose.material3.Icon(tab.icon, null) },
+                        label = { androidx.compose.material3.Text(tab.label, maxLines = 1) },
+                    )
+                }
+            }
+            Box(Modifier.weight(1f)) { content() }
+        }
+    } else {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) { content() }
+            NavigationBar(windowInsets = noInsets, containerColor = Tokens.Surface) {
+                tabs.forEach { tab ->
+                    NavigationBarItem(
+                        selected = current == tab, onClick = { select(tab) },
+                        icon = { androidx.compose.material3.Icon(tab.icon, null) },
+                        label = { androidx.compose.material3.Text(tab.label, maxLines = 1) },
+                    )
+                }
             }
         }
     }

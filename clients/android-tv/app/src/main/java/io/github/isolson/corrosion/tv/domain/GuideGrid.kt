@@ -14,14 +14,17 @@ data class GridCell(
     val end: Instant,
     /** The programme started before the window; the grid shows it cut at the left edge. */
     val continued: Boolean,
+    /** Pre-parsed programme bounds so [isAiring] avoids re-parsing RFC 3339 strings during recomposition. */
+    val programStart: Instant? = null,
+    val programEnd: Instant? = null,
 ) {
     val minutes: Double get() = Duration.between(start, end).seconds / 60.0
 
     /** On now at [at]. */
     fun isAiring(at: Instant): Boolean {
         val p = program ?: return false
-        val s = GuideComposer.instant(p.startDate) ?: start
-        val e = GuideComposer.instant(p.endDate) ?: end
+        val s = programStart ?: GuideComposer.instant(p.startDate) ?: start
+        val e = programEnd ?: GuideComposer.instant(p.endDate) ?: end
         return s <= at && at < e
     }
 }
@@ -68,7 +71,15 @@ object GuideGrid {
                 val e = minOf(t.end, end)
                 if (e <= s) continue
                 gap(s)
-                cells += GridCell("${channel.id}|${t.item.id}|${s.epochSecond}", t.item, s, e, continued = t.start < s)
+                cells += GridCell(
+                    id = "${channel.id}|${t.item.id}|${s.epochSecond}",
+                    program = t.item,
+                    start = s,
+                    end = e,
+                    continued = t.start < s,
+                    programStart = t.start,
+                    programEnd = t.end,
+                )
                 cursor = e
             }
             gap(end)

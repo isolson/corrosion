@@ -1,5 +1,6 @@
 package io.github.isolson.corrosion.tv
 
+import android.app.ActivityManager
 import android.content.Context
 import android.media.MediaCodecList
 import android.os.Build
@@ -22,10 +23,16 @@ import io.github.isolson.corrosion.tv.data.defaultHttpClient
 import io.github.isolson.corrosion.tv.data.deviceId
 import io.github.isolson.corrosion.tv.domain.DeviceProfile
 import io.github.isolson.corrosion.tv.domain.Playback
+import io.github.isolson.corrosion.tv.domain.PlaybackMemory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.serialization.json.JsonObject
+
+interface PictureChoices {
+    fun enabled(id: String): Boolean
+    fun set(id: String, enabled: Boolean)
+}
 
 /** Hand-wired dependencies. One per process; no DI framework. */
 class AppGraph(private val context: Context) {
@@ -39,15 +46,39 @@ class AppGraph(private val context: Context) {
     val history = ServerHistory(context.getSharedPreferences(ServerHistory.FILE, Context.MODE_PRIVATE))
     private val settings = context.getSharedPreferences("settings", Context.MODE_PRIVATE)
 
+    internal fun pictureChoices(): PictureChoices {
+        val profile = checkNotNull(session)
+        val prefix = "better/${profile.server}/${profile.userId}/"
+        return object : PictureChoices {
+            override fun enabled(id: String) = settings.getBoolean(prefix + id, false)
+            override fun set(id: String, enabled: Boolean) {
+                val edit = settings.edit()
+                if (enabled) edit.putBoolean(prefix + id, true) else edit.remove(prefix + id)
+                edit.apply()
+            }
+        }
+    }
+
     /** Outlives screens, so `/Stopped` and lease closes still send while a screen is torn down. */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    /**
-     * Tuned Coil ImageLoader sharing our pooled OkHttpClient + sending the anonymous client header:
-     * - 25% of available heap for decoded bitmaps (eliminates re-decode flashes while scrolling rails)
-     * - 200 MB disk cache honoring Corrosion's `immutable` tagged artwork headers
-     * - 150 ms crossfade tuned for 60 fps D-pad scrolling
-     */
+    internal val tvHome by lazy {
+        if (context.packageManager.hasSystemFeature(android.content.pm.PackageManager.FEATURE_LEANBACK)) {
+            TvHome(context, this)
+        } else null
+    }
+
+    internal val widgets by lazy { HomeWidgets(context, this) }
+
+    internal val memory by lazy {
+        val manager = context.getSystemService(ActivityManager::class.java)
+        val info = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+        PlaybackMemory(
+            manager.memoryClass,
+            manager.isLowRamDevice || manager.memoryClass <= 128 || info.totalMem <= 2L * 1024 * 1024 * 1024,
+        )
+    }
+
     val imageLoader: ImageLoader by lazy {
         val imageHttp = http.newBuilder()
             .addInterceptor { chain ->
@@ -60,7 +91,7 @@ class AppGraph(private val context: Context) {
             .okHttpClient(imageHttp)
             .memoryCache {
                 MemoryCache.Builder(context)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(if (memory.constrained) 0.125 else 0.25)
                     .build()
             }
             .diskCache {
@@ -69,7 +100,7 @@ class AppGraph(private val context: Context) {
                     .maxSizeBytes(200L * 1024 * 1024)
                     .build()
             }
-            .crossfade(150)
+            .crossfade(if (memory.constrained) 0 else 150)
             .respectCacheHeaders(true)
             .build()
     }
@@ -83,8 +114,10 @@ class AppGraph(private val context: Context) {
 
     var session: Session? = null
         set(value) {
+            if (field !== value) LibrarySuggestions.clear()
             field = value
             if (value == null) {
+                tvHome?.refresh(null)
                 cachedSession = null
                 cachedApi = null
                 cachedPlayback = null
@@ -121,19 +154,28 @@ class AppGraph(private val context: Context) {
     val profile: JsonObject by lazy { DeviceProfile.build(supports = ::supported) }
     val liveProfile: JsonObject by lazy { DeviceProfile.build(forLive = true, supports = ::supported) }
 
+    private val decoderMimes: Set<String> by lazy {
+        buildSet {
+            for (info in MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos) {
+                if (info.isEncoder) continue
+                for (type in info.supportedTypes) add(type.lowercase())
+            }
+        }
+    }
+
     @OptIn(UnstableApi::class)
-    private fun supported(codec: String): Boolean {
-        val mime = DeviceProfile.MIME[codec] ?: return false
-        val decoders = MediaCodecList(MediaCodecList.REGULAR_CODECS).codecInfos
-        if (decoders.any { !it.isEncoder && it.supportedTypes.any { t -> t.equals(mime, true) } }) return true
+    @Suppress("DEPRECATION")
+    private val audioCapabilities: AudioCapabilities by lazy { AudioCapabilities.getCapabilities(context) }
+
+    @OptIn(UnstableApi::class)
+    private fun supported(codec: String): Boolean = DeviceProfile.isCodecSupported(codec, decoderMimes) { c ->
         // Surround formats often play by HDMI passthrough with no decoder on the device.
-        val encoding = when (codec) {
+        val encoding = when (c) {
             "ac3" -> C.ENCODING_AC3
             "eac3" -> C.ENCODING_E_AC3
             "dts" -> C.ENCODING_DTS
-            else -> return false
+            else -> return@isCodecSupported false
         }
-        @Suppress("DEPRECATION")
-        return AudioCapabilities.getCapabilities(context).supportsEncoding(encoding)
+        audioCapabilities.supportsEncoding(encoding)
     }
 }

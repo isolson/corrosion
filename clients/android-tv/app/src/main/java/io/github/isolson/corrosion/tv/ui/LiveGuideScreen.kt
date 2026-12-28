@@ -1,6 +1,15 @@
 package io.github.isolson.corrosion.tv.ui
 
 import androidx.compose.foundation.background
+import androidx.compose.foundation.lazy.LazyRow
+import androidx.compose.material3.FilterChip
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.setValue
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import io.github.isolson.corrosion.tv.domain.GuideFilter
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -18,8 +27,10 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
@@ -31,14 +42,14 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import io.github.isolson.corrosion.tv.AppGraph
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.data.Session
+import io.github.isolson.corrosion.tv.domain.DevicePosture
+import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
 import io.github.isolson.corrosion.tv.domain.GuideComposer
 import io.github.isolson.corrosion.tv.domain.GuideGrid
 import io.github.isolson.corrosion.tv.domain.GuidePreview
@@ -49,6 +60,7 @@ import kotlinx.coroutines.delay
 import kotlinx.coroutines.flow.Flow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.flow.emptyFlow
+import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
 import java.time.Duration
 import java.time.Instant
@@ -64,6 +76,7 @@ data class GuideUi(
     val now: Instant = Instant.now(),
     val loading: Boolean = true,
     val failed: Boolean = false,
+    val refreshing: Boolean = false,
 )
 
 /** Programmes for the time grid, any channel, covering [[start], [end]]. */
@@ -75,10 +88,9 @@ data class GridData(
     val fetchedAt: Instant? = null,
 )
 
-class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
-    val ui = MutableStateFlow(GuideUi())
+/** Share the schedule between the main guide and the player without sharing a tuner. */
+internal class ProgramGridViewModel(private val api: CorrosionApi) : ViewModel() {
     val grid = MutableStateFlow(GridData())
-    val preview = GuidePreview(graph.playback, graph.appScope)
     private var gridLoading = false
 
     /**
@@ -96,7 +108,7 @@ class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
             try {
                 val from = minOf(start, GuideGrid.slotStart(now))
                 val until = maxOf(end, start.plus(GRID_AHEAD))
-                val list = graph.api.programs(rfc3339(from), rfc3339(until))
+                val list = api.programs(rfc3339(from), rfc3339(until))
                 grid.value = GridData(list, from, until, now)
             } catch (e: CancellationException) {
                 throw e
@@ -107,13 +119,23 @@ class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
             }
         }
     }
+}
+
+class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
+    val ui = MutableStateFlow(GuideUi())
+    val preview = GuidePreview(graph.playback, graph.appScope)
 
     override fun onCleared() {
         graph.appScope.launch { preview.stop() }
     }
 
-    /** Keeps stale rows on failure. */
-    fun refresh() {
+    private var refreshing = false
+
+    /** Scheduled and manual refreshes share one request. Only a pull shows the indicator. */
+    fun refresh(manual: Boolean = false) {
+        if (manual || ui.value.failed) ui.value = ui.value.copy(refreshing = manual, failed = false)
+        if (refreshing) return
+        refreshing = true
         viewModelScope.launch {
             val now = Instant.now()
             ui.value = try {
@@ -121,7 +143,9 @@ class LiveGuideViewModel(private val graph: AppGraph) : ViewModel() {
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                ui.value.copy(loading = false, failed = true)
+                ui.value.copy(loading = false, failed = true, refreshing = false)
+            } finally {
+                refreshing = false
             }
         }
     }
@@ -138,29 +162,59 @@ fun timeOf(s: String?): String = GuideComposer.instant(s)?.atZone(ZoneId.systemD
 @Composable
 fun LiveGuideScreen(nav: Nav, session: Session, searchKey: Flow<Unit> = emptyFlow()) {
     val vm: LiveGuideViewModel = viewModel(key = "guide-${session.userId}") { LiveGuideViewModel(nav.graph) }
-    val ui by vm.ui.collectAsState()
+    val ui by vm.ui.collectAsStateWithLifecycle()
     val api = nav.graph.api
     // Refresh every 60 s while visible.
-    LaunchedEffect(Unit) {
-        while (true) {
-            vm.refresh()
-            delay(60_000)
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, vm) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                vm.refresh()
+                delay(60_000)
+            }
         }
     }
     val compact = LocalConfiguration.current.screenWidthDp < 600
     val horizontalPad = if (compact) 16.dp else Tokens.SafeX
-    Column(Modifier.fillMaxSize().padding(top = 70.dp)) {
-        if (ui.failed) ErrorRow(GUIDE_ERROR, vm::refresh)
+    Column(Modifier.fillMaxSize().padding(top = if (touchLayout) 8.dp else 70.dp)) {
+        if (ui.failed) ErrorRow(GUIDE_ERROR, { vm.refresh() })
         when {
             ui.loading && ui.rows.isEmpty() -> Column(Modifier.padding(horizontal = horizontalPad), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 repeat(6) { Skeleton(Modifier.fillMaxWidth().height(58.dp)) }
             }
-            !ui.loading && !ui.failed && ui.rows.isEmpty() ->
+            !touchLayout && !ui.loading && !ui.failed && ui.rows.isEmpty() ->
                 EmptyLine(if (session.isAdmin) "No channels. Check the tuner on the server." else "No channels available.")
-            !compact -> GuideGridView(nav, vm, ui, searchKey)
-            else -> LazyColumn(contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 8.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                items(ui.rows, key = { it.channel.id }, contentType = { "channel" }) { row ->
-                    ChannelRow(row, api, ui.now) { nav.push(Route.LivePlayer(row.channel.id)) }
+            !compact && LocalDevicePosture.current is DevicePosture.Normal -> {
+                val guideScope = rememberCoroutineScope()
+                GuideGridView(nav, ui.rows, searchKey, preview = vm.preview) { id ->
+                    vm.preview.open(id) { handed ->
+                        val visible = guideScope.isActive && nav.top == Route.Main &&
+                            lifecycle.currentState.isAtLeast(Lifecycle.State.STARTED)
+                        if (visible) nav.push(Route.LivePlayer(id, handed))
+                        visible
+                    }
+                }
+            }
+            else -> {
+                val rows = if (touchLayout) {
+                    channelFilters(ui.rows, Modifier.padding(horizontal = horizontalPad))
+                } else ui.rows
+                TouchRefresh(ui.refreshing, { vm.refresh(manual = true) }) {
+                    LazyColumn(
+                        contentPadding = PaddingValues(horizontal = horizontalPad, vertical = 8.dp),
+                        verticalArrangement = Arrangement.spacedBy(8.dp),
+                    ) {
+                        if (rows.isEmpty() && !ui.failed) item {
+                            EmptyLine(when {
+                                ui.rows.isNotEmpty() -> "No matching channels."
+                                session.isAdmin -> "No channels. Check the tuner on the server."
+                                else -> "No channels available."
+                            })
+                        }
+                        items(rows, key = { it.channel.id }, contentType = { "channel" }) { row ->
+                            ChannelRow(row, api, ui.now) { nav.push(Route.LivePlayer(row.channel.id)) }
+                        }
+                    }
                 }
             }
         }
@@ -168,15 +222,37 @@ fun LiveGuideScreen(nav: Nav, session: Session, searchKey: Flow<Unit> = emptyFlo
 }
 
 @Composable
+internal fun channelFilters(rows: List<GuideRow>, modifier: Modifier = Modifier): List<GuideRow> {
+    var query by rememberSaveable { mutableStateOf("") }
+    var selection by rememberSaveable { mutableStateOf<String?>(null) }
+    val groups = remember(rows) { GuideFilter.groups(rows) }
+    val selected = GuideFilter.selectedGroup(selection, groups)
+    Column(modifier) {
+        ChannelFilterField(query, { query = it }, Modifier.fillMaxWidth())
+        if (groups.isNotEmpty()) {
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                item { FilterChip(selected == null, { selection = null }, { Text("All") }) }
+                items(groups, key = { it }) { group ->
+                    FilterChip(selected == group, { selection = group }, { Text(group) })
+                }
+            }
+        }
+    }
+    return remember(rows, selected, query) { GuideFilter.filter(rows, selected, query) }
+}
+
+private val ChannelLogoShape = RoundedCornerShape(8.dp)
+
+@Composable
 fun ChannelLogo(channel: Item, api: CorrosionApi, size: Int = 48) {
-    val logoUrl = api.channelLogoUrl(channel, size * 3)
-    val shape = RoundedCornerShape(8.dp)
+    val primaryTag = channel.imageTags["Primary"]
+    val logoUrl = remember(channel.id, primaryTag, api, size) { api.channelLogoUrl(channel, size * 3) }
     Box(
         Modifier
             .width((size * 1.25f).dp)
             .height(size.dp)
-            .clip(shape)
-            .background(Tokens.Glass, shape),
+            .clip(ChannelLogoShape)
+            .background(Tokens.Glass, ChannelLogoShape),
         contentAlignment = Alignment.Center,
     ) {
         if (logoUrl != null) {
@@ -195,13 +271,9 @@ fun ChannelLogo(channel: Item, api: CorrosionApi, size: Int = 48) {
 @Composable
 fun ChannelRow(row: GuideRow, api: CorrosionApi, now: Instant, onClick: () -> Unit) {
     val compact = LocalConfiguration.current.screenWidthDp < 600
-    Surface(
+    MediaRow(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Tokens.Glass, focusedContainerColor = Tokens.GlassStrong),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
-        border = ClickableSurfaceDefaults.border(focusedBorder = Tokens.FocusBorder),
     ) {
         if (compact) {
             Row(Modifier.padding(horizontal = 10.dp, vertical = 8.dp), verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(10.dp)) {

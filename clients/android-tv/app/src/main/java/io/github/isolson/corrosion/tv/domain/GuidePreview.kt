@@ -45,10 +45,11 @@ class GuidePreview(
     private val generation = AtomicInteger()
     private var lease: LiveTune? = null
     private var pending: Job? = null
+    private var opening = false
 
     /** Focus moved to [channelId]. Tunes it after the delay unless focus moves again. */
     fun focus(channelId: String) {
-        if (channelId == state.value.targetId) return
+        if (opening || channelId == state.value.targetId) return
         state.update { it.copy(targetId = channelId) }
         pending?.cancel()
         pending = scope.launch {
@@ -84,15 +85,39 @@ class GuidePreview(
         }
     }
 
+    /** Ignore repeated Select while closing the outgoing stream. The caller can decline a stale navigation. */
+    fun open(channelId: String, accept: (LiveTune?) -> Boolean) {
+        if (opening) return
+        opening = true
+        pending?.cancel()
+        pending = null
+        if (state.value.targetId?.let { it != channelId } == true) generation.incrementAndGet()
+        scope.launch {
+            try {
+                lock.withLock {
+                    withContext(NonCancellable) {
+                        if (lease?.channelId != channelId) release()
+                        val handed = detach()
+                        if (!accept(handed) && handed != null) runCatching { tuner.close(handed.liveStreamId) }
+                    }
+                }
+            } finally {
+                opening = false
+            }
+        }
+    }
+
+    private fun detach(): LiveTune? {
+        val out = lease
+        lease = null
+        state.value = PreviewUi()
+        return out
+    }
+
     /** Gives the open stream to the full-screen player. The preview no longer owns the lease. */
     suspend fun handOff(): LiveTune? {
         pending?.cancel()
-        return lock.withLock {
-            val out = lease
-            lease = null
-            state.value = PreviewUi()
-            out
-        }
+        return lock.withLock { detach() }
     }
 
     /** Stops the preview and closes its lease, once. */

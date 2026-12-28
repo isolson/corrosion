@@ -12,6 +12,7 @@ import kotlinx.coroutines.runBlocking
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.Assert.assertEquals
 import org.junit.Assert.assertFalse
+import org.junit.Assert.assertSame
 import org.junit.Assert.assertTrue
 import org.junit.Test
 
@@ -26,6 +27,8 @@ class ApiTest {
         )
         assertTrue(h.all { it in ' '..'~' })
         assertEquals("Device=\"Android TV\"", ClientInfo(device = "テレビ", deviceId = "d", version = "1").header(null).split(", ")[1])
+        assertSame("anonymousHeaders reuses precomputed map", c.anonymousHeaders(), c.anonymousHeaders())
+        assertEquals(mapOf("Authorization" to c.header(null)), c.anonymousHeaders())
         // OkHttp accepts it on a real request.
         val server = MockWebServer().apply { start() }
         server.enqueue(json("""{"Id":"u1"}"""))

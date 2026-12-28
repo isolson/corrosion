@@ -1,5 +1,11 @@
 package io.github.isolson.corrosion.tv.ui
 
+import androidx.compose.material3.ExperimentalMaterial3Api
+import androidx.compose.material3.pulltorefresh.PullToRefreshBox
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.*
 import androidx.compose.material.icons.outlined.Dns
@@ -27,7 +33,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
@@ -48,6 +54,8 @@ import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import io.github.isolson.corrosion.tv.AppGraph
+import io.github.isolson.corrosion.tv.LibrarySuggestions
+import io.github.isolson.corrosion.tv.data.ApiException
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.data.Session
@@ -89,52 +97,91 @@ const val LIBRARY_ERROR = "Couldn't load your library."
 class HomeViewModel(private val graph: AppGraph, private val tab: HomeTab) : ViewModel() {
     val state = MutableStateFlow<Load<Home>>(Load.Loading)
     private val genrePool = GenrePool()
+    val refreshing = MutableStateFlow(false)
+    val refreshFailed = MutableStateFlow(false)
+
+    private var libraryVersion = 0
+    fun refreshAfterEdit(version: Int) {
+        if (version == libraryVersion) return
+        libraryVersion = version
+        load()
+    }
 
     init { load() }
 
     fun load() {
+        if (refreshing.value) return
+        val previous = state.value
+        refreshing.value = true
+        refreshFailed.value = false
+        if (previous !is Load.Ready) state.value = Load.Loading
         viewModelScope.launch {
-            state.value = Load.Loading
-            state.value = try {
-                Load.Ready(loadHome(graph.api, tab, LocalDate.now(), genrePool))
+            try {
+                val profile = graph.session ?: return@launch
+                val home = loadHome(graph.api, tab, LocalDate.now(), genrePool)
+                if (profile !== graph.session) return@launch
+                if (!profile.liveOnly) {
+                    val recent = home.shelves.firstOrNull { it.title == "Recently Added" }?.items.orEmpty()
+                    LibrarySuggestions.replace(tab, home.upNext.asSequence() + recent.asSequence())
+                }
+                state.value = Load.Ready(home)
             } catch (e: CancellationException) {
                 throw e
             } catch (e: Exception) {
-                Load.Failed
+                if (e is ApiException && e.code == 401) LibrarySuggestions.clear()
+                if (previous is Load.Ready) refreshFailed.value = true else state.value = Load.Failed
+            } finally {
+                refreshing.value = false
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 fun HomeScreen(nav: Nav, tab: HomeTab, session: Session) {
     val vm: HomeViewModel = viewModel(key = "home-${session.userId}-$tab") { HomeViewModel(nav.graph, tab) }
-    val state by vm.state.collectAsState()
+    LaunchedEffect(nav.libraryVersion) { vm.refreshAfterEdit(nav.libraryVersion) }
+    val state by vm.state.collectAsStateWithLifecycle()
     val api = nav.graph.api
     when (val s = state) {
         Load.Loading -> HomeSkeleton()
         Load.Failed -> Column(Modifier.padding(top = 90.dp)) { ErrorRow(LIBRARY_ERROR, vm::load) }
-        is Load.Ready -> LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 48.dp)) {
-            val home = s.value
-            if (home.hero.isNotEmpty()) {
-                item("hero") { Hero(home.hero, api, onPlay = nav::play, onInfo = { nav.push(Route.Detail(it.id)) }, focusOnLoad = true) }
-            } else {
-                item("pad") { Spacer(Modifier.height(80.dp)) }
-            }
-            if (home.upNext.isNotEmpty()) {
-                item("upnext") { Rail("Up Next", home.upNext) { UpNextCard(it, api) { nav.play(it) } } }
-            }
-            if (home.shelves.isEmpty()) {
-                item("empty") {
-                    EmptyLine(if (session.isAdmin) "No titles yet. Add a library on the server." else "No titles yet.")
+        is Load.Ready -> {
+            val feed: @Composable () -> Unit = { HomeFeed(s.value, nav, tab, session, api) }
+            if (touchLayout) {
+                val refreshing by vm.refreshing.collectAsStateWithLifecycle()
+                val failed by vm.refreshFailed.collectAsStateWithLifecycle()
+                Column {
+                    if (failed) ErrorRow(LIBRARY_ERROR, vm::load)
+                    PullToRefreshBox(isRefreshing = refreshing, onRefresh = vm::load) { feed() }
                 }
+            } else feed()
+        }
+    }
+}
+
+@Composable
+private fun HomeFeed(home: Home, nav: Nav, tab: HomeTab, session: Session, api: CorrosionApi) {
+    LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 48.dp)) {
+        if (home.hero.isNotEmpty()) {
+            item("hero") { Hero(home.hero, api, onPlay = nav::play, onInfo = { nav.push(Route.Detail(it.id)) }, focusOnLoad = true) }
+        } else {
+            item("pad") { Spacer(Modifier.height(80.dp)) }
+        }
+        if (home.upNext.isNotEmpty()) {
+            item("upnext") { Rail("Up Next", home.upNext) { UpNextCard(it, nav) { nav.play(it) } } }
+        }
+        if (home.shelves.isEmpty()) {
+            item("empty") {
+                EmptyLine(if (session.isAdmin) "No titles yet. Add a library on the server." else "No titles yet.")
             }
-            item("all") {
-                Pill("All ${tab.title} A–Z", Icons.Filled.GridView, { nav.push(Route.Library(tab)) }, Modifier.padding(start = Tokens.SafeX, top = Tokens.SectionGap), focusKey = "all")
-            }
-            items(home.shelves, key = { "shelf-" + it.title }) { shelf ->
-                Rail(shelf.title, shelf.items) { PosterCard(it, api) { nav.open(it) } }
-            }
+        }
+        item("all") {
+            Pill("All ${tab.title} A–Z", Icons.Filled.GridView, { nav.push(Route.Library(tab)) }, Modifier.padding(start = Tokens.SafeX, top = Tokens.SectionGap), focusKey = "all")
+        }
+        items(home.shelves, key = { "shelf-" + it.title }) { shelf ->
+            Rail(shelf.title, shelf.items) { PosterCard(it, nav) { nav.open(it) } }
         }
     }
 }
@@ -156,14 +203,18 @@ fun Hero(items: List<Item>, api: CorrosionApi, onPlay: (Item) -> Unit, onInfo: (
     val play = initialFocus(focusOnLoad)
     var index by remember(items) { mutableIntStateOf(0) }
     var focused by remember { mutableStateOf(false) }
-    LaunchedEffect(items, focused, index) {
-        if (!focused && items.size > 1) {
-            delay(8_000)
-            index = (index + 1) % items.size
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, items, focused) {
+        if (!focused && items.size > 1) lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+            while (true) {
+                delay(8_000)
+                index = (index + 1) % items.size
+            }
         }
     }
     val item = items[index % items.size]
-    Box(Modifier.fillMaxWidth().height(380.dp).onFocusChanged { focused = it.hasFocus }) {
+    val height = if (touchLayout) (LocalConfiguration.current.screenHeightDp - 96).coerceIn(240, 380).dp else 380.dp
+    Box(Modifier.fillMaxWidth().height(height).onFocusChanged { focused = it.hasFocus }) {
         Crossfade(item, animationSpec = tween(700), label = "hero") {
             ArtImage(api.backdrop(it), Modifier.fillMaxSize())
         }

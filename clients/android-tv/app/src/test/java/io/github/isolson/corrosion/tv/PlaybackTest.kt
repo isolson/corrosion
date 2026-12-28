@@ -3,13 +3,16 @@ package io.github.isolson.corrosion.tv
 import io.github.isolson.corrosion.tv.data.ClientInfo
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
+import io.github.isolson.corrosion.tv.ui.pipAspect
 import io.github.isolson.corrosion.tv.domain.DeviceProfile
 import io.github.isolson.corrosion.tv.domain.LiveTune
 import io.github.isolson.corrosion.tv.domain.Playback
 import io.github.isolson.corrosion.tv.domain.PlaybackPlan
+import io.github.isolson.corrosion.tv.domain.PlaybackMemory
 import io.github.isolson.corrosion.tv.domain.PlayerInfo
 import io.github.isolson.corrosion.tv.domain.nextEpisode
 import io.github.isolson.corrosion.tv.domain.nextToPlay
+import io.github.isolson.corrosion.tv.domain.nextSecondTickDelayMs
 import io.github.isolson.corrosion.tv.domain.LiveErrorAction
 import io.github.isolson.corrosion.tv.domain.liveErrorAction
 import androidx.media3.common.PlaybackException
@@ -18,6 +21,7 @@ import kotlinx.serialization.json.Json
 import kotlinx.serialization.json.jsonArray
 import kotlinx.serialization.json.jsonObject
 import kotlinx.serialization.json.jsonPrimitive
+import okhttp3.mockwebserver.MockResponse
 import okhttp3.mockwebserver.MockWebServer
 import org.junit.After
 import org.junit.Assert.assertEquals
@@ -142,6 +146,47 @@ class PlaybackTest {
         assertEquals(listOf("Spanish", "English"), plan.subtitles.map { it.label })
         assertEquals(server.base() + "/Videos/m1/m1/Subtitles/2/Stream.vtt?api_key=tok", plan.subtitles[0].url)
         assertFalse("toString hides api_key", plan.subtitles[0].toString().contains("api_key"))
+    }
+
+    @Test fun explicitStartOverOverridesFreshServerResumeOnlyForThisPlay() = runBlocking {
+        repeat(2) {
+            server.enqueue(MockResponse().setBody("""{"Id":"m","UserData":{"PlaybackPositionTicks":79000}}"""))
+            server.enqueue(MockResponse().setBody("""{"MediaSources":[{"Id":"src","DirectStreamUrl":"/direct"}]}"""))
+        }
+        val client = playback()
+        assertEquals(0L, (client.prepare(Item("m"), startOver = true) as PlaybackPlan.Vod).startTicks)
+        assertEquals(79000L, (client.prepare(Item("m")) as PlaybackPlan.Vod).startTicks)
+    }
+
+    @Test fun chapterPickerUsesFreshOrderedChaptersAndSkipsNegativeTimes() = runBlocking {
+        server.enqueue(MockResponse().setBody("""
+            {"Id":"m","Chapters":[{"StartPositionTicks":350000000,"Name":" "},
+            {"StartPositionTicks":-1},{"StartPositionTicks":0,"Name":"Opening"}]}
+        """.trimIndent()))
+        server.enqueue(MockResponse().setBody("""
+            {"MediaSources":[{"Id":"src","DirectStreamUrl":"/direct"}]}
+        """.trimIndent()))
+        val plan = playback().prepare(Item("m")) as PlaybackPlan.Vod
+        assertEquals(listOf(0L, 350000000L), plan.chapters.map { it.startTicks })
+        assertEquals(listOf("Opening", "Chapter 2"), plan.chapters.mapIndexed { index, chapter -> chapter.title(index) })
+    }
+
+    @Test fun memoryBudgetLeavesHeadroomForDecodedFrames() {
+        val mib = 1024 * 1024
+        val tv = PlaybackMemory(192, constrained = true)
+        assertEquals(16 * mib, tv.targetBytes(live = false, preview = false))
+        assertEquals(8 * mib, tv.targetBytes(live = true, preview = false))
+        assertEquals(4 * mib, tv.targetBytes(live = true, preview = true))
+        assertEquals(6 * mib, PlaybackMemory(48, true).targetBytes(false, false))
+        assertNull(PlaybackMemory(256, false).targetBytes(false, false))
+    }
+
+    @Test fun pipAspectStaysWithinPlatformBounds() {
+        assertEquals(1778, pipAspect(0, 0, Float.NaN))
+        assertEquals(1778, pipAspect(1920, 1080, 1f))
+        assertEquals(1333, pipAspect(720, 480, 8f / 9f))
+        assertEquals(420, pipAspect(100, 1000, 1f))
+        assertEquals(2380, pipAspect(4000, 600, 1f))
     }
 
     @Test fun playerInfoFillsTheTitleLine() {
@@ -332,5 +377,29 @@ class PlaybackTest {
         val live = LiveTune("ch1", "lease1", "https://tv.test/master.m3u8?api_key=secret-tok", "ps")
         assertFalse(live.toString().contains("secret-tok"))
         assertFalse(live.toString().contains("api_key"))
+    }
+
+    @Test fun nextSecondTickDelayAlignsToWholeSecondBoundaries() {
+        assertEquals(1_000L, nextSecondTickDelayMs(0L))
+        assertEquals(750L, nextSecondTickDelayMs(250L))
+        assertEquals(100L, nextSecondTickDelayMs(950L))
+        assertEquals(1_000L, nextSecondTickDelayMs(1_000L))
+        assertEquals(1_000L, nextSecondTickDelayMs(-50L))
+    }
+
+    @Test fun deviceProfileCodecSupportChecksDecodersAndSurroundPassthrough() {
+        val mimes = setOf("video/avc", "audio/mp4a-latm")
+        assertTrue(DeviceProfile.isCodecSupported("h264", mimes))
+        assertFalse(DeviceProfile.isCodecSupported("hevc", mimes))
+        assertFalse("passthrough never enables video codecs", DeviceProfile.isCodecSupported("hevc", emptySet()) { true })
+        assertTrue(DeviceProfile.isCodecSupported("ac3", emptySet()) { it == "ac3" })
+        assertFalse(DeviceProfile.isCodecSupported("eac3", emptySet()) { it == "ac3" })
+        assertTrue(DeviceProfile.isCodecSupported("dts", emptySet()) { it == "dts" })
+        assertFalse(DeviceProfile.isCodecSupported("unknown", mimes) { true })
+
+        val dp = DeviceProfile.build { c -> DeviceProfile.isCodecSupported(c, mimes) { it == "ac3" } }["DeviceProfile"]!!
+            .jsonObject["DirectPlayProfiles"]!!.jsonArray[0].jsonObject
+        assertEquals("h264", dp["VideoCodec"]!!.jsonPrimitive.content)
+        assertEquals("aac,ac3", dp["AudioCodec"]!!.jsonPrimitive.content)
     }
 }

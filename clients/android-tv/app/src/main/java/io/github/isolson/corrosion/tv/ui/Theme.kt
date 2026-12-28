@@ -1,6 +1,8 @@
 package io.github.isolson.corrosion.tv.ui
 
 import androidx.compose.foundation.BorderStroke
+import io.github.isolson.corrosion.tv.domain.DevicePosture
+import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.ui.graphics.Color
@@ -27,7 +29,7 @@ object Tokens {
     val Verdigris = Color(0xFF2FBF9A)
     val Ink = Color(0xFF0A0A0C)
 
-    val SafeX = 48.dp
+    val SafeX @Composable get() = if (touchLayout) 16.dp else 48.dp
     val SafeY = 27.dp
     val RailGap = 14.dp
     val SectionGap = 28.dp
@@ -52,6 +54,9 @@ object Tokens {
     val Code = TextStyle(fontSize = 44.sp, fontFamily = FontFamily.Monospace, fontWeight = FontWeight.Bold, letterSpacing = 8.sp)
 }
 
+internal val touchLayout: Boolean
+    @Composable get() = LocalDevicePosture.current !is DevicePosture.Normal
+
 @Composable
 fun CorrosionTheme(content: @Composable () -> Unit) {
     MaterialTheme(
@@ -66,6 +71,16 @@ fun CorrosionTheme(content: @Composable () -> Unit) {
             onSurfaceVariant = Tokens.Text2,
             border = Color.White.copy(alpha = .55f),
         ),
-        content = content,
-    )
+    ) {
+        if (touchLayout) {
+            androidx.compose.material3.MaterialTheme(
+                colorScheme = androidx.compose.material3.darkColorScheme(
+                    primary = Tokens.Accent, onPrimary = Tokens.Ink,
+                    secondaryContainer = Tokens.Accent, onSecondaryContainer = Tokens.Ink,
+                    background = Tokens.Canvas, surface = Tokens.Surface, onSurface = Tokens.Text,
+                ),
+                content = content,
+            )
+        } else content()
+    }
 }

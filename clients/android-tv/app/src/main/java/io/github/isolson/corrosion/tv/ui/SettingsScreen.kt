@@ -28,7 +28,7 @@ import io.github.isolson.corrosion.tv.data.Session
 fun SettingsScreen(nav: Nav, session: Session) {
     var autoplay by remember { mutableStateOf(nav.graph.autoplayNext) }
     Column(
-        Modifier.fillMaxSize().padding(start = Tokens.SafeX, end = 16.dp, top = 90.dp),
+        Modifier.fillMaxSize().padding(start = Tokens.SafeX, end = 16.dp, top = if (touchLayout) 20.dp else 90.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
     ) {
         Text("Settings", style = Tokens.DetailTitle, color = Tokens.Text)

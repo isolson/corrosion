@@ -1,17 +1,21 @@
 package io.github.isolson.corrosion.tv
 
+import android.app.SearchManager
 import android.app.UiModeManager
+import android.content.Intent
 import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
+import android.view.InputDevice
+import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
 import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -27,19 +31,51 @@ import io.github.isolson.corrosion.tv.domain.FoldBounds
 import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
 import io.github.isolson.corrosion.tv.domain.classifyPosture
 import io.github.isolson.corrosion.tv.ui.CorrosionRoot
+import io.github.isolson.corrosion.tv.domain.DeepLink
+import kotlinx.coroutines.channels.Channel
+import kotlinx.coroutines.flow.receiveAsFlow
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+/** Resolve a browser link to the same task as the platform launcher, without opening a second player. */
+class LinkActivity : android.app.Activity() {
+    override fun onCreate(savedInstanceState: Bundle?) {
+        super.onCreate(savedInstanceState)
+        val destination = when (intent.action) {
+            Intent.ACTION_VIEW -> intent.data
+            Intent.ACTION_SEARCH -> intent.getStringExtra(SearchManager.QUERY)?.takeIf { it.length <= 256 }?.let {
+                android.net.Uri.parse("corrosion://search").buildUpon().appendQueryParameter("q", it).build()
+            }
+            else -> null
+        }
+        if (destination != null && DeepLink.parse(destination.toString()) != null) {
+            val tv = getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+                packageManager.hasSystemFeature(PackageManager.FEATURE_LEANBACK)
+            val target = if (tv) TvActivity::class.java else MainActivity::class.java
+            startActivity(Intent(this, target).setAction(Intent.ACTION_VIEW).setData(destination))
+        }
+        finish()
+    }
+}
+
+/** The Leanback launcher never advertises media PiP on TV. */
+class TvActivity : MainActivity()
+
+open class MainActivity : ComponentActivity() {
+    private val destinations = Channel<DeepLink>(Channel.CONFLATED)
+    private val links = destinations.receiveAsFlow()
     private val postureState = MutableStateFlow<DevicePosture>(DevicePosture.Normal)
-    private val isTv by lazy {
-        getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+    internal val isTv by lazy {
+        this is TvActivity || getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
             (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
     }
     private val hasTouchscreen by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN) }
 
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        if (savedInstanceState == null && intent.flags and Intent.FLAG_ACTIVITY_LAUNCHED_FROM_HISTORY == 0) {
+            acceptLink(intent)
+        }
         // Touch postures go edge-to-edge; DevicePosture.Normal (TV, no touchscreen) keeps the default window.
         if (!isTv && hasTouchscreen) {
             // Compose root starts at window (0, 0), so FoldingFeature bounds line up on Android 11-15.
@@ -63,10 +99,44 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val posture by postureState.collectAsState()
+            val posture by postureState.collectAsStateWithLifecycle()
             CompositionLocalProvider(LocalDevicePosture provides posture) {
-                CorrosionRoot(graph)
+                CorrosionRoot(graph, links)
             }
+        }
+    }
+
+    override fun onNewIntent(intent: Intent) {
+        super.onNewIntent(intent)
+        setIntent(intent)
+        acceptLink(intent)
+    }
+
+    internal var playerKey: ((Int) -> Boolean)? = null
+
+    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
+        if (!isTv && event.isFromSource(InputDevice.SOURCE_KEYBOARD) && event.hasNoModifiers() &&
+            event.repeatCount == 0 && !isInPictureInPictureMode &&
+            playerKey?.invoke(keyCode) == true
+        ) return true
+        return super.onKeyDown(keyCode, event)
+    }
+
+    override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
+        if (!isTv && hasTouchscreen && !isInPictureInPictureMode && event.hasModifiers(KeyEvent.META_CTRL_ON)) {
+            val session = (application as? CorrosionApplication)?.graph?.session
+            val link = keyboardDestination(keyCode)
+            if (session != null && link != null && link.allowed(session)) {
+                if (event.repeatCount == 0) destinations.trySend(link)
+                return true
+            }
+        }
+        return super.onKeyShortcut(keyCode, event)
+    }
+
+    private fun acceptLink(intent: Intent) {
+        if (intent.action == Intent.ACTION_VIEW) {
+            DeepLink.parse(intent.dataString)?.let { destinations.trySend(it) }
         }
     }
 
@@ -85,6 +155,15 @@ class MainActivity : ComponentActivity() {
             fold = fold,
         )
     }
+}
+
+internal fun keyboardDestination(keyCode: Int): DeepLink? = when (keyCode) {
+    KeyEvent.KEYCODE_1 -> DeepLink.Section.Movies
+    KeyEvent.KEYCODE_2 -> DeepLink.Section.Shows
+    KeyEvent.KEYCODE_3 -> DeepLink.Section.Live
+    KeyEvent.KEYCODE_F -> DeepLink.Search()
+    KeyEvent.KEYCODE_COMMA -> DeepLink.Section.Settings
+    else -> null
 }
 
 private fun FoldingFeature.toFoldBounds(): FoldBounds = FoldBounds(

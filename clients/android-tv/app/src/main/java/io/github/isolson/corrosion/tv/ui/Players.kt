@@ -28,7 +28,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -42,9 +41,9 @@ import androidx.compose.ui.layout.positionInWindow
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Icon
-import androidx.tv.material3.Surface
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
 import androidx.tv.material3.Text
 import androidx.media3.common.AudioAttributes
 import androidx.media3.common.C
@@ -54,7 +53,9 @@ import androidx.media3.datasource.DefaultHttpDataSource
 import androidx.media3.exoplayer.DefaultLoadControl
 import androidx.media3.exoplayer.DefaultRenderersFactory
 import androidx.media3.exoplayer.ExoPlayer
+import io.github.isolson.corrosion.tv.BuildConfig
 import androidx.media3.exoplayer.source.DefaultMediaSourceFactory
+import io.github.isolson.corrosion.tv.domain.PlaybackMemory
 import io.github.isolson.corrosion.tv.domain.DevicePosture
 import io.github.isolson.corrosion.tv.domain.GuideRow
 import kotlinx.coroutines.delay
@@ -63,15 +64,16 @@ import kotlin.math.roundToInt
 
 /** Tuned VOD ExoPlayer with decoder fallback, balanced buffering, audio focus, and client telemetry header. */
 @OptIn(UnstableApi::class)
-fun buildPlayer(context: Context, headers: Map<String, String> = emptyMap()): ExoPlayer {
+internal fun buildPlayer(context: Context, memory: PlaybackMemory, headers: Map<String, String>): ExoPlayer {
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
-            /* minBufferMs = */ 15_000,
-            /* maxBufferMs = */ 50_000,
+            /* minBufferMs = */ if (memory.constrained) 8_000 else 15_000,
+            /* maxBufferMs = */ if (memory.constrained) 20_000 else 50_000,
             /* bufferForPlaybackMs = */ 1_500,
             /* bufferForPlaybackAfterRebufferMs = */ 3_000,
         )
-        .setPrioritizeTimeOverSizeThresholds(true)
+        .apply { memory.targetBytes(live = false, preview = false)?.let { setTargetBufferBytes(it) } }
+        .setPrioritizeTimeOverSizeThresholds(!memory.constrained)
         .build()
     return ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
         .setMediaSourceFactory(
@@ -80,41 +82,60 @@ fun buildPlayer(context: Context, headers: Map<String, String> = emptyMap()): Ex
             ),
         )
         .setLoadControl(loadControl)
+        .setHandleAudioBecomingNoisy(true)
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
             /* handleAudioFocus = */ true,
         )
         .build()
+        .apply {
+            if (BuildConfig.BUILD_TYPE == "benchmark") addAnalyticsListener(PlaybackMetrics("vod", playWhenReady))
+        }
 }
 
 /**
- * Low-latency Live TV ExoPlayer tuned for fast TTFF and rapid channel zapping:
- * starts playback at 750 ms of buffered HLS instead of Media3's 2,500 ms default, caps RAM buffer at 15 s,
- * and sends the anonymous MediaBrowser client header on every HLS request.
+ * Give a cold HLS playlist room to publish a second short segment before playback.
+ * Media3 can shorten the startup threshold near the live edge. Preview keeps a smaller queue.
  */
 @OptIn(UnstableApi::class)
-fun buildLivePlayer(context: Context, headers: Map<String, String> = emptyMap()): ExoPlayer {
+internal fun buildLivePlayer(context: Context, memory: PlaybackMemory, headers: Map<String, String>, preview: Boolean = false, standby: Boolean = false): ExoPlayer {
     val loadControl = DefaultLoadControl.Builder()
         .setBufferDurationsMs(
             /* minBufferMs = */ 4_000,
-            /* maxBufferMs = */ 15_000,
-            /* bufferForPlaybackMs = */ 750,
+            /* maxBufferMs = */ if (preview) 6_000 else 15_000,
+            /* bufferForPlaybackMs = */ 1_500,
             /* bufferForPlaybackAfterRebufferMs = */ 1_500,
         )
-        .setPrioritizeTimeOverSizeThresholds(true)
+        .apply { memory.targetBytes(live = true, preview = preview)?.let { setTargetBufferBytes(it) } }
+        .setPrioritizeTimeOverSizeThresholds(!memory.constrained)
         .build()
-    return ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(true))
+    return ExoPlayer.Builder(context, DefaultRenderersFactory(context).setEnableDecoderFallback(!standby))
         .setMediaSourceFactory(
             DefaultMediaSourceFactory(
                 DefaultDataSource.Factory(context, DefaultHttpDataSource.Factory().setDefaultRequestProperties(headers)),
             ),
         )
         .setLoadControl(loadControl)
+        .setHandleAudioBecomingNoisy(!preview && !standby)
         .setAudioAttributes(
             AudioAttributes.Builder().setUsage(C.USAGE_MEDIA).setContentType(C.AUDIO_CONTENT_TYPE_MOVIE).build(),
-            /* handleAudioFocus = */ true,
+            /* handleAudioFocus = */ !preview && !standby,
         )
         .build()
+        .apply {
+            if (BuildConfig.BUILD_TYPE == "benchmark") {
+                addAnalyticsListener(PlaybackMetrics(if (preview) "preview" else "live", playWhenReady))
+            }
+            if (standby) volume = 0f
+            // The guide hands off the lease, never this player. Skip unused decoders before prepare.
+            if (preview) {
+                volume = 0f
+                trackSelectionParameters = trackSelectionParameters.buildUpon()
+                    .setTrackTypeDisabled(C.TRACK_TYPE_AUDIO, true)
+                    .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, true)
+                    .build()
+            }
+        }
 }
 
 /**
@@ -137,16 +158,22 @@ fun initialFocus(ready: Boolean = true): FocusRequester {
 
 /** Wall clock that ticks at [intervalMs], scoped to visible HUD/Guide composables so playback stays idle. */
 @Composable
-fun tickingNow(intervalMs: Long = 15_000): State<Instant> = produceState(Instant.now()) {
-    while (true) {
-        delay(intervalMs)
-        value = Instant.now()
+fun tickingNow(intervalMs: Long = 15_000): State<Instant> {
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    val now = remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(lifecycle, intervalMs) {
+        lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+            while (true) {
+                now.value = Instant.now()
+                delay(intervalMs)
+            }
+        }
     }
+    return now
 }
 
 /**
  * Tactile 48 dp+ touch control button shared by the Clamshell, Book, and Tent player controls.
- * Uses tv-material [Surface] so both touch taps and hardware D-pad / keyboard focus work cleanly.
  */
 @Composable
 fun DeckActionButton(
@@ -168,30 +195,20 @@ fun DeckActionButton(
         active -> Tokens.Accent
         else -> Tokens.Text
     }
-    Surface(
+    androidx.compose.material3.Surface(
         onClick = onClick,
         modifier = modifier.defaultMinSize(minWidth = 48.dp, minHeight = 48.dp),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(14.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = container,
-            contentColor = content,
-            focusedContainerColor = Color.White,
-            focusedContentColor = Tokens.Ink,
-            pressedContainerColor = Color.White.copy(alpha = 0.85f),
-            pressedContentColor = Tokens.Ink,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.04f, pressedScale = 0.96f),
-        border = ClickableSurfaceDefaults.border(focusedBorder = Tokens.FocusBorder),
+        shape = RoundedCornerShape(14.dp),
+        color = container,
+        contentColor = content,
     ) {
         Row(
             modifier = Modifier.padding(horizontal = if (showLabel) 14.dp else 12.dp, vertical = 10.dp),
             verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally),
         ) {
-            Icon(icon, contentDescription = label, modifier = Modifier.size(20.dp))
-            if (showLabel) {
-                Text(label, style = Tokens.Label, maxLines = 1)
-            }
+            androidx.compose.material3.Icon(icon, contentDescription = if (showLabel) null else label, modifier = Modifier.size(20.dp))
+            if (showLabel) androidx.compose.material3.Text(label, maxLines = 1)
         }
     }
 }

@@ -7,8 +7,10 @@ import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
+import io.github.isolson.corrosion.tv.domain.DeepLink
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
@@ -78,9 +80,15 @@ class SearchViewModel(private val graph: AppGraph) : ViewModel() {
 @Composable
 fun SearchScreen(nav: Nav) {
     val vm: SearchViewModel = viewModel(key = "search") { SearchViewModel(nav.graph) }
-    val ui by vm.ui.collectAsState()
-    val api = nav.graph.api
-    Column(Modifier.fillMaxSize().padding(top = 80.dp)) {
+    val link = nav.pendingLink as? DeepLink.Search
+    LaunchedEffect(link) {
+        if (link != null) {
+            vm.setQuery(link.query)
+            nav.consume(link)
+        }
+    }
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    Column(Modifier.fillMaxSize().padding(top = if (touchLayout) 16.dp else 80.dp)) {
         GlassField(
             ui.query, vm::setQuery, "Movies, shows, episodes, channels",
             modifier = Modifier.padding(start = Tokens.SafeX, end = 16.dp).focusRequester(initialFocus()), width = 480.dp,
@@ -94,8 +102,8 @@ fun SearchScreen(nav: Nav) {
             items(ui.groups, key = { it.title }) { g ->
                 Rail(g.title, g.items) { item ->
                     when (item.type) {
-                        "Movie", "Series" -> PosterCard(item, api) { nav.open(item) }
-                        else -> UpNextCard(item, api) { nav.open(item) }
+                        "Movie", "Series" -> PosterCard(item, nav) { nav.open(item) }
+                        else -> UpNextCard(item, nav) { nav.open(item) }
                     }
                 }
             }

@@ -7,6 +7,7 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
+import androidx.compose.ui.draw.clip
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -28,7 +29,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
@@ -37,6 +39,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -97,18 +101,15 @@ fun CorrosionApi.landscape(item: Item, width: Int = 560): Art =
 
 @Composable
 fun ArtImage(art: Art, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop, fallback: String = "") {
-    val cached = remember(art.blurHash, art.wide) {
-        art.blurHash?.let { BlurHashPainterCache.get(it, art.wide) }
+    var placeholder by remember(art.blurHash, art.wide) {
+        mutableStateOf(art.blurHash?.let { BlurHashPainterCache.get(it, art.wide) })
     }
-    val placeholder by produceState<BitmapPainter?>(initialValue = cached, art.blurHash, art.wide) {
-        val hash = art.blurHash
-        if (hash == null) {
-            value = null
-            return@produceState
-        }
+    LaunchedEffect(art.blurHash, art.wide) {
+        val hash = art.blurHash ?: return@LaunchedEffect
+        if (placeholder != null) return@LaunchedEffect
         BlurHashPainterCache.get(hash, art.wide)?.let {
-            value = it
-            return@produceState
+            placeholder = it
+            return@LaunchedEffect
         }
         val w = if (art.wide) 20 else 12
         val h = if (art.wide) 12 else 18
@@ -120,7 +121,7 @@ fun ArtImage(art: Art, modifier: Modifier = Modifier, contentScale: ContentScale
         if (decoded != null) {
             BlurHashPainterCache.put(hash, art.wide, decoded)
         }
-        value = decoded
+        placeholder = decoded
     }
     Box(modifier.background(Tokens.Surface), contentAlignment = Alignment.Center) {
         if (art.url == null) {
@@ -157,12 +158,49 @@ fun Modifier.rememberFocus(key: String?): Modifier {
     return focusRequester(fr).onFocusChanged { if (it.isFocused) mem.key = key }
 }
 
+@Composable
+internal fun MediaRow(
+    onClick: () -> Unit,
+    modifier: Modifier,
+    background: Color = Tokens.Glass,
+    focused: Color = Tokens.GlassStrong,
+    title: Pair<Nav, Item>? = null,
+    content: @Composable () -> Unit,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    if (touchLayout && title != null) {
+        androidx.compose.material3.Surface(
+            modifier = modifier.clip(shape).titleGestures(title.first, title.second, onClick),
+            color = background, content = content,
+        )
+    } else if (touchLayout) {
+        androidx.compose.material3.Surface(onClick = onClick, modifier = modifier, shape = shape, color = background, content = content)
+    } else {
+        androidx.tv.material3.Surface(
+            onClick = onClick,
+            modifier = modifier,
+            shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(shape),
+            colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = background, focusedContainerColor = focused),
+            scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+            border = androidx.tv.material3.ClickableSurfaceDefaults.border(focusedBorder = Tokens.FocusBorder),
+        ) { content() }
+    }
+}
+
 /** Only the art scales and glows on focus; the caption below stays put. */
 @Composable
-fun ArtCard(onClick: () -> Unit, modifier: Modifier = Modifier, focusKey: String? = null, content: @Composable () -> Unit) {
+private fun ArtCard(item: Item, nav: Nav, onClick: () -> Unit, modifier: Modifier = Modifier, content: @Composable () -> Unit) {
+    if (touchLayout) {
+        androidx.compose.material3.Surface(
+            modifier = modifier.clip(Tokens.CardShape).titleGestures(nav, item, onClick)
+                .semantics { contentDescription = item.name },
+            shape = Tokens.CardShape, color = Tokens.Surface, content = content,
+        )
+        return
+    }
     Card(
         onClick = onClick,
-        modifier = modifier.rememberFocus(focusKey),
+        modifier = modifier.rememberFocus(item.id),
         shape = CardDefaults.shape(Tokens.CardShape),
         colors = CardDefaults.colors(containerColor = Tokens.Surface, focusedContainerColor = Tokens.Surface),
         scale = CardDefaults.scale(focusedScale = Tokens.FocusScale),
@@ -172,9 +210,10 @@ fun ArtCard(onClick: () -> Unit, modifier: Modifier = Modifier, focusKey: String
 }
 
 @Composable
-fun PosterCard(item: Item, api: CorrosionApi, onClick: () -> Unit) {
+fun PosterCard(item: Item, nav: Nav, onClick: () -> Unit) {
+    val api = nav.graph.api
     Column(Modifier.width(Tokens.PosterWidth)) {
-        ArtCard(onClick, Modifier.fillMaxWidth().aspectRatio(2f / 3f), focusKey = item.id) {
+        ArtCard(item, nav, onClick, Modifier.fillMaxWidth().aspectRatio(2f / 3f)) {
             ArtImage(api.poster(item), Modifier.fillMaxSize(), fallback = item.name)
         }
         Spacer(Modifier.height(6.dp))
@@ -200,9 +239,10 @@ fun contextLine(item: Item): String = when (item.type) {
 }
 
 @Composable
-fun UpNextCard(item: Item, api: CorrosionApi, onClick: () -> Unit) {
+fun UpNextCard(item: Item, nav: Nav, onClick: () -> Unit) {
+    val api = nav.graph.api
     Column(Modifier.width(Tokens.UpNextWidth)) {
-        ArtCard(onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f), focusKey = item.id) {
+        ArtCard(item, nav, onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f)) {
             Box(Modifier.fillMaxSize()) {
                 ArtImage(api.landscape(item), Modifier.fillMaxSize(), fallback = item.name)
                 if (item.progress > 0f) ProgressBar(item.progress, Modifier.align(Alignment.BottomStart))
@@ -251,6 +291,24 @@ fun Chip(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, selec
 
 @Composable
 private fun PillButton(text: String, icon: ImageVector?, onClick: () -> Unit, modifier: Modifier, primary: Boolean, focusKey: String?) {
+    if (touchLayout) {
+        androidx.compose.material3.Button(
+            onClick = onClick,
+            modifier = modifier,
+            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                containerColor = if (primary) Tokens.Text else Tokens.Glass,
+                contentColor = if (primary) Tokens.Ink else Tokens.Text,
+            ),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            if (icon != null) {
+                androidx.compose.material3.Icon(icon, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+            }
+            androidx.compose.material3.Text(text, maxLines = 1)
+        }
+        return
+    }
     Button(
         onClick = onClick,
         modifier = modifier.rememberFocus(focusKey),

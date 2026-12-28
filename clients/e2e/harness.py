@@ -79,12 +79,27 @@ SERIES = [
 ]
 
 
-def build_library(lib):
+def playback_sample(tmp):
+    """A deterministic 720p30 direct-play sample long enough for lifecycle and frame checks."""
+    path = os.path.join(tmp, "playback.mp4")
+    subprocess.run([
+        "ffmpeg", "-v", "error", "-f", "lavfi", "-i", "testsrc2=size=1280x720:rate=30",
+        "-f", "lavfi", "-i", "anullsrc=channel_layout=stereo:sample_rate=48000",
+        "-t", "120", "-c:v", "libx264", "-preset", "ultrafast", "-threads", "2",
+        "-pix_fmt", "yuv420p", "-b:v", "3M", "-c:a", "aac", "-movflags", "+faststart", path,
+    ], check=True, timeout=240)
+    return path
+
+
+def build_library(lib, sample=None):
     for folder, fixture, rating, year, genres, color in MOVIES:
         title = folder.rsplit(" (", 1)[0]
         stem = os.path.join(lib, "Movies", folder, folder)
         os.makedirs(os.path.dirname(stem), exist_ok=True)
-        shutil.copyfile(os.path.join(FIXTURES, fixture), stem + os.path.splitext(fixture)[1])
+        if sample:
+            os.link(sample, stem + ".mp4")
+        else:
+            shutil.copyfile(os.path.join(FIXTURES, fixture), stem + os.path.splitext(fixture)[1])
         write(stem + ".nfo", xml("movie", [("title", title), ("year", year), ("premiered", f"{year}-05-01"),
                                            ("mpaa", rating), ("plot", f"{title}: a synthetic film."), ("runtime", 118)]
                                  + [("genre", g) for g in genres]))
@@ -102,7 +117,10 @@ def build_library(lib):
         for season, number, title in episodes:
             stem = os.path.join(base, f"Season {season:02d}", f"{name} S{season:02d}E{number:02d}")
             os.makedirs(os.path.dirname(stem), exist_ok=True)
-            shutil.copyfile(os.path.join(FIXTURES, "h264-aac.mp4"), stem + ".mp4")
+            if sample:
+                os.link(sample, stem + ".mp4")
+            else:
+                shutil.copyfile(os.path.join(FIXTURES, "h264-aac.mp4"), stem + ".mp4")
             write(stem + ".nfo", xml("episodedetails", [("title", title), ("season", season), ("episode", number),
                                                         ("plot", f"{title}."), ("runtime", 42)]))
 
@@ -281,6 +299,7 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--bin", default=DEFAULT_BIN)
     parser.add_argument("--keep", action="store_true")
+    parser.add_argument("--playback-sample", action="store_true")
     args = parser.parse_args()
     if os.path.realpath(args.bin) == os.path.realpath(DEFAULT_BIN):
         build_server()
@@ -289,7 +308,7 @@ def main():
 
     tmp = tempfile.mkdtemp(prefix="corrosion-e2e-")
     lib = os.path.join(tmp, "library")
-    build_library(lib)
+    build_library(lib, playback_sample(tmp) if args.playback_sample else None)
 
     provider_port = free_port()
     provider_base = f"http://127.0.0.1:{provider_port}"

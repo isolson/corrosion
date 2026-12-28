@@ -56,18 +56,24 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
+import io.github.isolson.corrosion.tv.domain.DeepLink
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -75,6 +81,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.FocusRequester
 import androidx.compose.ui.focus.focusRequester
+import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.SolidColor
@@ -89,12 +96,13 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.media3.common.MediaItem
-import androidx.media3.common.MimeTypes
+import androidx.media3.common.ForwardingPlayer
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.util.UnstableApi
 import androidx.media3.ui.PlayerView
+import io.github.isolson.corrosion.tv.MainActivity
 import androidx.tv.material3.Border
 import androidx.tv.material3.ClickableSurfaceDefaults
 import androidx.tv.material3.Icon
@@ -105,8 +113,6 @@ import io.github.isolson.corrosion.tv.domain.DevicePosture
 import io.github.isolson.corrosion.tv.domain.GuideComposer
 import io.github.isolson.corrosion.tv.domain.GuideGrid
 import io.github.isolson.corrosion.tv.domain.GuideRow
-import io.github.isolson.corrosion.tv.domain.LIVE_MAX_OFFSET_MS
-import io.github.isolson.corrosion.tv.domain.LIVE_TARGET_OFFSET_MS
 import io.github.isolson.corrosion.tv.domain.LiveErrorAction
 import io.github.isolson.corrosion.tv.domain.LiveTune
 import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
@@ -123,17 +129,34 @@ private val LiveHudScrim = Brush.verticalGradient(0f to Color.Transparent, 1f to
 @Composable
 fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
     val graph = nav.graph
-    val vm: LivePlayerViewModel = viewModel(key = "live-$channelId") {
-        LivePlayerViewModel(graph.playback, { graph.api.channels() }, { loadGuide(graph.api) }, channelId, graph.appScope, handed = handed)
-    }
-    val ui by vm.ui.collectAsState()
-    val posture = LocalDevicePosture.current
     val context = LocalContext.current
-    val player = remember { buildLivePlayer(context, graph.client.anonymousHeaders()).apply { playWhenReady = true } }
+    val vm: LivePlayerViewModel = viewModel(key = "live-$channelId") {
+        LivePlayerViewModel(
+            graph.playback, { graph.api.channels() }, { loadGuide(graph.api) }, channelId, graph.appScope,
+            handed = handed,
+            choices = if ((context.hostActivity() as? MainActivity)?.isTv == true) graph.pictureChoices() else null,
+        )
+    }
+    val link = nav.pendingLink as? DeepLink.Tune
+    LaunchedEffect(link) {
+        if (link != null) {
+            vm.select(link.id)
+            nav.consume(link)
+        }
+    }
+    val ui by vm.ui.collectAsStateWithLifecycle()
+    val posture = LocalDevicePosture.current
+    val picture = vm.picture
+    val change = picture?.ui?.collectAsStateWithLifecycle()?.value
+    var active by remember {
+        mutableStateOf(buildLivePlayer(context, graph.memory, graph.client.anonymousHeaders()).apply { playWhenReady = true })
+    }
+    val player = active
     var isPlaying by remember { mutableStateOf(true) }
     var isMuted by remember { mutableStateOf(false) }
     var drawer by remember { mutableStateOf(false) }
     var strip by remember { mutableStateOf(false) }
+    var selectPicture by remember { mutableStateOf(false) }
     var selectDown by remember { mutableStateOf(false) }
     var activity by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var hud by remember { mutableStateOf(true) }
@@ -142,10 +165,12 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
     val focus = remember { FocusRequester() }
     ExitOnStop { nav.back() }
 
-    DisposableEffect(Unit) {
-        val listener = object : Player.Listener {
+    val listener = remember(player) {
+        object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
+                picture?.setPlaying(playWhenReady)
                 isPlaying = playWhenReady
+                if (playWhenReady) vm.resumeSuspendedStream()
             }
 
             override fun onVolumeChanged(volume: Float) {
@@ -158,33 +183,76 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                         player.seekToDefaultPosition()
                         player.prepare()
                     }
-                    LiveErrorAction.Fail -> vm.playerFailed(player.currentMediaItem?.localConfiguration?.uri?.toString())
+                    LiveErrorAction.Fail -> vm.playerFailed(
+                        player.currentMediaItem?.localConfiguration?.uri?.toString(), player.playWhenReady,
+                    )
                 }
             }
         }
-        player.addListener(listener)
-        onDispose { player.removeListener(listener); player.release() }
     }
-    LaunchedEffect(ui.url) {
-        val url = ui.url
-        if (url == null) player.stop() else {
-            val itemBuilder = MediaItem.Builder().setUri(url)
-                .setLiveConfiguration(
-                    MediaItem.LiveConfiguration.Builder()
-                        .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
-                        .setMaxOffsetMs(LIVE_MAX_OFFSET_MS)
-                        .build(),
-                )
-            if (url.contains(".m3u8", ignoreCase = true)) {
-                itemBuilder.setMimeType(MimeTypes.APPLICATION_M3U8)
+    // Keep the paused item's metadata and Play action available. System Play normally prepares
+    // an idle player first, but the old lease is invalid. Only a fresh tune can prepare it.
+    val controls = remember(player, vm) {
+        object : ForwardingPlayer(player) {
+            override fun prepare() {
+                if (!vm.ui.value.suspended) super.prepare()
             }
-            player.setMediaItem(itemBuilder.build())
+        }
+    }
+    var playerView by remember(player) { mutableStateOf<PlayerView?>(null) }
+    val inPip = playbackIntegration(
+        controls, listener, live = true, surface = playerView?.videoSurfaceView,
+        onTransfer = {
+            player.setAudioAttributes(player.audioAttributes, true)
+            player.setHandleAudioBecomingNoisy(true)
+            player.volume = if (isMuted) 0f else 1f
+        },
+    ) {
+        // Home can dispose the screen between a frame callback and session adoption.
+        if (active !== player) active.release()
+    }
+    LaunchedEffect(inPip, isPlaying, ui.url) {
+        if (inPip && !isPlaying && ui.url != null) {
+            delay(5_000)
+            if (!player.playWhenReady) vm.suspendPausedStream()
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, vm, inPip) {
+        if (!inPip) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.refreshGuideWhileVisible() }
+    }
+    val channel = ui.row?.channel?.name
+    val program = ui.row?.now?.name
+    val metadata = remember(channel, program) {
+        MediaMetadata.Builder().setTitle(program ?: channel ?: "Live TV").setArtist(channel).build()
+    }
+    // A picture swap changes the URL on an already prepared player. Only ordinary tunes prepare.
+    LaunchedEffect(ui.url == null, ui.tuneCount) {
+        val url = ui.url
+        if (url == null) {
+            player.stop()
+            if (!ui.suspended) player.clearMediaItems()
+        } else {
+            player.setMediaItem(liveItem(url, metadata))
             player.prepare()
         }
     }
-    LaunchedEffect(ui.error) { ui.error?.let { nav.toast(it) } }
+    // Media3 updates metadata in place for an unchanged HLS source.
+    LaunchedEffect(metadata, player) {
+        val current = player.currentMediaItem ?: return@LaunchedEffect
+        if (current.mediaMetadata != metadata) {
+            player.replaceMediaItem(0, current.buildUpon().setMediaMetadata(metadata).build())
+        }
+    }
+    LaunchedEffect(ui.error) {
+        if (ui.error != null) {
+            drawer = false
+            strip = false
+        }
+    }
     LaunchedEffect(ui.zapCount) {
         if (ui.zapCount == 0) return@LaunchedEffect
+        player.playWhenReady = true
         banner = true
         delay(2_400)
         banner = false
@@ -204,8 +272,8 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
             }
         }
     }
-    LaunchedEffect(drawer, strip, posture) {
-        if (posture is DevicePosture.Normal && !drawer && !strip) {
+    LaunchedEffect(drawer, strip, posture, ui.error, inPip) {
+        if (!inPip && ui.error == null && posture is DevicePosture.Normal && !drawer && !strip) {
             withFrameNanos { }
             runCatching { focus.requestFocus() }
         }
@@ -220,10 +288,16 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
             AndroidView(
                 factory = {
                     PlayerView(it).apply {
+                        playerView = this
                         useController = false
+                        setKeepContentOnPlayerReset(true)
                         keepScreenOn = true
                         this.player = player
                     }
+                },
+                onRelease = { view ->
+                    view.player = null
+                    if (playerView === view) playerView = null
                 },
                 update = { view ->
                     if (view.player !== player) view.player = player
@@ -233,6 +307,32 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
         }
     }
 
+    if (inPip) {
+        videoSurface(Modifier.fillMaxSize())
+        return
+    }
+    if (ui.suspended) {
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            Pill("Resume live TV", Icons.Filled.PlayArrow, {
+                player.play()
+                vm.resumeSuspendedStream()
+            }, primary = true)
+        }
+        return
+    }
+    if (ui.error != null) {
+        val retryFocus = initialFocus()
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(ui.error.orEmpty(), color = Tokens.Text, style = Tokens.ShelfTitle)
+                Pill("Retry", Icons.Filled.Refresh, {
+                    player.playWhenReady = true
+                    vm.retry()
+                }, Modifier.focusRequester(retryFocus), primary = true)
+            }
+        }
+        return
+    }
     val allRows = remember(ui.rows, ui.channels) {
         ui.rows.ifEmpty { ui.channels.map { GuideRow(it, null, null) } }
     }
@@ -240,13 +340,32 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
         player.playWhenReady = !player.playWhenReady
         activity = System.currentTimeMillis()
     }
+    val goLive = {
+        player.seekToDefaultPosition()
+        player.play()
+        activity = System.currentTimeMillis()
+    }
     val toggleMute = {
         player.volume = if (player.volume == 0f) 1f else 0f
         activity = System.currentTimeMillis()
     }
 
+    var editingFilter by remember(posture) { mutableStateOf(false) }
+    PlayerKeys(
+        enabled = !drawer && !editingFilter, playPause = togglePlayPause,
+        mute = toggleMute, close = { nav.back() },
+    )
     when (posture) {
         DevicePosture.Normal -> {
+            val scope = rememberCoroutineScope()
+            val order = remember(allRows) { allRows.map { it.channel.id } }
+            val picker = remember(vm, scope) { ChannelPicker(scope, vm::select) }
+            ExitOnStop { picker.cancel() }
+            LaunchedEffect(ui.channelId) { picker.cancel() }
+            LaunchedEffect(order) {
+                if (picker.target?.let { it !in order } == true) picker.cancel()
+            }
+            BackHandler(picker.target != null, onBack = picker::cancel)
             Box(
                 Modifier.fillMaxSize().background(Color.Black)
                     .focusRequester(focus)
@@ -254,29 +373,56 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                         if (drawer || strip) return@onPreviewKeyEvent false
                         val code = e.nativeKeyEvent.keyCode
                         if (code == AKeyEvent.KEYCODE_DPAD_CENTER || code == AKeyEvent.KEYCODE_ENTER) {
-                            // Open on release, so the same press cannot also pick a row in the Guide drawer.
-                            if (e.type == KeyEventType.KeyDown) selectDown = true
-                            else if (e.type == KeyEventType.KeyUp && selectDown) { selectDown = false; drawer = true }
+                            if (e.type == KeyEventType.KeyDown) {
+                                if (e.nativeKeyEvent.repeatCount == 0) {
+                                    selectDown = picker.target == null
+                                    selectPicture = hud || change?.visible == true
+                                    if (!selectDown) picker.commit()
+                                } else if (selectDown) {
+                                    selectDown = false
+                                    drawer = true
+                                }
+                            } else if (e.type == KeyEventType.KeyUp && selectDown) {
+                                selectDown = false
+                                if (change?.quality == null) togglePlayPause()
+                                else if (selectPicture) picture?.press()
+                            }
                             activity = System.currentTimeMillis()
                             return@onPreviewKeyEvent true
                         }
                         if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         activity = System.currentTimeMillis()
-                        when (code) {
-                            AKeyEvent.KEYCODE_DPAD_UP, AKeyEvent.KEYCODE_CHANNEL_UP -> { vm.zap(1); true }
-                            AKeyEvent.KEYCODE_DPAD_DOWN, AKeyEvent.KEYCODE_CHANNEL_DOWN -> { vm.zap(-1); true }
-                            AKeyEvent.KEYCODE_DPAD_LEFT, AKeyEvent.KEYCODE_LAST_CHANNEL -> { vm.lastChannel(); true }
-                            AKeyEvent.KEYCODE_DPAD_RIGHT -> { if (ui.error == null && allRows.isNotEmpty()) strip = true; true }
-                            AKeyEvent.KEYCODE_GUIDE, AKeyEvent.KEYCODE_MENU -> { drawer = true; true }
-                            else -> false
+                        if (code == AKeyEvent.KEYCODE_DPAD_UP || code == AKeyEvent.KEYCODE_DPAD_DOWN) {
+                            picker.step(ui.channelId, order, if (code == AKeyEvent.KEYCODE_DPAD_UP) 1 else -1)
+                            return@onPreviewKeyEvent true
                         }
+                        when (code) {
+                            AKeyEvent.KEYCODE_CHANNEL_UP -> vm.zap(1)
+                            AKeyEvent.KEYCODE_CHANNEL_DOWN -> vm.zap(-1)
+                            AKeyEvent.KEYCODE_DPAD_LEFT, AKeyEvent.KEYCODE_LAST_CHANNEL -> vm.lastChannel()
+                            AKeyEvent.KEYCODE_DPAD_RIGHT -> if (allRows.isNotEmpty()) strip = true
+                            AKeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> goLive()
+                            AKeyEvent.KEYCODE_GUIDE, AKeyEvent.KEYCODE_MENU -> drawer = true
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        picker.cancel()
+                        true
                     }
                     .focusable(),
             ) {
-                videoSurface(Modifier.fillMaxSize())
+                if (picture == null) {
+                    videoSurface(Modifier.fillMaxSize())
+                } else {
+                    PictureVideo(graph, picture, player, change?.incoming, metadata, isPlaying) { next ->
+                        active = next
+                    }
+                }
                 val row = ui.row
-                AnimatedVisibility(!strip && (hud || banner || ui.error != null), enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomStart)) {
-                    LiveHud(nav, row, ui.error)
+                picker.target?.let { id ->
+                    ChannelPickerPanel(allRows, id, Modifier.align(Alignment.CenterStart))
+                }
+                AnimatedVisibility(!drawer && !strip && picker.target == null && (hud || banner || change?.visible == true || ui.error != null), enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomStart)) {
+                    LiveHud(nav, row, ui.error, change)
                 }
                 AnimatedVisibility(
                     strip,
@@ -284,13 +430,13 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                     exit = fadeOut() + slideOutVertically { it },
                     modifier = Modifier.align(Alignment.BottomStart).closeOnBack { strip = false },
                 ) {
-                    ChannelStrip(graph.api, allRows, ui.channelId) {
+                    ChannelStrip(graph.api, allRows, ui.channelId, isPlaying) {
                         strip = false
-                        vm.select(it)
+                        if (it == ui.channelId) togglePlayPause() else vm.select(it)
                     }
                 }
-                AnimatedVisibility(drawer, modifier = Modifier.align(Alignment.CenterStart).closeOnBack { drawer = false }) {
-                    GuideDrawer(nav, allRows, ui.channelId) {
+                if (drawer) {
+                    GuideDrawer(nav, allRows, ui.channelId, onClose = { drawer = false }) {
                         vm.select(it)
                         drawer = false
                     }
@@ -317,8 +463,10 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                     error = ui.error,
                     filter = channelFilter,
                     onFilterChange = { channelFilter = it },
+                    onEditing = { editingFilter = it },
                     onBack = { nav.back() },
                     onPlayPause = togglePlayPause,
+                    onGoLive = goLive,
                     onPrevChannel = { vm.zap(-1) },
                     onNextChannel = { vm.zap(1) },
                     onLastChannel = { vm.lastChannel() },
@@ -392,8 +540,10 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                         isMuted = isMuted,
                         onBack = { nav.back() },
                         onPlayPause = togglePlayPause,
+                        onGoLive = goLive,
                         onPrevChannel = { vm.zap(-1); activity = System.currentTimeMillis() },
                         onNextChannel = { vm.zap(1); activity = System.currentTimeMillis() },
+                        onLastChannel = if (ui.lastChannelId == null) null else vm::lastChannel,
                         onOpenGuide = { drawer = true; activity = System.currentTimeMillis() },
                         onToggleMute = toggleMute,
                     )
@@ -465,8 +615,10 @@ private fun LiveCompanionDeck(
     error: String?,
     filter: String,
     onFilterChange: (String) -> Unit,
+    onEditing: (Boolean) -> Unit,
     onBack: () -> Unit,
     onPlayPause: () -> Unit,
+    onGoLive: () -> Unit,
     onPrevChannel: () -> Unit,
     onNextChannel: () -> Unit,
     onLastChannel: () -> Unit,
@@ -538,6 +690,8 @@ private fun LiveCompanionDeck(
                 onPlayPause,
                 primary = true,
             )
+            DeckActionButton(Icons.Filled.LiveTv, "Go live", onGoLive)
+            OutputButton()
             DeckActionButton(Icons.Filled.SkipPrevious, "Prev Ch", onPrevChannel)
             DeckActionButton(Icons.Filled.SkipNext, "Next Ch", onNextChannel)
             if (hasLastChannel) {
@@ -555,7 +709,7 @@ private fun LiveCompanionDeck(
         ChannelFilterField(
             value = filter,
             onValueChange = onFilterChange,
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier.fillMaxWidth().onFocusChanged { onEditing(it.hasFocus) },
         )
 
         // Filterable Live TV channel list (2-column grid on wide Clamshell bottom screen, 1-column on narrow panes)
@@ -615,7 +769,7 @@ fun LiveBadge() {
 }
 
 @Composable
-private fun ChannelFilterField(
+internal fun ChannelFilterField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -666,20 +820,12 @@ private fun CompanionChannelCard(
     active: Boolean,
     onClick: () -> Unit,
 ) {
-    val activeBorder = Border(BorderStroke(1.5.dp, Tokens.Accent), shape = RoundedCornerShape(12.dp))
-    Surface(
+    androidx.compose.material3.Surface(
         onClick = onClick,
         modifier = Modifier.fillMaxWidth(),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (active) Tokens.Accent.copy(alpha = 0.16f) else Tokens.Glass,
-            focusedContainerColor = if (active) Tokens.Accent.copy(alpha = 0.24f) else Tokens.GlassStrong,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.01f, pressedScale = 0.98f),
-        border = ClickableSurfaceDefaults.border(
-            border = if (active) activeBorder else Border.None,
-            focusedBorder = Tokens.FocusBorder,
-        ),
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) Tokens.Accent.copy(alpha = 0.16f) else Tokens.Glass,
+        border = if (active) BorderStroke(1.5.dp, Tokens.Accent) else null,
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
@@ -732,8 +878,10 @@ private fun TentLiveHud(
     isMuted: Boolean,
     onBack: () -> Unit,
     onPlayPause: () -> Unit,
+    onGoLive: () -> Unit,
     onPrevChannel: () -> Unit,
     onNextChannel: () -> Unit,
+    onLastChannel: (() -> Unit)?,
     onOpenGuide: () -> Unit,
     onToggleMute: () -> Unit,
 ) {
@@ -792,9 +940,12 @@ private fun TentLiveHud(
                 onPlayPause,
                 primary = true,
             )
+            DeckActionButton(Icons.Filled.LiveTv, "Go live", onGoLive)
+            OutputButton()
             DeckActionButton(Icons.Filled.SkipPrevious, "Prev", onPrevChannel)
             DeckActionButton(Icons.Filled.SkipNext, "Next", onNextChannel)
             DeckActionButton(Icons.AutoMirrored.Filled.List, "Guide", onOpenGuide)
+            if (onLastChannel != null) DeckActionButton(Icons.AutoMirrored.Filled.Undo, "Last Ch", onLastChannel)
             DeckActionButton(
                 if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                 if (isMuted) "Unmute" else "Mute",
@@ -835,13 +986,15 @@ private fun TentGuideDrawer(
             Text("Live TV Guide", style = Tokens.ShelfTitle, color = Tokens.Text)
             DeckActionButton(Icons.Filled.Close, "Close", onClose, showLabel = false)
         }
+        val filtered = channelFilters(rows)
+        if (filtered.isEmpty()) EmptyLine("No matching channels.")
         LazyColumn(
             state = state,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(rows, key = { it.channel.id }, contentType = { "tent-drawer-channel" }) { row ->
+            items(filtered, key = { it.channel.id }, contentType = { "tent-drawer-channel" }) { row ->
                 CompanionChannelCard(
                     row = row,
                     api = api,
@@ -855,7 +1008,7 @@ private fun TentGuideDrawer(
 }
 
 @Composable
-private fun LiveHud(nav: Nav, row: GuideRow?, error: String?) {
+private fun LiveHud(nav: Nav, row: GuideRow?, error: String?, change: PictureUi?) {
     val now by tickingNow()
     Column(
         Modifier.fillMaxWidth()
@@ -868,6 +1021,13 @@ private fun LiveHud(nav: Nav, row: GuideRow?, error: String?) {
             Text(row?.channel?.number.orEmpty(), style = Tokens.MonoLabel, color = Tokens.Text2)
             Text(GuideGrid.displayName(row?.channel?.name.orEmpty()), style = Tokens.ShelfTitle, color = Tokens.Text)
             LiveBadge()
+            change?.label?.let { text ->
+                Text(
+                    text, style = Tokens.Label, color = Tokens.Ink,
+                    modifier = Modifier.background(Tokens.Accent, RoundedCornerShape(50))
+                        .padding(horizontal = 14.dp, vertical = 6.dp),
+                )
+            }
         }
         if (error != null) {
             Text(error, style = Tokens.Label, color = Tokens.Text)
@@ -882,26 +1042,92 @@ private fun LiveHud(nav: Nav, row: GuideRow?, error: String?) {
             }
             row?.next?.let { Text("Next · ${timeOf(it.startDate)} · ${it.name}", style = Tokens.Caption, color = Tokens.Text3) }
         }
-        Text("▲ ▼ Channels   ▶ Channel strip   ◀ Last channel   OK Guide", style = Tokens.Caption, color = Tokens.Text3)
+        val action = when {
+            change?.quality == null -> "Play/Pause"
+            change.loading && !change.silent -> "Cancel"
+            change.sharp -> "Standard picture"
+            else -> "Better Picture"
+        }
+        Text("▲ ▼ Channels   ▶ Channel strip   ◀ Last channel   OK $action   Hold OK Guide", style = Tokens.Caption, color = Tokens.Text3)
     }
 }
 
 @Composable
-private fun GuideDrawer(nav: Nav, rows: List<GuideRow>, current: String, onPick: (String) -> Unit) {
+private fun GuideDrawer(
+    nav: Nav,
+    rows: List<GuideRow>,
+    current: String,
+    onClose: () -> Unit,
+    onPick: (String) -> Unit,
+) {
+    var expanded by remember { mutableStateOf(false) }
+    var focused by remember(current) { mutableStateOf(current) }
+    if (expanded) {
+        BackHandler { expanded = false }
+        Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = .84f)).padding(vertical = 20.dp)) {
+            GuideGridView(nav, rows, initialChannel = focused, onCollapse = { expanded = false }, onPlay = onPick)
+        }
+        return
+    }
     val now by tickingNow()
-    val api = nav.graph.api
-    val start = remember(rows, current) { rows.indexOfFirst { it.channel.id == current }.coerceAtLeast(0) }
-    val state = rememberLazyListState(start)
-    val first = initialFocus()
-    LazyColumn(
-        state = state,
-        modifier = Modifier.width(520.dp).fillMaxHeight().background(Color.Black.copy(alpha = .82f)),
-        contentPadding = PaddingValues(horizontal = 20.dp, vertical = 24.dp),
+    val start = remember(rows.isEmpty()) { rows.indexOfFirst { it.channel.id == focused }.coerceAtLeast(0) }
+    val first = initialFocus(rows.isNotEmpty())
+    Column(
+        Modifier.width(520.dp).fillMaxHeight().background(Color.Black.copy(alpha = .82f))
+            .closeOnBack(onClose)
+            .onPreviewKeyEvent { e ->
+                if (e.nativeKeyEvent.keyCode != AKeyEvent.KEYCODE_DPAD_LEFT || rows.isEmpty()) return@onPreviewKeyEvent false
+                if (e.type == KeyEventType.KeyUp) expanded = true
+                true
+            }
+            .padding(horizontal = 20.dp, vertical = 24.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        items(rows, key = { it.channel.id }, contentType = { "drawer-channel" }) { row ->
-            Box(if (row.channel.id == current) Modifier.focusRequester(first) else Modifier) {
-                ChannelRow(row, api, now) { onPick(row.channel.id) }
+        if (rows.isEmpty()) {
+            Text("Loading channels…", style = Tokens.Body, color = Tokens.Text)
+            return@Column
+        }
+        Pill("Full guide", Icons.AutoMirrored.Filled.List, { expanded = true })
+        val state = rememberLazyListState(start)
+        LazyColumn(state = state, verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            items(rows, key = { it.channel.id }, contentType = { "drawer-channel" }) { row ->
+                val target = if (row.channel.id == rows.getOrNull(start)?.channel?.id) Modifier.focusRequester(first) else Modifier
+                Box(target.onFocusChanged { if (it.hasFocus) focused = row.channel.id }) {
+                    ChannelRow(row, nav.graph.api, now) { onPick(row.channel.id) }
+                }
+            }
+        }
+    }
+}
+
+/** Higher channel numbers appear above the selection, matching Channel Up on a TV remote. */
+@Composable
+private fun ChannelPickerPanel(rows: List<GuideRow>, target: String, modifier: Modifier) {
+    val index = rows.indexOfFirst { it.channel.id == target }
+    if (index < 0) return
+    Column(
+        modifier.padding(start = Tokens.SafeX).width(280.dp)
+            .background(Tokens.Surface.copy(alpha = .95f), Tokens.CardShape).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (offset in 1 downTo -1) {
+            val row = rows[Math.floorMod(index + offset, rows.size)]
+            val selected = offset == 0
+            if (!selected && (rows.size == 1 || (rows.size == 2 && offset < 0))) continue
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(if (selected) Tokens.Accent else Color.Transparent, Tokens.CardShape)
+                    .padding(12.dp),
+            ) {
+                Text(
+                    listOfNotNull(row.channel.number, GuideGrid.displayName(row.channel.name)).joinToString("  "),
+                    color = if (selected) Tokens.Ink else Tokens.Text2,
+                    style = Tokens.ShelfTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                row.now?.name?.let {
+                    Text(it, color = if (selected) Tokens.Ink else Tokens.Text2,
+                        style = Tokens.Body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }
@@ -909,7 +1135,7 @@ private fun GuideDrawer(nav: Nav, rows: List<GuideRow>, current: String, onPick:
 
 /** Channel logos along the bottom: Left and Right browse, Select tunes, Back closes. Opens on the playing channel. */
 @Composable
-private fun ChannelStrip(api: CorrosionApi, rows: List<GuideRow>, current: String, onPick: (String) -> Unit) {
+private fun ChannelStrip(api: CorrosionApi, rows: List<GuideRow>, current: String, isPlaying: Boolean, onPick: (String) -> Unit) {
     val index = remember(rows) { rows.indexOfFirst { it.channel.id == current }.coerceAtLeast(0) }
     val state = rememberLazyListState((index - 2).coerceAtLeast(0))
     val first = initialFocus()
@@ -940,7 +1166,7 @@ private fun ChannelStrip(api: CorrosionApi, rows: List<GuideRow>, current: Strin
                         style = Tokens.Label, color = Tokens.Text, maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )
                     Text(
-                        if (playing) "Playing" else row.now?.name ?: " ",
+                        if (playing) (if (isPlaying) "Pause" else "Play") else row.now?.name ?: " ",
                         style = Tokens.Caption, color = if (playing) Tokens.Accent else Tokens.Text2,
                         maxLines = 1, overflow = TextOverflow.Ellipsis,
                     )

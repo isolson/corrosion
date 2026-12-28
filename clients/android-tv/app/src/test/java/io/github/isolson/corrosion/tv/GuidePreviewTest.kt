@@ -96,6 +96,39 @@ class GuidePreviewTest {
         assertNull(p.ui.value.tune)
     }
 
+    @Test fun repeatedSelectWhileTuningHandsOffOnceAndDoesNotStartAnotherPreview() = runTest {
+        val t = ScriptedTuner()
+        val p = preview(t)
+        t.gates["c1"] = CompletableDeferred()
+        launch { p.tune("c1") }
+        runCurrent()
+        val accepted = mutableListOf<String?>()
+        repeat(2) { p.open("c1") { accepted.add(it?.liveStreamId) } }
+        p.focus("c2")
+        runCurrent()
+        t.gates.getValue("c1").complete(Unit)
+        advanceTimeBy(3_000)
+        assertEquals(listOf("lease-1"), accepted)
+        assertEquals(listOf("tune c1"), t.calls)
+        assertNull(p.ui.value.tune)
+    }
+
+    @Test fun leavingDuringHandoffClosesTheLeaseAndAnotherChannelClosesBeforeOpening() = runTest {
+        val t = ScriptedTuner()
+        val p = preview(t)
+        p.tune("c1")
+        p.open("c1") { false }
+        runCurrent()
+        p.tune("c2")
+        p.open("c3") { handed ->
+            assertNull(handed)
+            t.calls.add("open c3")
+        }
+        runCurrent()
+        assertEquals(listOf("tune c1", "close lease-1", "tune c2", "close lease-2", "open c3"), t.calls)
+        assertNull(p.ui.value.tune)
+    }
+
     @Test fun stopDuringTheDelayTunesNothing() = runTest(StandardTestDispatcher()) {
         val t = ScriptedTuner()
         val p = preview(t)

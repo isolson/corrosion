@@ -26,7 +26,7 @@ import androidx.compose.material.icons.filled.Tv
 import androidx.compose.material.icons.outlined.Dns
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
@@ -287,7 +287,7 @@ class SignInViewModel(private val graph: AppGraph) : ViewModel() {
 @Composable
 fun SignInScreen(graph: AppGraph, onSignedIn: (Session) -> Unit) {
     val vm: SignInViewModel = viewModel(key = "signin") { SignInViewModel(graph) }
-    val ui by vm.ui.collectAsState()
+    val ui by vm.ui.collectAsStateWithLifecycle()
     val context = LocalContext.current
     val isTv = remember(context) {
         val mgr = context.getSystemService(Context.UI_MODE_SERVICE) as? UiModeManager

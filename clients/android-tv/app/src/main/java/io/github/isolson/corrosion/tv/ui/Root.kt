@@ -34,19 +34,27 @@ import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.unit.dp
 import io.github.isolson.corrosion.tv.AppGraph
 import io.github.isolson.corrosion.tv.R
+import io.github.isolson.corrosion.tv.updateShortcuts
 import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.data.Session
 import io.github.isolson.corrosion.tv.domain.DevicePosture
 import io.github.isolson.corrosion.tv.domain.LiveTune
 import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
 import io.github.isolson.corrosion.tv.domain.playableFor
+import io.github.isolson.corrosion.tv.domain.DeepLink
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import kotlinx.coroutines.CancellationException
+import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.collectLatest
 import kotlinx.coroutines.launch
 
 @Immutable
 sealed interface Route {
     data object Main : Route
     data class Detail(val id: String) : Route
-    data class Player(val item: Item) : Route
+    data class Player(val item: Item, val startOver: Boolean = false, val ticks: Long? = null) : Route
     /** [handed] is the guide preview's open stream for this channel, adopted without a second tune. */
     data class LivePlayer(val channelId: String, val handed: LiveTune? = null) : Route
     data class Library(val tab: HomeTab) : Route
@@ -66,6 +74,9 @@ class Entry(val route: Route) : ViewModelStoreOwner {
     override val viewModelStore = ViewModelStore()
     val id: String = java.util.UUID.randomUUID().toString()
     val focus = FocusMemory()
+    var actions by mutableStateOf<Item?>(null)
+    var libraryVersion by mutableStateOf(0)
+    var pendingLink by mutableStateOf<DeepLink?>(null)
 }
 
 /** Back stack plus the few app-wide actions screens need. */
@@ -77,7 +88,14 @@ class Nav(
     private val onSignOut: () -> Unit,
     private val onPop: (Entry) -> Unit,
 ) {
+    val mainOwner: ViewModelStoreOwner get() = stack.first()
     val top: Route get() = stack.last().route
+    val libraryVersion get() = stack.last().libraryVersion
+    fun showActions(item: Item) { stack.last().actions = item }
+    val pendingLink get() = stack.last().pendingLink
+    fun consume(link: DeepLink) {
+        if (pendingLink == link) stack.last().pendingLink = null
+    }
     fun push(r: Route) { stack.add(Entry(r)) }
     fun back() { if (stack.size > 1) drop(stack.removeAt(stack.lastIndex)) }
     fun replace(r: Route) {
@@ -96,6 +114,45 @@ class Nav(
         stack.forEach(::drop)
         stack.clear(); stack.add(Entry(Route.Main))
         onSignOut()
+    }
+
+    suspend fun follow(link: DeepLink, session: Session) {
+        if (session !== graph.session || !link.allowed(session)) return
+        val source = stack.last()
+        source.actions = null
+        val route = when (link) {
+            is DeepLink.Detail -> Route.Detail(link.id)
+            is DeepLink.Tune -> {
+                if (top is Route.LivePlayer) {
+                    // Reuse the player's serialized close-before-tune path.
+                    source.pendingLink = link
+                    return
+                }
+                Route.LivePlayer(link.id)
+            }
+            is DeepLink.Play -> {
+                val api = graph.api
+                val item = try {
+                    api.playableFor(api.item(link.id))
+                } catch (e: CancellationException) {
+                    throw e
+                } catch (_: Exception) {
+                    null
+                }
+                if (stack.last() !== source || session !== graph.session) return
+                if (item == null || item.type !in listOf("Movie", "Episode", "Video")) {
+                    toast("This title is unavailable.")
+                    return
+                }
+                Route.Player(item, ticks = link.ticks?.takeIf {
+                    item.id == link.id && (item.runTimeTicks <= 0 || it < item.runTimeTicks)
+                })
+            }
+            is DeepLink.Section, is DeepLink.Search -> Route.Main
+        }
+        if (top == route && route !is Route.Main) return
+        while (stack.size > 1) back()
+        if (route == Route.Main) stack.last().pendingLink = link else push(route)
     }
 
     /** Posters and search hits: channels tune, everything else opens its detail screen. */
@@ -117,13 +174,16 @@ class Nav(
 }
 
 @Composable
-fun CorrosionRoot(graph: AppGraph) {
+fun CorrosionRoot(graph: AppGraph, links: Flow<DeepLink>) {
     CorrosionTheme {
         val context = LocalContext.current
         var launching by remember { mutableStateOf(true) }
         var session by remember { mutableStateOf<Session?>(null) }
         val stack = remember { mutableStateListOf(Entry(Route.Main)) }
         // Per-entry saveable state: Back restores the tab, scroll positions and rail offsets.
+        DisposableEffect(stack) {
+            onDispose { stack.forEach { it.viewModelStore.clear() } }
+        }
         val holder = rememberSaveableStateHolder()
         val nav = remember {
             Nav(
@@ -136,6 +196,23 @@ fun CorrosionRoot(graph: AppGraph) {
             session = graph.auth.validate()
             graph.session = session
             launching = false
+        }
+        val touch = touchLayout
+        LaunchedEffect(launching, session, touch) {
+            if (!launching && touch) updateShortcuts(context.applicationContext, session)
+        }
+        val lifecycle = LocalLifecycleOwner.current.lifecycle
+        LaunchedEffect(launching, session, touch, lifecycle) {
+            if (!launching) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
+                if (touch) graph.widgets.refresh(session)
+                else if (session != null) graph.tvHome?.refresh(session)
+            }
+        }
+        LaunchedEffect(launching, session, links, lifecycle) {
+            if (launching) return@LaunchedEffect
+            lifecycle.repeatOnLifecycle(Lifecycle.State.RESUMED) {
+                links.collectLatest { link -> session?.let { nav.follow(link, it) } }
+            }
         }
         // Touch postures draw edge-to-edge: keep app screens clear of system bars, cutouts, and the IME.
         // Players inset their own controls. TV (Normal) keeps its overscan padding only.
@@ -163,21 +240,29 @@ fun CorrosionRoot(graph: AppGraph) {
                 else -> {
                     BackHandler(stack.size > 1) { nav.back() }
                     val entry = stack.last()
-                    CompositionLocalProvider(LocalViewModelStoreOwner provides entry, LocalFocusMemory provides entry.focus) {
+                    val focus = remember(entry) { entry.focus.apply { restore = key } }
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides entry, LocalFocusMemory provides focus) {
                         key(entry) {
-                            remember { entry.focus.restore = entry.focus.key }
                             holder.SaveableStateProvider(entry.id) {
                                 when (val r = entry.route) {
                                     Route.Main -> Box(insets) { MainScreen(nav, s) }
                                     is Route.Detail -> Box(insets) { DetailScreen(nav, r.id) }
-                                    is Route.Player -> PlayerScreen(nav, r.item)
+                                    is Route.Player -> PlayerScreen(nav, r.item, r.startOver, r.ticks)
                                     is Route.LivePlayer -> LivePlayerScreen(nav, r.channelId, r.handed)
                                     is Route.Library -> Box(insets) { LibraryScreen(nav, r.tab) }
                                 }
+                                entry.actions?.let { TitleActions(nav, entry, it) }
                             }
                         }
                     }
                 }
+            }
+            if (touch && !launching) {
+                val route = stack.lastOrNull()?.route
+                NetworkNotice(
+                    playing = route is Route.Player || route is Route.LivePlayer,
+                    modifier = Modifier.align(Alignment.TopCenter).safeDrawingPadding(),
+                )
             }
         }
     }

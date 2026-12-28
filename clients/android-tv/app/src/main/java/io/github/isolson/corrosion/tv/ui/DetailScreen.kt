@@ -27,7 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -41,8 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import io.github.isolson.corrosion.tv.AppGraph
@@ -111,11 +109,28 @@ class DetailViewModel(private val graph: AppGraph, private val id: String) : Vie
         }
     }
 
+    val refreshing = MutableStateFlow(false)
+    private var refreshJob: kotlinx.coroutines.Job? = null
+
     /** Silent refetch after playback (Resume label, Watched state); keeps the screen on failure. */
-    fun refreshQuiet() {
-        val d = (state.value as? Load.Ready)?.value ?: return
-        viewModelScope.launch {
-            runCatching { fetch() }.onSuccess { fresh -> state.value = Load.Ready(fresh.copy(seasonId = d.seasonId ?: fresh.seasonId)) }
+    fun refreshQuiet(manual: Boolean = false) {
+        if (state.value !is Load.Ready) return
+        if (manual) refreshing.value = true
+        if (refreshJob?.isActive == true) return
+        refreshJob = viewModelScope.launch {
+            try {
+                val fresh = fetch()
+                update { current ->
+                    val selected = current.seasonId?.takeIf { id -> fresh.seasons.any { it.id == id } }
+                    fresh.copy(seasonId = selected ?: fresh.seasonId)
+                }
+            } catch (e: CancellationException) {
+                throw e
+            } catch (_: Exception) {
+                // Keep the last good title, episodes and selection.
+            } finally {
+                refreshing.value = false
+            }
         }
     }
 
@@ -130,6 +145,7 @@ class DetailViewModel(private val graph: AppGraph, private val id: String) : Vie
     private fun toggle(op: suspend (Item, String) -> Item) {
         val d = (state.value as? Load.Ready)?.value ?: return
         val uid = graph.session?.userId ?: return
+        refreshJob?.cancel()
         viewModelScope.launch {
             runCatching { op(d.item, uid) }.onSuccess { i -> update { it.copy(item = i) } }
         }
@@ -139,10 +155,10 @@ class DetailViewModel(private val graph: AppGraph, private val id: String) : Vie
 @Composable
 fun DetailScreen(nav: Nav, id: String) {
     val vm: DetailViewModel = viewModel(key = "detail-$id") { DetailViewModel(nav.graph, id) }
-    val state by vm.state.collectAsState()
+    val state by vm.state.collectAsStateWithLifecycle()
     val api = nav.graph.api
     // Runs again each time this entry returns to the top (e.g. back from the player).
-    LaunchedEffect(Unit) { vm.refreshQuiet() }
+    LaunchedEffect(nav.libraryVersion) { vm.refreshQuiet() }
     val play = initialFocus(state is Load.Ready)
     when (val s = state) {
         Load.Loading -> Column {
@@ -152,56 +168,62 @@ fun DetailScreen(nav: Nav, id: String) {
         is Load.Ready -> {
             val d = s.value
             val item = d.item
-            LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 48.dp)) {
-                item("hero") {
-                    Box(Modifier.fillMaxWidth().height(340.dp)) {
-                        ArtImage(api.backdrop(item), Modifier.fillMaxSize())
-                        Box(Modifier.fillMaxSize().background(DetailVerticalScrim))
-                        Box(Modifier.fillMaxSize().background(DetailHorizontalScrim))
-                        Column(
-                            Modifier.align(Alignment.BottomStart).padding(start = Tokens.SafeX, end = 16.dp, bottom = 8.dp).widthIn(max = 520.dp),
-                            verticalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            val logo = item.imageTags["Logo"]
-                            if (logo != null) {
-                                AsyncImage(
-                                    api.imageUrl(item.id, "Logo", logo, 600), item.name, contentScale = ContentScale.Fit,
-                                    alignment = Alignment.CenterStart, modifier = Modifier.heightIn(max = 60.dp).widthIn(max = 300.dp),
-                                )
-                            } else {
-                                Text(item.name, style = Tokens.DetailTitle, color = Tokens.Text, maxLines = 2)
-                            }
-                            val extra = if (item.type == "Series" && d.seasons.isNotEmpty()) "${d.seasons.size} Seasons" else null
-                            Text(listOfNotNull(HomeComposer.metaLine(item), extra).joinToString(" · ").uppercase(), style = Tokens.Meta, color = Tokens.Text2)
-                            item.overview?.let { Text(it, style = Tokens.Body, color = Tokens.Text2, maxLines = 4, overflow = TextOverflow.Ellipsis) }
-                            Row(
-                                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                                modifier = Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
+            val refreshing by vm.refreshing.collectAsStateWithLifecycle()
+            TouchRefresh(refreshing, { vm.refreshQuiet(manual = true) }) {
+                LazyColumn(Modifier.fillMaxSize(), contentPadding = PaddingValues(bottom = 48.dp)) {
+                    item("hero") {
+                        Box(Modifier.fillMaxWidth().height(340.dp)) {
+                            ArtImage(api.backdrop(item), Modifier.fillMaxSize())
+                            Box(Modifier.fillMaxSize().background(DetailVerticalScrim))
+                            Box(Modifier.fillMaxSize().background(DetailHorizontalScrim))
+                            Column(
+                                Modifier.align(Alignment.BottomStart).padding(start = Tokens.SafeX, end = 16.dp, bottom = 8.dp).widthIn(max = 520.dp),
+                                verticalArrangement = Arrangement.spacedBy(8.dp),
                             ) {
-                                Pill(if (item.progress > 0f) "Resume" else "Play", Icons.Filled.PlayArrow, { nav.play(item) }, Modifier.focusRequester(play), primary = true, focusKey = "play")
-                                Pill(if (item.userData.played) "Watched" else "Mark as Watched", Icons.Filled.Check, vm::togglePlayed, focusKey = "played")
-                                Pill("Favorite", if (item.userData.isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, vm::toggleFavorite, focusKey = "favorite")
+                                val logo = item.imageTags["Logo"]
+                                if (logo != null) {
+                                    AsyncImage(
+                                        api.imageUrl(item.id, "Logo", logo, 600), item.name, contentScale = ContentScale.Fit,
+                                        alignment = Alignment.CenterStart, modifier = Modifier.heightIn(max = 60.dp).widthIn(max = 300.dp),
+                                    )
+                                } else {
+                                    Text(item.name, style = Tokens.DetailTitle, color = Tokens.Text, maxLines = 2)
+                                }
+                                val extra = if (item.type == "Series" && d.seasons.isNotEmpty()) "${d.seasons.size} Seasons" else null
+                                Text(listOfNotNull(HomeComposer.metaLine(item), extra).joinToString(" · ").uppercase(), style = Tokens.Meta, color = Tokens.Text2)
+                                item.overview?.let { Text(it, style = Tokens.Body, color = Tokens.Text2, maxLines = 4, overflow = TextOverflow.Ellipsis) }
+                                Row(
+                                    horizontalArrangement = Arrangement.spacedBy(10.dp),
+                                    modifier = Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
+                                ) {
+                                    Pill(if (item.progress > 0f) "Resume" else "Play", Icons.Filled.PlayArrow, { nav.play(item) }, Modifier.focusRequester(play), primary = true, focusKey = "play")
+                                    if (item.progress > 0f && item.type != "Series") {
+                                        Pill("Start over", Icons.Filled.Replay, { nav.push(Route.Player(item, startOver = true)) }, focusKey = "restart")
+                                    }
+                                    Pill(if (item.userData.played) "Watched" else "Mark as Watched", Icons.Filled.Check, vm::togglePlayed, focusKey = "played")
+                                    Pill("Favorite", if (item.userData.isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, vm::toggleFavorite, focusKey = "favorite")
+                                }
                             }
                         }
                     }
-                }
-                if (item.type == "Series") {
-                    item("seasons") {
-                        LazyRow(
-                            contentPadding = PaddingValues(horizontal = Tokens.SafeX, vertical = 16.dp),
-                            horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        ) {
-                            items(d.seasons, key = { it.id }) { season ->
-                                Chip(season.name, { vm.selectSeason(season.id) }, selected = season.id == d.seasonId)
+                    if (item.type == "Series") {
+                        item("seasons") {
+                            LazyRow(
+                                contentPadding = PaddingValues(horizontal = Tokens.SafeX, vertical = 16.dp),
+                                horizontalArrangement = Arrangement.spacedBy(8.dp),
+                            ) {
+                                items(d.seasons, key = { it.id }) { season ->
+                                    Chip(season.name, { vm.selectSeason(season.id) }, selected = season.id == d.seasonId)
+                                }
                             }
                         }
+                        val eps = d.seasonEpisodes
+                        if (eps.isEmpty()) item("noeps") { EmptyLine("No episodes in this season.") }
+                        items(eps, key = { "ep-" + it.id }) { ep -> EpisodeRow(ep, nav) }
                     }
-                    val eps = d.seasonEpisodes
-                    if (eps.isEmpty()) item("noeps") { EmptyLine("No episodes in this season.") }
-                    items(eps, key = { "ep-" + it.id }) { ep -> EpisodeRow(ep, nav) }
-                }
-                if (d.similar.isNotEmpty()) {
-                    item("similar") { Rail("More Like This", d.similar) { PosterCard(it, api) { nav.open(it) } } }
+                    if (d.similar.isNotEmpty()) {
+                        item("similar") { Rail("More Like This", d.similar) { PosterCard(it, nav) { nav.open(it) } } }
+                    }
                 }
             }
         }
@@ -211,13 +233,12 @@ fun DetailScreen(nav: Nav, id: String) {
 @Composable
 private fun EpisodeRow(ep: Item, nav: Nav) {
     val compact = LocalConfiguration.current.screenWidthDp < 500
-    Surface(
+    MediaRow(
         onClick = { nav.play(ep) },
+        title = nav to ep,
         modifier = Modifier.padding(horizontal = if (compact) 16.dp else Tokens.SafeX, vertical = 6.dp).fillMaxWidth().rememberFocus(ep.id),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Tokens.Glass),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
-        border = ClickableSurfaceDefaults.border(focusedBorder = Tokens.FocusBorder),
+        background = Color.Transparent,
+        focused = Tokens.Glass,
     ) {
         Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(if (compact) 120.dp else 176.dp).aspectRatio(16f / 9f)) {

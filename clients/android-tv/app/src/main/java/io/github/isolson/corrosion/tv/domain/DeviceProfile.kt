@@ -26,6 +26,23 @@ object DeviceProfile {
         "opus" to "audio/opus", "vorbis" to "audio/vorbis", "flac" to "audio/flac", "dts" to "audio/vnd.dts",
     )
 
+    /** Surround codecs that commonly play by HDMI passthrough without a local decoder. */
+    val PASSTHROUGH_AUDIO = setOf("ac3", "eac3", "dts")
+
+    /**
+     * True when [codec] has a matching lowercase MIME in [decoderMimes], or is a surround codec
+     * supported via [supportsPassthrough]. Lets callers scan `MediaCodecList` once instead of per codec.
+     */
+    fun isCodecSupported(
+        codec: String,
+        decoderMimes: Set<String>,
+        supportsPassthrough: (codec: String) -> Boolean = { false },
+    ): Boolean {
+        val mime = MIME[codec] ?: return false
+        if (mime in decoderMimes) return true
+        return codec in PASSTHROUGH_AUDIO && supportsPassthrough(codec)
+    }
+
     /** [supports] narrows codecs; [forLive] disables direct play/stream so Jellyfin delivers HLS. */
     fun build(forLive: Boolean = false, supports: (codec: String) -> Boolean = { true }): JsonObject {
         val hlsVideo = HLS_VIDEO.filter(supports).ifEmpty { listOf("h264") }.joinToString(",")

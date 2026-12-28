@@ -26,7 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -52,6 +52,7 @@ import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.viewmodel.compose.viewModel
 import androidx.lifecycle.LifecycleEventObserver
 import androidx.lifecycle.compose.LocalLifecycleOwner
 import androidx.media3.common.MediaItem
@@ -67,10 +68,13 @@ import io.github.isolson.corrosion.tv.domain.GridRow
 import io.github.isolson.corrosion.tv.domain.GuideComposer
 import io.github.isolson.corrosion.tv.domain.GuideFilter
 import io.github.isolson.corrosion.tv.domain.GuideGrid
+import io.github.isolson.corrosion.tv.domain.GuidePreview
+import io.github.isolson.corrosion.tv.domain.GuideRow
 import io.github.isolson.corrosion.tv.domain.GuideSearch
 import io.github.isolson.corrosion.tv.domain.LIVE_MAX_OFFSET_MS
 import io.github.isolson.corrosion.tv.domain.LIVE_TARGET_OFFSET_MS
 import kotlinx.coroutines.flow.Flow
+import kotlinx.coroutines.flow.emptyFlow
 import kotlinx.coroutines.launch
 import java.time.Instant
 import java.time.ZoneId
@@ -99,14 +103,24 @@ fun isGuideSearchKey(e: AKeyEvent): Boolean = e.keyCode == AKeyEvent.KEYCODE_SEA
  * term, then closes the field and returns to the grid.
  */
 @Composable
-fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow<Unit>) {
-    val graph = nav.graph
-    val grid by vm.grid.collectAsState()
+fun GuideGridView(
+    nav: Nav,
+    guideRows: List<GuideRow>,
+    searchKey: Flow<Unit> = emptyFlow(),
+    preview: GuidePreview? = null,
+    initialChannel: String? = null,
+    onCollapse: (() -> Unit)? = null,
+    onPlay: (String) -> Unit,
+) {
+    val vm = viewModel<ProgramGridViewModel>(viewModelStoreOwner = nav.mainOwner) {
+        ProgramGridViewModel(nav.graph.api)
+    }
+    val grid by vm.grid.collectAsStateWithLifecycle()
     val now by tickingNow(30_000)
     var savedStart by rememberSaveable { mutableStateOf(GuideGrid.slotStart(Instant.now()).epochSecond) }
     val windowStart = maxOf(Instant.ofEpochSecond(savedStart), GuideGrid.slotStart(now))
     val windowEnd = windowStart.plusSeconds(VISIBLE_SLOTS * GuideGrid.SLOT_SECONDS)
-    val channels = remember(ui.rows) { ui.rows.map { it.channel } }
+    val channels = remember(guideRows) { guideRows.map { it.channel } }
     val allRows = remember(channels, grid.programs, windowStart) { GuideGrid.rows(channels, grid.programs, windowStart, windowEnd) }
     // Group pills and search narrow the grid in place; the preview and the programme info keep the focused channel.
     var pickedGroup by rememberSaveable { mutableStateOf<String?>(null) }
@@ -117,10 +131,10 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
         searchOpen = s.open
         searchTerm = s.term
     }
-    val groups = remember(ui.rows) { GuideFilter.groups(ui.rows) }
+    val groups = remember(guideRows) { GuideFilter.groups(guideRows) }
     val group = GuideFilter.selectedGroup(pickedGroup, groups)
-    val shownIds = remember(ui.rows, group, search.term) {
-        GuideFilter.filter(ui.rows, group, search.term).mapTo(HashSet()) { it.channel.id }
+    val shownIds = remember(guideRows, group, search.term) {
+        GuideFilter.filter(guideRows, group, search.term).mapTo(HashSet()) { it.channel.id }
     }
     val rows = remember(allRows, shownIds) { allRows.filter { it.channel.id in shownIds } }
     var selectedChannel by remember { mutableStateOf<String?>(null) }
@@ -129,8 +143,8 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
     var refocus by remember { mutableStateOf<Pair<String, Instant>?>(null) }
 
     // Every guide refresh (60 s) and every page re-checks coverage; programmes refetch after 5 min.
-    LaunchedEffect(windowStart, ui.now) { vm.ensureGrid(windowStart, windowEnd) }
-    PreviewLifecycle(nav, vm) { selectedChannel }
+    LaunchedEffect(windowStart, now.epochSecond / 60) { vm.ensureGrid(windowStart, windowEnd) }
+    if (preview != null) PreviewLifecycle(nav, preview) { selectedChannel }
 
     fun page(row: GridRow, forward: Boolean) {
         val edge = if (forward) windowEnd else windowStart.minusSeconds(1)
@@ -140,28 +154,20 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
         refocus = row.channel.id to edge
     }
 
-    fun play(channel: Item) {
-        graph.appScope.launch {
-            val p = vm.preview
-            // Full screen takes over the preview's open stream when it already shows this channel.
-            val handed = if (p.ui.value.tune?.channelId == channel.id) p.handOff() else null
-            if (handed == null) p.stop()
-            nav.push(Route.LivePlayer(channel.id, handed))
-        }
-    }
-
     fun choose(cell: GridCell, row: GridRow) {
         val program = cell.program
         val start = GuideComposer.instant(program?.startDate)
         if (program != null && start != null && start > Instant.now()) {
             nav.toast("${program.name} starts at ${timeOf(program.startDate)}.")
         } else {
-            play(row.channel)
+            onPlay(row.channel.id)
         }
     }
 
-    val selectionRow = allRows.firstOrNull { it.channel.id == selectedChannel }
+    val allRowById = remember(allRows) { allRows.associateBy { it.channel.id } }
+    val selectionRow = selectedChannel?.let { allRowById[it] }
     val selection = selectionRow?.let { r -> r to (r.cells.firstOrNull { it.id == selectedCell } ?: GuideGrid.cell(r, now)) }
+    val canPageBack = windowStart > GuideGrid.slotStart(now)
 
     val fieldFocus = remember { FocusRequester() }
     val pillFocus = remember { FocusRequester() }
@@ -175,7 +181,11 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
     }
     LaunchedEffect(searchKey) { searchKey.collect { searchOpen = true } }
 
-    val listState = rememberLazyListState()
+    // Focus the channel column, which stays attached as empty cells fill with programme data.
+    val start = remember { initialChannel?.let { id -> rows.indexOfFirst { it.channel.id == id }.coerceAtLeast(0) } }
+    val firstChannel = remember { start?.let { rows.getOrNull(it)?.channel?.id } }
+    val listState = rememberLazyListState(start ?: 0)
+    val firstFocus = if (firstChannel != null) initialFocus() else null
     val scope = rememberCoroutineScope()
 
     /** Hands focus back to the grid: the focused channel if still shown, else the first row. */
@@ -195,8 +205,17 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
             // Back belongs to the search while it shows. Acting on key-up, as the player overlays do,
             // keeps Compose from spending the press on moving focus.
             .onPreviewKeyEvent { e ->
+                if (initialChannel != null && isGuideSearchKey(e.nativeKeyEvent) && (!searchOpen || e.type == KeyEventType.KeyUp)) {
+                    if (e.type == KeyEventType.KeyDown) searchOpen = true
+                    return@onPreviewKeyEvent true
+                }
                 if (e.nativeKeyEvent.keyCode != AKeyEvent.KEYCODE_BACK) return@onPreviewKeyEvent false
-                val next = search.back() ?: return@onPreviewKeyEvent false
+                val next = search.back()
+                if (next == null) {
+                    if (onCollapse == null) return@onPreviewKeyEvent false
+                    if (e.type == KeyEventType.KeyUp) onCollapse()
+                    return@onPreviewKeyEvent true
+                }
                 if (e.type == KeyEventType.KeyUp) {
                     // Closing the focused field hands focus to the grid; clearing from the grid leaves focus put.
                     if (search.open && !next.shown) toGrid()
@@ -207,7 +226,7 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
         verticalArrangement = Arrangement.spacedBy(10.dp),
     ) {
         Row(Modifier.fillMaxWidth().height(170.dp), horizontalArrangement = Arrangement.spacedBy(24.dp)) {
-            PreviewPane(nav, vm, selectionRow?.channel)
+            if (preview != null) PreviewPane(nav, preview, selectionRow?.channel)
             Column(Modifier.weight(1f).fillMaxHeight(), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 val bar = groups.isNotEmpty() || search.shown
                 SelectionInfo(selection, now, Modifier.weight(1f), compact = bar)
@@ -242,18 +261,19 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
                         val top = row.channel.id == rows.first().channel.id
                         GridRowView(
                             nav = nav,
+                            channelFocus = if (firstFocus != null && row.channel.id == firstChannel) Modifier.focusRequester(firstFocus) else Modifier,
                             row = row,
                             perMinute = perMinute,
                             now = now,
                             windowStart = windowStart,
                             windowEnd = windowEnd,
-                            canPageBack = windowStart > GuideGrid.slotStart(Instant.now()),
+                            canPageBack = canPageBack,
                             refocus = refocus,
                             onRefocused = { refocus = null },
                             onFocusCell = { cell ->
                                 selectedChannel = row.channel.id
                                 selectedCell = cell?.id
-                                vm.preview.focus(row.channel.id)
+                                preview?.focus(row.channel.id)
                             },
                             onPage = { forward -> page(row, forward) },
                             // Up from the top row: the shown search field, else the selected pill, else (no pills) open the search.
@@ -269,7 +289,7 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
                                     }
                                 }
                             },
-                            onChannel = { play(row.channel) },
+                            onChannel = { onPlay(row.channel.id) },
                             onCell = { choose(it, row) },
                         )
                     }
@@ -288,14 +308,14 @@ fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow
 
 /** Stops the preview (closing its lease) when the guide leaves or the app goes to the background. */
 @Composable
-private fun PreviewLifecycle(nav: Nav, vm: LiveGuideViewModel, focused: () -> String?) {
+private fun PreviewLifecycle(nav: Nav, preview: GuidePreview, focused: () -> String?) {
     val owner = LocalLifecycleOwner.current
-    val stop = { nav.graph.appScope.launch { vm.preview.stop() }; Unit }
+    val stop = { nav.graph.appScope.launch { preview.stop() }; Unit }
     DisposableEffect(owner) {
         val obs = LifecycleEventObserver { _, e ->
             when (e) {
                 Lifecycle.Event.ON_STOP -> stop()
-                Lifecycle.Event.ON_START -> focused()?.let(vm.preview::focus)
+                Lifecycle.Event.ON_START -> focused()?.let(preview::focus)
                 else -> Unit
             }
         }
@@ -309,11 +329,11 @@ private fun PreviewLifecycle(nav: Nav, vm: LiveGuideViewModel, focused: () -> St
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun PreviewPane(nav: Nav, vm: LiveGuideViewModel, channel: Item?) {
+private fun PreviewPane(nav: Nav, preview: GuidePreview, channel: Item?) {
     val context = LocalContext.current
-    val headers = nav.graph.client.anonymousHeaders()
-    val state by vm.preview.ui.collectAsState()
-    val player = remember { buildLivePlayer(context, headers).apply { volume = 0f; playWhenReady = true } }
+    val headers = remember(nav.graph.client) { nav.graph.client.anonymousHeaders() }
+    val state by preview.ui.collectAsStateWithLifecycle()
+    val player = remember { buildLivePlayer(context, nav.graph.memory, headers, preview = true).apply { playWhenReady = true } }
     DisposableEffect(player) { onDispose { player.release() } }
     LaunchedEffect(state.tune?.url) {
         val url = state.tune?.url
@@ -443,6 +463,7 @@ private fun TimeHeader(windowStart: Instant, perMinute: Dp) {
 @Composable
 private fun GridRowView(
     nav: Nav,
+    channelFocus: Modifier,
     row: GridRow,
     perMinute: Dp,
     now: Instant,
@@ -465,7 +486,7 @@ private fun GridRowView(
         GridBlock(
             onClick = onChannel,
             live = false,
-            modifier = Modifier.width(ChannelColumn).fillMaxHeight()
+            modifier = channelFocus.width(ChannelColumn).fillMaxHeight()
                 .rememberFocus("grid-ch-${row.channel.id}")
                 .onFocusChanged { if (it.isFocused) onFocusCell(null) }
                 .then(up),
@@ -512,7 +533,9 @@ private fun GridRowView(
                             (if (cell.continued) "‹ " else "") + (cell.program?.name ?: "No information"),
                             style = Tokens.Label, maxLines = 1, overflow = TextOverflow.Ellipsis,
                         )
-                        cell.program?.startDate?.let { Text(timeOf(it), style = Tokens.Caption, maxLines = 1) }
+                        cell.program?.startDate?.let { startStr ->
+                            Text(remember(startStr) { timeOf(startStr) }, style = Tokens.Caption, maxLines = 1)
+                        }
                     }
                 }
             }

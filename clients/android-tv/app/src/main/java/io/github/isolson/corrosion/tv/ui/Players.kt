@@ -90,14 +90,13 @@ internal fun buildPlayer(context: Context, memory: PlaybackMemory, headers: Map<
         )
         .build()
         .apply {
-            if (BuildConfig.BUILD_TYPE == "benchmark") addAnalyticsListener(PlaybackMetrics("vod"))
+            if (BuildConfig.BUILD_TYPE == "benchmark") addAnalyticsListener(PlaybackMetrics("vod", playWhenReady))
         }
 }
 
 /**
- * Low-latency Live TV ExoPlayer tuned for fast TTFF and rapid channel zapping:
- * starts playback at 750 ms of buffered HLS instead of Media3's 2,500 ms default, caps RAM buffer at 15 s,
- * and sends the anonymous MediaBrowser client header on every HLS request.
+ * Give a cold HLS playlist room to publish a second short segment before playback.
+ * Media3 can shorten the startup threshold near the live edge. Preview keeps a smaller queue.
  */
 @OptIn(UnstableApi::class)
 internal fun buildLivePlayer(context: Context, memory: PlaybackMemory, headers: Map<String, String>, preview: Boolean = false): ExoPlayer {
@@ -105,7 +104,7 @@ internal fun buildLivePlayer(context: Context, memory: PlaybackMemory, headers: 
         .setBufferDurationsMs(
             /* minBufferMs = */ 4_000,
             /* maxBufferMs = */ if (preview) 6_000 else 15_000,
-            /* bufferForPlaybackMs = */ 750,
+            /* bufferForPlaybackMs = */ 1_500,
             /* bufferForPlaybackAfterRebufferMs = */ 1_500,
         )
         .apply { memory.targetBytes(live = true, preview = preview)?.let { setTargetBufferBytes(it) } }
@@ -126,7 +125,7 @@ internal fun buildLivePlayer(context: Context, memory: PlaybackMemory, headers: 
         .build()
         .apply {
             if (BuildConfig.BUILD_TYPE == "benchmark") {
-                addAnalyticsListener(PlaybackMetrics(if (preview) "preview" else "live"))
+                addAnalyticsListener(PlaybackMetrics(if (preview) "preview" else "live", playWhenReady))
             }
             // The guide hands off the lease, never this player. Skip unused decoders before prepare.
             if (preview) {

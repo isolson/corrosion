@@ -72,6 +72,7 @@ import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -141,7 +142,6 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
     var drawer by remember { mutableStateOf(false) }
     var strip by remember { mutableStateOf(false) }
     var selectDown by remember { mutableStateOf(false) }
-    var longPress by remember { mutableStateOf(false) }
     var activity by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var hud by remember { mutableStateOf(true) }
     var banner by remember { mutableStateOf(false) }
@@ -328,6 +328,14 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
 
     when (posture) {
         DevicePosture.Normal -> {
+            val scope = rememberCoroutineScope()
+            val order = remember(allRows) { allRows.map { it.channel.id } }
+            val picker = remember(vm, scope) { ChannelPicker(scope, vm::select) }
+            ExitOnStop { picker.cancel() }
+            LaunchedEffect(order) {
+                if (picker.target?.let { it !in order } == true || order.size < 2) picker.cancel()
+            }
+            BackHandler(picker.target != null, onBack = picker::cancel)
             Box(
                 Modifier.fillMaxSize().background(Color.Black)
                     .focusRequester(focus)
@@ -336,32 +344,46 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                         val code = e.nativeKeyEvent.keyCode
                         if (code == AKeyEvent.KEYCODE_DPAD_CENTER || code == AKeyEvent.KEYCODE_ENTER) {
                             if (e.type == KeyEventType.KeyDown) {
-                                selectDown = true
-                                longPress = e.nativeKeyEvent.repeatCount > 0
+                                if (e.nativeKeyEvent.repeatCount == 0) {
+                                    selectDown = picker.target == null
+                                    if (!selectDown) picker.commit()
+                                } else if (selectDown) {
+                                    selectDown = false
+                                    drawer = true
+                                }
                             } else if (e.type == KeyEventType.KeyUp && selectDown) {
                                 selectDown = false
-                                if (longPress) drawer = true else togglePlayPause()
+                                togglePlayPause()
                             }
                             activity = System.currentTimeMillis()
                             return@onPreviewKeyEvent true
                         }
                         if (e.type != KeyEventType.KeyDown) return@onPreviewKeyEvent false
                         activity = System.currentTimeMillis()
-                        when (code) {
-                            AKeyEvent.KEYCODE_DPAD_UP, AKeyEvent.KEYCODE_CHANNEL_UP -> { vm.zap(1); true }
-                            AKeyEvent.KEYCODE_DPAD_DOWN, AKeyEvent.KEYCODE_CHANNEL_DOWN -> { vm.zap(-1); true }
-                            AKeyEvent.KEYCODE_DPAD_LEFT, AKeyEvent.KEYCODE_LAST_CHANNEL -> { vm.lastChannel(); true }
-                            AKeyEvent.KEYCODE_DPAD_RIGHT -> { if (ui.error == null && allRows.isNotEmpty()) strip = true; true }
-                            AKeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { player.seekToDefaultPosition(); player.play(); true }
-                            AKeyEvent.KEYCODE_GUIDE, AKeyEvent.KEYCODE_MENU -> { drawer = true; true }
-                            else -> false
+                        if (code == AKeyEvent.KEYCODE_DPAD_UP || code == AKeyEvent.KEYCODE_DPAD_DOWN) {
+                            picker.step(ui.channelId, order, if (code == AKeyEvent.KEYCODE_DPAD_UP) 1 else -1)
+                            return@onPreviewKeyEvent true
                         }
+                        when (code) {
+                            AKeyEvent.KEYCODE_CHANNEL_UP -> vm.zap(1)
+                            AKeyEvent.KEYCODE_CHANNEL_DOWN -> vm.zap(-1)
+                            AKeyEvent.KEYCODE_DPAD_LEFT, AKeyEvent.KEYCODE_LAST_CHANNEL -> vm.lastChannel()
+                            AKeyEvent.KEYCODE_DPAD_RIGHT -> if (allRows.isNotEmpty()) strip = true
+                            AKeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> goLive()
+                            AKeyEvent.KEYCODE_GUIDE, AKeyEvent.KEYCODE_MENU -> drawer = true
+                            else -> return@onPreviewKeyEvent false
+                        }
+                        picker.cancel()
+                        true
                     }
                     .focusable(),
             ) {
                 videoSurface(Modifier.fillMaxSize())
                 val row = ui.row
-                AnimatedVisibility(!strip && (hud || banner || ui.error != null), enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomStart)) {
+                picker.target?.let { id ->
+                    ChannelPickerPanel(allRows, id, Modifier.align(Alignment.CenterStart))
+                }
+                AnimatedVisibility(!strip && picker.target == null && (hud || banner || ui.error != null), enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.BottomStart)) {
                     LiveHud(nav, row, ui.error)
                 }
                 AnimatedVisibility(
@@ -991,6 +1013,39 @@ private fun GuideDrawer(nav: Nav, rows: List<GuideRow>, current: String, onPick:
         items(rows, key = { it.channel.id }, contentType = { "drawer-channel" }) { row ->
             Box(if (row.channel.id == current) Modifier.focusRequester(first) else Modifier) {
                 ChannelRow(row, api, now) { onPick(row.channel.id) }
+            }
+        }
+    }
+}
+
+/** Higher channel numbers appear above the selection, matching Channel Up on a TV remote. */
+@Composable
+private fun ChannelPickerPanel(rows: List<GuideRow>, target: String, modifier: Modifier) {
+    val index = rows.indexOfFirst { it.channel.id == target }
+    if (index < 0) return
+    Column(
+        modifier.padding(start = Tokens.SafeX).width(280.dp)
+            .background(Tokens.Surface.copy(alpha = .95f), Tokens.CardShape).padding(8.dp),
+        verticalArrangement = Arrangement.spacedBy(4.dp),
+    ) {
+        for (offset in 1 downTo -1) {
+            val row = rows[Math.floorMod(index + offset, rows.size)]
+            val selected = offset == 0
+            if (!selected && (rows.size == 1 || (rows.size == 2 && offset < 0))) continue
+            Column(
+                Modifier.fillMaxWidth()
+                    .background(if (selected) Tokens.Accent else Color.Transparent, Tokens.CardShape)
+                    .padding(12.dp),
+            ) {
+                Text(
+                    listOfNotNull(row.channel.number, GuideGrid.displayName(row.channel.name)).joinToString("  "),
+                    color = if (selected) Tokens.Ink else Tokens.Text2,
+                    style = Tokens.ShelfTitle, maxLines = 1, overflow = TextOverflow.Ellipsis,
+                )
+                row.now?.name?.let {
+                    Text(it, color = if (selected) Tokens.Ink else Tokens.Text2,
+                        style = Tokens.Body, maxLines = 1, overflow = TextOverflow.Ellipsis)
+                }
             }
         }
     }

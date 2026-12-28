@@ -27,16 +27,16 @@ Use a fresh disposable API 34 phone or Android TV emulator with adb, Python, Car
 
 The test signs in to a temporary loopback server, plays a 720p30 movie and a 360p25 live channel, checks system media controls and verifies lease cleanup. Phones exercise touch and picture-in-picture. TV uses the D-pad and checks the muted guide preview. Clear the test app's data before repeating. For a build predating the media controls, use `--baseline` and lock the phone in landscape before launch.
 
-Compare the same emulator, orientation, host load and build type. SurfaceFlinger reports presented frames and the longest gap. CPU measures the app process as a percentage of one core and excludes system decoders. PSS includes the app's share of shared memory. Emulator measurements cannot establish hardware codec support or performance on a physical device.
+Compare the same emulator, orientation, host load and build type. SurfaceFlinger reports presented frames and the longest gap. The input-to-frame estimate includes server tuning, polling and adb overhead. CPU measures the app process as a percentage of one core and excludes system decoders. PSS includes the app's share of shared memory. Emulator measurements cannot establish hardware codec support or performance on a physical device.
 
-Add `--diagnostics` for a second sustained playback sample, guest codec and compositor CPU, UI frame stats and a memory breakdown. Benchmark builds also report numeric Media3 decoder totals for each session and buffering intervals. These include startup and playback transitions. Regular debug and release builds omit the listener.
+Add `--diagnostics` for a second sustained playback sample, guest codec and compositor CPU, UI frame stats and a memory breakdown at Home and during playback. Benchmark builds also report the time from initial buffering to the first rendered frame, rebuffer intervals and decoder totals for each session. Decoder totals include startup and playback transitions. Regular debug and release builds omit the listener.
 
 ## Run on a device
 
 ```bash
 adb connect <tv-ip>:5555          # enable Developer options > Network debugging on the TV
 adb install -r app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -n io.github.isolson.corrosion.tv/.MainActivity
+adb shell am start -n io.github.isolson.corrosion.tv/.TvActivity
 ```
 
 The app shows in the Android TV launcher row as "Corrosion" (Leanback banner).
@@ -70,7 +70,7 @@ Guide: a time grid with a muted live preview. The preview tunes the focused chan
 
 Above the grid sit only the preview, the focused programme and, under it, the group pills from the M3U `group-title` (shown with two or more groups, All first). Up from the top row moves to the selected pill. The Search key, `/` on a keyboard or Up from the pills opens a search field in the pills row; without pills, Up from the top row opens it; typing filters the grid by channel and show. Back clears the term, then closes the field and returns to the grid. Admins refresh channels from the web Admin portal.
 
-Live player: D-pad Up / Channel Up = next channel, Down / Channel Down = previous (both wrap). Left or the Last Channel key returns to the previous channel. Right opens the channel strip along the bottom; Select tunes. Select plays or pauses. Hold Select or press Guide or Menu to open the guide drawer. Fast Forward returns to the live edge. Back closes the strip or drawer, then the player.
+In the live player, press D-pad Up or Down to show the current channel and its neighbors. Press again to browse, then Select to tune or wait 1.2 seconds. Back cancels. Channel Up and Down switch immediately. Up goes to the higher channel number and both directions wrap. Left or the Last Channel key returns to the previous channel. Right opens the channel strip along the bottom; Select tunes. Select plays or pauses. Hold Select or press Guide or Menu to open the guide drawer. Fast Forward returns to the live edge. Back closes the strip or drawer, then the player.
 
 VOD player: the title, episode or year, and description show with the controls. The CC button lists available subtitle tracks. Press Menu or press Up with the controls hidden to open Options.
 

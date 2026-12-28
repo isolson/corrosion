@@ -130,7 +130,7 @@ internal fun PlaybackOptions(
                 item { Choice("Close", modifier = Modifier.focusRequester(first), choose = onDismiss) }
                 if (variants.size > 1) {
                     item { Heading("Quality") }
-                    items(variants) { variant ->
+                    itemsIndexed(variants, key = { i, _ -> "quality-$i" }, contentType = { _, _ -> "choice" }) { _, variant ->
                         Choice(variant.label, variant.id == activeId) {
                             if (variant.id != activeId) onVariant(variant)
                             onDismiss()
@@ -145,7 +145,7 @@ internal fun PlaybackOptions(
                             onDismiss()
                         }
                     }
-                    items(captions) { choice ->
+                    itemsIndexed(captions, key = { i, _ -> "captions-$i" }, contentType = { _, _ -> "choice" }) { _, choice ->
                         Choice(choice.label, choice.group.isTrackSelected(choice.index)) {
                             player.selectTrack(C.TRACK_TYPE_TEXT, choice)
                             onDismiss()
@@ -154,7 +154,7 @@ internal fun PlaybackOptions(
                 }
                 if (audio.size > 1) {
                     item { Heading("Audio") }
-                    items(audio) { choice ->
+                    itemsIndexed(audio, key = { i, _ -> "audio-$i" }, contentType = { _, _ -> "choice" }) { _, choice ->
                         Choice(choice.label, choice.group.isTrackSelected(choice.index)) {
                             player.selectTrack(C.TRACK_TYPE_AUDIO, choice)
                             onDismiss()
@@ -162,7 +162,10 @@ internal fun PlaybackOptions(
                     }
                 }
                 item { Heading("Playback speed") }
-                items(listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f)) { speed ->
+                items(
+                    listOf(0.5f, 0.75f, 1f, 1.25f, 1.5f, 2f),
+                    key = { "speed-$it" }, contentType = { "choice" },
+                ) { speed ->
                     Choice(if (speed == 1f) "Normal" else "$speed×", player.playbackParameters.speed == speed) {
                         player.setPlaybackSpeed(speed)
                         onDismiss()

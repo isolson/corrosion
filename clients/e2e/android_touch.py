@@ -32,12 +32,14 @@ class Emulator:
     def key(self, *codes):
         self.shell("input keyevent " + " ".join(str(c) for c in codes))
 
-    def launch(self):
+    def launch(self, baseline=False):
         category = "LEANBACK_LAUNCHER" if self.tv else "LAUNCHER"
         intent = f"-a android.intent.action.MAIN -c android.intent.category.{category}"
         component = self.shell(f"pm resolve-activity --brief {intent} -p {PACKAGE}").strip().splitlines()[-1]
         if component not in (PACKAGE + "/.MainActivity", PACKAGE + "/.TvActivity"):
             raise RuntimeError(f"could not resolve the {category} activity")
+        if self.tv and not baseline and component != PACKAGE + "/.TvActivity":
+            raise RuntimeError("TV launcher must resolve the non-PiP activity")
         result = self.shell(f"am start -W {intent} -f 0x10200000 -n {component}")
         if "Error:" in result:
             raise RuntimeError(f"could not start the {category} activity")
@@ -60,7 +62,9 @@ class Emulator:
     def tap(self, pattern):
         bounds = self.find(pattern).get("bounds")
         left, top, right, bottom = map(int, re.findall(r"\d+", bounds))
+        start = time.monotonic()
         self.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
+        return start
 
     def frames(self):
         layers = self.shell("dumpsys SurfaceFlinger --list").splitlines()
@@ -99,10 +103,7 @@ class Emulator:
         usage = [f"{key.split('(')[-1]}={(end_cpu[key] - start_cpu[key]) / elapsed:.0%}"
                  for key in start_cpu.keys() & end_cpu.keys()]
         print(f"{label} guest CPU: " + ", ".join(sorted(usage)), flush=True)
-        for name in ("Java Heap", "Native Heap", "Code", "Stack", "Graphics", "Private Other", "System"):
-            match = re.search(rf"^\s*{name}:\s+(\d+)", memory, re.MULTILINE)
-            if match:
-                print(f"{label} {name}: {int(match[1]) / 1024:.1f} MiB", flush=True)
+        self.report_memory(label, memory)
         gfx = self.shell(f"dumpsys gfxinfo {PACKAGE}")
         summary = re.findall(r"^(?:Total frames rendered|Janky frames|90th percentile): [0-9.()% ms]+$", gfx, re.MULTILINE)
         # Android emits a sentinel percentile even when no app UI frames were drawn.
@@ -110,22 +111,33 @@ class Emulator:
             summary = summary[:1]
         print(f"{label} UI since reset: " + ", ".join(summary[:3]), flush=True)
 
+    @staticmethod
+    def report_memory(label, memory):
+        for name in ("Java Heap", "Native Heap", "Code", "Stack", "Graphics", "Private Other", "System"):
+            match = re.search(rf"^\s*{name}:\s+(\d+)", memory, re.MULTILINE)
+            if match:
+                print(f"{label} {name}: {int(match[1]) / 1024:.1f} MiB", flush=True)
+
     def report_decoder(self):
         # Limit output to the numeric summary emitted by benchmark builds in this app process.
         pid = int(self.shell(f"pidof {PACKAGE}").strip())
         lines = self.shell(f"logcat -d -v raw -T {self.started}.000 --pid={pid} -s CorrosionFrames:I")
         for line in lines.splitlines():
-            if re.fullmatch(r"(vod|preview|live) (rebufferMs=\d+|rendered=\d+ dropped=\d+ maxConsecutiveDrops=\d+)", line):
+            if re.fullmatch(r"(vod|preview|live) (firstFrameMs=\d+|rebufferMs=\d+|rendered=\d+ dropped=\d+ maxConsecutiveDrops=\d+)", line):
                 print("Media3 session " + line, flush=True)
 
-    def sample(self, label, seconds=4):
+    def sample(self, label, seconds=4, requested=None):
         # A paused or stale layer retains its last buffer history. Wait for actual presentation
         # before measuring steady playback. Poll inside SurfaceFlinger's 128-frame history.
         last = (self.frames() or [0])[-1]
         start = time.monotonic()
         while time.monotonic() - start < 45:
-            time.sleep(0.5)
+            time.sleep(0.1 if requested is not None else 0.5)
             warmup = [t for t in self.frames() if t > last]
+            if requested is not None and len(warmup) >= 3:
+                latency = (time.monotonic() - requested) * 1000
+                print(f"{label} input to three fresh frames: {latency:.0f} ms", flush=True)
+                requested = None
             if len(warmup) >= 15 and warmup[-1] - warmup[0] >= 2_000_000_000:
                 break
         else:
@@ -165,11 +177,13 @@ class Emulator:
         return any(PACKAGE in line and "mode=pinned" in line.lower()
                    for line in self.shell("dumpsys activity activities").splitlines())
 
-    def session(self, state):
+    def session(self, state, title=None):
         # Never print player metadata or URIs.
         dump = self.shell("dumpsys media_session")
         for part in dump.split("package=")[1:]:
-            if part.startswith(PACKAGE) and re.search(r"state=PlaybackState \{state=" + "(?:" + state + ")", part):
+            if not part.startswith(PACKAGE) or (title and title not in part):
+                continue
+            if re.search(r"state=PlaybackState \{state=" + "(?:" + state + ")", part):
                 return True
         return False
 
@@ -205,6 +219,20 @@ class Emulator:
         self.sample(label + " restored")
         if self.session_count() != 1:
             raise RuntimeError("PiP restore must retain a single media session")
+        if used:
+            # A paused window can also be expanded before pressing Play.
+            self.key(3)
+            harness.wait_for(self.pinned, 15, "second phone PiP")
+            self.key(127)
+            harness.wait_for(lambda: used() == 0, 15, "suspend before expanding")
+            self.launch()
+            harness.wait_for(lambda: not self.pinned(), 15, "expand paused PiP")
+            self.find("Resume live TV")
+            if used() != 0 or self.session_count() != 1:
+                raise RuntimeError("expanding paused PiP must stay paused with one session")
+            self.tap("Resume live TV")
+            harness.wait_for(lambda: used() == 1, 15, "resume after expanding")
+            self.sample(label + " resumed full screen")
 
 
 def run(device, state, baseline):
@@ -216,7 +244,7 @@ def run(device, state, baseline):
         return json.loads(data)["Used"]
 
     remote = baseline or device.tv
-    device.launch()
+    device.launch(baseline)
     field = "Server, e.g. tv.example.com"
     landscape = not device.tv and "lock 1" in device.shell("wm user-rotation")
     if remote or landscape:
@@ -243,12 +271,16 @@ def run(device, state, baseline):
                                    {"Cookie": state["cookie"]})
     if status != 200:
         raise RuntimeError(f"Quick Connect authorization returned {status}")
+    if device.diagnostics:
+        device.find("Play")
+        device.report_memory("Home", device.shell(f"dumpsys meminfo {PACKAGE}"))
     if remote:
         device.find("Play")
+        requested = time.monotonic()
         device.key(23)
     else:
-        device.tap("Play")
-    device.sample("VOD", 12)
+        requested = device.tap("Play")
+    device.sample("VOD", 12, requested)
     if device.diagnostics:
         device.sample("VOD sustained", 12)
     if not baseline:
@@ -267,15 +299,17 @@ def run(device, state, baseline):
     if remote:
         device.key(19, 22, 22, 23)
         device.find("News")
+        requested = time.monotonic()
         device.key(20)
-        device.sample("Guide preview", 8)
+        device.sample("Guide preview", 8, requested)
         if device.session_count() or used() != 1:
             raise RuntimeError("expected one muted preview lease without a media session")
+        requested = time.monotonic()
         device.key(23)
     else:
         device.tap("Live TV")
-        device.tap("News")
-    device.sample("Live TV", 10)
+        requested = device.tap("News")
+    device.sample("Live TV", 10, requested)
     if device.diagnostics:
         device.sample("Live TV sustained", 10)
     if used() != 1:
@@ -287,6 +321,20 @@ def run(device, state, baseline):
             harness.wait_for(lambda: device.session("2|PAUSED"), 15, "TV center pause")
             device.key(23)
             harness.wait_for(lambda: device.session("3|PLAYING"), 15, "TV center resume")
+            harness.wait_for(lambda: device.session("3|PLAYING", "News"), 10, "news metadata")
+            device.key(19, 19)
+            time.sleep(0.25)
+            device.key(4)
+            time.sleep(1.5)
+            if not device.session("3|PLAYING", "News") or used() != 1:
+                raise RuntimeError("cancelled channel picker changed the stream")
+            device.key(19, 19, 23)
+            harness.wait_for(lambda: device.session("3|PLAYING", "Sports Net"), 15, "picker Select")
+            device.sample("TV channel change")
+            device.key(20, 20)
+            harness.wait_for(lambda: device.session("3|PLAYING", "News"), 15, "picker auto-tune")
+            if used() != 1:
+                raise RuntimeError("channel picker left extra leases")
             device.key(82)
             device.find("Sports Net")
             device.key(4)

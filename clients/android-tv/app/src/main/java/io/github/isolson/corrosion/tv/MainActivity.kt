@@ -11,7 +11,7 @@ import androidx.activity.SystemBarStyle
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
 import androidx.compose.runtime.CompositionLocalProvider
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.lifecycle.Lifecycle
 import androidx.lifecycle.lifecycleScope
@@ -30,10 +30,13 @@ import io.github.isolson.corrosion.tv.ui.CorrosionRoot
 import kotlinx.coroutines.flow.MutableStateFlow
 import kotlinx.coroutines.launch
 
-class MainActivity : ComponentActivity() {
+/** The Leanback launcher never advertises media PiP on TV. */
+class TvActivity : MainActivity()
+
+open class MainActivity : ComponentActivity() {
     private val postureState = MutableStateFlow<DevicePosture>(DevicePosture.Normal)
     private val isTv by lazy {
-        getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
+        this is TvActivity || getSystemService(UiModeManager::class.java)?.currentModeType == Configuration.UI_MODE_TYPE_TELEVISION ||
             (resources.configuration.uiMode and Configuration.UI_MODE_TYPE_MASK) == Configuration.UI_MODE_TYPE_TELEVISION
     }
     private val hasTouchscreen by lazy { packageManager.hasSystemFeature(PackageManager.FEATURE_TOUCHSCREEN) }
@@ -63,7 +66,7 @@ class MainActivity : ComponentActivity() {
         }
 
         setContent {
-            val posture by postureState.collectAsState()
+            val posture by postureState.collectAsStateWithLifecycle()
             CompositionLocalProvider(LocalDevicePosture provides posture) {
                 CorrosionRoot(graph)
             }

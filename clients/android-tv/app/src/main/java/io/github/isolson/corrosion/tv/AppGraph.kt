@@ -1,5 +1,6 @@
 package io.github.isolson.corrosion.tv
 
+import android.app.ActivityManager
 import android.content.Context
 import android.media.MediaCodecList
 import android.os.Build
@@ -22,6 +23,7 @@ import io.github.isolson.corrosion.tv.data.defaultHttpClient
 import io.github.isolson.corrosion.tv.data.deviceId
 import io.github.isolson.corrosion.tv.domain.DeviceProfile
 import io.github.isolson.corrosion.tv.domain.Playback
+import io.github.isolson.corrosion.tv.domain.PlaybackMemory
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -42,12 +44,15 @@ class AppGraph(private val context: Context) {
     /** Outlives screens, so `/Stopped` and lease closes still send while a screen is torn down. */
     val appScope = CoroutineScope(SupervisorJob() + Dispatchers.Main)
 
-    /**
-     * Tuned Coil ImageLoader sharing our pooled OkHttpClient + sending the anonymous client header:
-     * - 25% of available heap for decoded bitmaps (eliminates re-decode flashes while scrolling rails)
-     * - 200 MB disk cache honoring Corrosion's `immutable` tagged artwork headers
-     * - 150 ms crossfade tuned for 60 fps D-pad scrolling
-     */
+    internal val memory by lazy {
+        val manager = context.getSystemService(ActivityManager::class.java)
+        val info = ActivityManager.MemoryInfo().also(manager::getMemoryInfo)
+        PlaybackMemory(
+            manager.memoryClass,
+            manager.isLowRamDevice || manager.memoryClass <= 128 || info.totalMem <= 2L * 1024 * 1024 * 1024,
+        )
+    }
+
     val imageLoader: ImageLoader by lazy {
         val imageHttp = http.newBuilder()
             .addInterceptor { chain ->
@@ -60,7 +65,7 @@ class AppGraph(private val context: Context) {
             .okHttpClient(imageHttp)
             .memoryCache {
                 MemoryCache.Builder(context)
-                    .maxSizePercent(0.25)
+                    .maxSizePercent(if (memory.constrained) 0.125 else 0.25)
                     .build()
             }
             .diskCache {
@@ -69,7 +74,7 @@ class AppGraph(private val context: Context) {
                     .maxSizeBytes(200L * 1024 * 1024)
                     .build()
             }
-            .crossfade(150)
+            .crossfade(if (memory.constrained) 0 else 150)
             .respectCacheHeaders(true)
             .build()
     }

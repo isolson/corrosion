@@ -77,6 +77,84 @@ class LivePlayerViewModelTest {
         assertEquals("close:Lb", t.events.last { it.startsWith("close:") })
     }
 
+    @Test fun playingStreamRetunesOncePerMinuteAndRetryHonorsLeaseOrder() {
+        val t = FakeTuner()
+        var time = 0L
+        val vm = LivePlayerViewModel(t, { channels }, { emptyList() }, "a", CoroutineScope(Dispatchers.Unconfined), clockMs = { time })
+        vm.playerFailed("url-a", playing = true)
+        assertEquals(listOf("tune:a", "close:La", "closed:La", "tune:a"), t.events)
+        assertEquals(2, vm.ui.value.tuneCount)
+        assertNull(vm.ui.value.error)
+        time = 60_000L
+        vm.playerFailed("url-a", playing = true)
+        assertEquals(3, vm.ui.value.tuneCount)
+        time += 59_999L
+        vm.playerFailed("url-a", playing = true)
+        assertEquals(CHANNEL_UNAVAILABLE, vm.ui.value.error)
+        assertNull(vm.ui.value.url)
+        assertEquals("closed:La", t.events.last())
+        vm.retry()
+        vm.retry()
+        assertEquals(4, vm.ui.value.tuneCount)
+        assertNull(vm.ui.value.error)
+        assertNull(vm.ui.value.lastChannelId)
+    }
+
+    @Test fun pausedStreamNeverRestartsAndNewZapSupersedesPendingRetry() {
+        val t = FakeTuner()
+        val vm = vm(t)
+        vm.playerFailed("url-a", playing = false)
+        assertEquals(listOf("tune:a", "close:La", "closed:La"), t.events)
+        vm.retry()
+        t.closeGate = CompletableDeferred()
+        vm.playerFailed("url-a", playing = true)
+        vm.select("b")
+        t.closeGate!!.complete(Unit)
+        assertEquals("url-b", vm.ui.value.url)
+        assertEquals("tune:b", t.events.last())
+        assertEquals(2, t.events.count { it == "tune:a" })
+    }
+
+    @Test fun returningToSameChannelRejectsSupersededTune() {
+        val t = FakeTuner()
+        val vm = vm(t)
+        t.closeGate = CompletableDeferred()
+        vm.playerFailed("url-a", playing = true)
+        vm.select("b")
+        vm.select("a")
+        t.closeGate!!.complete(Unit)
+        assertEquals(listOf("tune:a", "close:La", "closed:La", "tune:a"), t.events)
+        assertEquals("url-a", vm.ui.value.url)
+        assertEquals(2, vm.ui.value.tuneCount)
+    }
+
+    @Test fun selectingFailedChannelRetriesWithoutChangingHistory() {
+        val t = FakeTuner()
+        val vm = vm(t)
+        vm.playerFailed("url-a")
+        vm.select("a")
+        assertEquals("url-a", vm.ui.value.url)
+        assertNull(vm.ui.value.error)
+        assertNull(vm.ui.value.lastChannelId)
+    }
+
+    @Test fun pausedPipClosesLeaseAndRetunesOnceOnlyOnResume() {
+        val t = FakeTuner()
+        val vm = vm(t)
+        t.closeGate = CompletableDeferred()
+        vm.suspendPausedStream()
+        vm.suspendPausedStream()
+        assertTrue(vm.ui.value.suspended)
+        assertNull(vm.ui.value.url)
+        vm.resumeSuspendedStream()
+        vm.resumeSuspendedStream()
+        assertEquals(listOf("tune:a", "close:La"), t.events)
+        t.closeGate!!.complete(Unit)
+        assertEquals(listOf("tune:a", "close:La", "closed:La", "tune:a"), t.events)
+        assertEquals("url-a", vm.ui.value.url)
+        assertNull(vm.ui.value.lastChannelId)
+    }
+
     @Test fun zapWrapsAndLastChannel() {
         val t = FakeTuner()
         val vm = vm(t)

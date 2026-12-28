@@ -13,7 +13,7 @@ import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
@@ -75,7 +75,7 @@ class LibraryViewModel(private val api: () -> CorrosionApi, private val type: St
 @Composable
 fun LibraryScreen(nav: Nav, tab: HomeTab) {
     val vm: LibraryViewModel = viewModel(key = "library-$tab") { LibraryViewModel({ nav.graph.api }, tab.itemType) }
-    val ui by vm.ui.collectAsState()
+    val ui by vm.ui.collectAsStateWithLifecycle()
     val api = nav.graph.api
     Column(Modifier.fillMaxSize().padding(top = Tokens.SafeY)) {
         Text("All ${tab.title}", style = Tokens.DetailTitle, color = Tokens.Text, modifier = Modifier.padding(start = Tokens.SafeX))

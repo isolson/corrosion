@@ -1,4 +1,4 @@
-"""Portrait regression check on a fresh Android phone emulator with Corrosion installed."""
+"""UI and playback checks for a disposable API 34 phone or TV emulator."""
 import argparse
 import json
 import re
@@ -13,20 +13,40 @@ import harness
 PACKAGE = "io.github.isolson.corrosion.tv"
 
 
-def main():
-    parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("serial", help="emulator-5554, for example")
-    args = parser.parse_args()
-    if not re.fullmatch(r"emulator-\d+", args.serial):
-        parser.error("use a local emulator")
+class Emulator:
+    def __init__(self, serial):
+        self.serial = serial
+        if not re.fullmatch(r"emulator-\d+", serial) or self.shell("getprop ro.kernel.qemu").strip() != "1":
+            raise ValueError("use a local emulator")
+        self.hz = int(self.shell("getconf CLK_TCK"))
+        self.tv = "android.software.leanback" in self.shell("pm list features")
 
-    def adb(*cmd):
-        return subprocess.check_output(["adb", "-s", args.serial, *cmd], text=True, timeout=60)
+    def adb(self, *cmd):
+        return subprocess.check_output(["adb", "-s", self.serial, *cmd], text=True, timeout=90)
 
-    def find(pattern):
+    def shell(self, cmd):
+        return self.adb("shell", cmd)
+
+    def key(self, *codes):
+        self.shell("input keyevent " + " ".join(str(c) for c in codes))
+
+    def launch(self):
+        category = "LEANBACK_LAUNCHER" if self.tv else "LAUNCHER"
+        intent = f"-a android.intent.action.MAIN -c android.intent.category.{category}"
+        component = self.shell(f"pm resolve-activity --brief {intent} -p {PACKAGE}").strip().splitlines()[-1]
+        if component not in (PACKAGE + "/.MainActivity", PACKAGE + "/.TvActivity"):
+            raise RuntimeError(f"could not resolve the {category} activity")
+        result = self.shell(f"am start -W {intent} -f 0x10200000 -n {component}")
+        if "Error:" in result:
+            raise RuntimeError(f"could not start the {category} activity")
+        timing = re.search(r"TotalTime: (\d+)", result)
+        if timing:
+            print(f"Activity start {timing[1]} ms", flush=True)
+
+    def find(self, pattern):
         # Keep the hierarchy (which includes the temporary code) in memory only.
         for _ in range(8):
-            xml = adb("exec-out", "uiautomator", "dump", "/dev/tty")
+            xml = self.adb("exec-out", "uiautomator", "dump", "/dev/tty")
             if "<hierarchy" in xml and "</hierarchy>" in xml:
                 root = ET.fromstring(xml[xml.index("<hierarchy"):xml.index("</hierarchy>") + 12])
                 for node in root.iter("node"):
@@ -35,44 +55,212 @@ def main():
             time.sleep(1)
         raise RuntimeError(f"missing UI element matching {pattern}")
 
-    def tap(pattern):
-        bounds = find(pattern).get("bounds")
+    def tap(self, pattern):
+        bounds = self.find(pattern).get("bounds")
         left, top, right, bottom = map(int, re.findall(r"\d+", bounds))
-        adb("shell", "input", "tap", str((left + right) // 2), str((top + bottom) // 2))
+        self.shell(f"input tap {(left + right) // 2} {(top + bottom) // 2}")
 
-    def presented_frames():
-        layers = adb("shell", "dumpsys SurfaceFlinger --list").splitlines()
+    def frames(self):
+        layers = self.shell("dumpsys SurfaceFlinger --list").splitlines()
         for layer in layers:
             if f"SurfaceView[{PACKAGE}/" not in layer or "(BLAST)" not in layer:
                 continue
-            rows = adb("shell", "dumpsys SurfaceFlinger --latency " + shlex.quote(layer))
+            rows = self.shell("dumpsys SurfaceFlinger --latency " + shlex.quote(layer))
             times = [int(row.split()[1]) for row in rows.splitlines() if len(row.split()) == 3]
-            times = [t for t in times if 0 < t < 2**63 - 1]
-            if len(times) >= 10 and times[-1] > times[0]:
-                fps = (len(times) - 1) * 1e9 / (times[-1] - times[0])
-                print(f"Live TV presented {len(times)} frames at {fps:.1f} fps")
+            times = sorted({t for t in times if 0 < t < 2**63 - 1})
+            if times:
+                return times
+        return []
+
+    def cpu_time(self):
+        # /proc field 14 and 15 count app user and system time, excluding system codecs.
+        stat = self.shell(f"cat /proc/$(pidof {PACKAGE})/stat").rsplit(")", 1)[1].split()
+        return (int(stat[11]) + int(stat[12])) / self.hz
+
+    def sample(self, label, seconds=4):
+        # A paused or stale layer retains its last buffer history. Wait for actual presentation
+        # before measuring steady playback. Poll inside SurfaceFlinger's 128-frame history.
+        last = (self.frames() or [0])[-1]
+        start = time.monotonic()
+        while time.monotonic() - start < 45:
+            time.sleep(0.5)
+            warmup = [t for t in self.frames() if t > last]
+            if len(warmup) >= 15 and warmup[-1] - warmup[0] >= 2_000_000_000:
+                break
+        else:
+            raise RuntimeError(f"{label} did not present fresh video frames")
+        gap = max(b - a for a, b in zip(warmup, warmup[1:])) / 1e6
+        print(f"{label} startup: longest gap {gap:.0f} ms", flush=True)
+        times = [warmup[-1]]
+        cpu, wall = self.cpu_time(), time.monotonic()
+        while time.monotonic() - wall < seconds:
+            time.sleep(1)
+            history = self.frames()
+            if history and history[0] > times[-1]:
+                raise RuntimeError(f"{label} lost frame history or replaced its surface")
+            times.extend(t for t in history if t > times[-1])
+        elapsed = time.monotonic() - wall
+        load = (self.cpu_time() - cpu) / elapsed
+        span = (times[-1] - times[0]) / 1e9
+        if len(times) < 10 or span < elapsed - 1.5:
+            raise RuntimeError(f"{label} stopped presenting frames")
+        fps = (len(times) - 1) / span
+        gap = max(b - a for a, b in zip(times, times[1:])) / 1e6
+        memory = self.shell(f"dumpsys meminfo {PACKAGE}")
+        pss = int(re.search(r"TOTAL PSS:\s+(\d+)", memory)[1])
+        print(f"{label}: {len(times)} frames, {fps:.1f} fps, longest gap {gap:.0f} ms, "
+              f"app CPU {load:.0%} of one core, PSS {pss / 1024:.1f} MiB", flush=True)
+
+    def pinned(self):
+        return any(PACKAGE in line and "mode=pinned" in line.lower()
+                   for line in self.shell("dumpsys activity activities").splitlines())
+
+    def session(self, state):
+        # Never print player metadata or URIs.
+        dump = self.shell("dumpsys media_session")
+        for part in dump.split("package=")[1:]:
+            if part.startswith(PACKAGE) and re.search(r"state=PlaybackState \{state=" + "(?:" + state + ")", part):
                 return True
         return False
 
-    with subprocess.Popen([sys.executable, harness.__file__], stdin=subprocess.PIPE,
+    def session_count(self):
+        return self.shell("dumpsys media_session").count("package=" + PACKAGE)
+
+    def transport(self):
+        if self.session_count() != 1:
+            raise RuntimeError("expected a single full-screen media session")
+        harness.wait_for(lambda: self.session("3|PLAYING"), 15, "playing session")
+        self.key(127)
+        harness.wait_for(lambda: self.session("2|PAUSED"), 15, "paused session")
+        self.key(126)
+        harness.wait_for(lambda: self.session("3|PLAYING"), 15, "resumed session")
+
+    def pip(self, label, used=None):
+        self.key(3)
+        harness.wait_for(self.pinned, 15, "phone PiP")
+        self.sample(label + " PiP")
+        if used:
+            if used() != 1:
+                raise RuntimeError("expected one live lease in PiP")
+            self.key(127)
+            harness.wait_for(lambda: self.session("2|PAUSED"), 15, "PiP pause")
+            harness.wait_for(lambda: used() == 0, 15, "paused PiP lease release")
+            if not self.pinned():
+                raise RuntimeError("paused PiP window closed")
+            self.key(126)
+            harness.wait_for(lambda: used() == 1, 15, "PiP resume lease")
+            self.sample(label + " PiP resumed")
+        self.launch()
+        harness.wait_for(lambda: not self.pinned(), 15, "full screen")
+        self.sample(label + " restored")
+        if self.session_count() != 1:
+            raise RuntimeError("PiP restore must retain a single media session")
+
+
+def run(device, state, baseline):
+    def used():
+        status, _, data = harness.request(state["baseURL"], "GET", "/LiveTv/Status",
+                                          headers={"Cookie": state["cookie"]})
+        if status != 200:
+            raise RuntimeError(f"Live TV status returned {status}")
+        return json.loads(data)["Used"]
+
+    remote = baseline or device.tv
+    device.launch()
+    field = "Server, e.g. tv.example.com"
+    landscape = not device.tv and "lock 1" in device.shell("wm user-rotation")
+    if remote or landscape:
+        # A landscape IME can obscure the entire sign-in form.
+        time.sleep(2)
+        if "mInputShown=true" in device.shell("dumpsys input_method"):
+            device.key(4)
+        device.find(field)
+    else:
+        device.tap(field)
+    port = int(state["baseURL"].rsplit(":", 1)[1])
+    address = f"http://10.0.2.2:{port}"
+    device.shell(f"input text {address}")
+    device.find(re.escape(address))
+    device.key(66)
+    if remote:
+        device.find("Get a code")
+        device.key(23)
+    else:
+        device.tap("Get a code")
+    code = device.find(r"\d{6}").get("text")
+    status, _, _ = harness.request(state["baseURL"], "POST", "/QuickConnect/Authorize",
+                                   {"code": code, "user_id": state["adminId"]},
+                                   {"Cookie": state["cookie"]})
+    if status != 200:
+        raise RuntimeError(f"Quick Connect authorization returned {status}")
+    if remote:
+        device.find("Play")
+        device.key(23)
+    else:
+        device.tap("Play")
+    device.sample("VOD", 12)
+    if not baseline:
+        device.transport()
+        if device.tv:
+            device.key(82)
+            device.find("Playback options")
+            device.key(4)
+            time.sleep(0.5)
+        else:
+            device.pip("VOD")
+    device.key(4)
+    device.find("Live TV")
+    if not baseline:
+        harness.wait_for(lambda: device.session_count() == 0, 10, "VOD session release")
+    if remote:
+        device.key(19, 22, 22, 23)
+        device.find("News")
+        device.key(20)
+        device.sample("Guide preview", 8)
+        if device.session_count() or used() != 1:
+            raise RuntimeError("expected one muted preview lease without a media session")
+        device.key(23)
+    else:
+        device.tap("Live TV")
+        device.tap("News")
+    device.sample("Live TV", 10)
+    if used() != 1:
+        raise RuntimeError("expected a single live lease")
+    if not baseline:
+        device.transport()
+        if device.tv:
+            device.key(23)
+            harness.wait_for(lambda: device.session("2|PAUSED"), 15, "TV center pause")
+            device.key(23)
+            harness.wait_for(lambda: device.session("3|PLAYING"), 15, "TV center resume")
+            device.key(82)
+            device.find("Sports Net")
+            device.key(4)
+        else:
+            device.pip("Live TV", used)
+            if used() != 1:
+                raise RuntimeError("PiP did not restore one lease")
+            device.key(127)
+            harness.wait_for(lambda: device.session("2|PAUSED"), 15, "pause before Home")
+    device.key(3)
+    harness.wait_for(lambda: used() == 0, 20, "lease release on Home")
+    if not baseline:
+        harness.wait_for(lambda: device.session_count() == 0, 10, "live session release")
+    if device.pinned():
+        raise RuntimeError("unexpected PiP on Home")
+    print("Playback and lease checks passed")
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("serial", help="emulator-5554, for example")
+    parser.add_argument("--baseline", action="store_true", help="use D-pad and skip new media integration checks")
+    args = parser.parse_args()
+    device = Emulator(args.serial)
+    with subprocess.Popen([sys.executable, harness.__file__, "--playback-sample"], stdin=subprocess.PIPE,
                           stdout=subprocess.PIPE, text=True) as server:
         try:
-            state = json.loads(server.stdout.readline())
-            port = state["baseURL"].rsplit(":", 1)[1]
-            adb("shell", "am", "start", "-W", "-n", PACKAGE + "/.MainActivity")
-            tap("Server, e.g. tv.example.com")
-            adb("shell", f"input text http://10.0.2.2; sleep 1; input text :{int(port)}; sleep 1; input keyevent 66")
-            tap("Get a code")
-            code = find(r"\d{6}").get("text")
-            status, _, _ = harness.request(state["baseURL"], "POST", "/QuickConnect/Authorize",
-                                           {"code": code, "user_id": state["adminId"]},
-                                           {"Cookie": state["cookie"]})
-            if status != 200:
-                raise RuntimeError(f"Quick Connect authorization returned {status}")
-            find("Play")
-            tap("Live TV")
-            tap("News")
-            harness.wait_for(presented_frames, 45, "live video frames")
+            run(device, json.loads(server.stdout.readline()), args.baseline)
         finally:
             server.stdin.close()
 

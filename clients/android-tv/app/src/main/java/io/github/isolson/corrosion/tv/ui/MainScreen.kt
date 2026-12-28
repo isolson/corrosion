@@ -7,6 +7,12 @@ import androidx.compose.material.icons.outlined.FavoriteBorder
 import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.WindowInsets
+import androidx.compose.material3.NavigationBar
+import androidx.compose.material3.NavigationBarItem
+import androidx.compose.material3.NavigationRail
+import androidx.compose.material3.NavigationRailItem
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxSize
@@ -73,13 +79,20 @@ fun MainScreen(nav: Nav, session: Session) {
             true
         },
     ) {
-        when (tab) {
-            TopTab.Movies -> HomeScreen(nav, HomeTab.Movies, session)
-            TopTab.Shows -> HomeScreen(nav, HomeTab.Shows, session)
-            TopTab.Live -> LiveGuideScreen(nav, session, liveSearch)
-            TopTab.Search -> SearchScreen(nav)
-            TopTab.Settings -> SettingsScreen(nav, session)
+        val content: @Composable () -> Unit = {
+            when (tab) {
+                TopTab.Movies -> HomeScreen(nav, HomeTab.Movies, session)
+                TopTab.Shows -> HomeScreen(nav, HomeTab.Shows, session)
+                TopTab.Live -> LiveGuideScreen(nav, session, liveSearch)
+                TopTab.Search -> SearchScreen(nav)
+                TopTab.Settings -> SettingsScreen(nav, session)
+            }
         }
+        if (touchLayout) {
+            TouchNavigation(tabs, tab, { selected = tabs.indexOf(it) }, content)
+            return@Box
+        }
+        content()
         val compact = LocalConfiguration.current.screenWidthDp < 680
         Row(
             Modifier.fillMaxWidth().padding(top = 14.dp, start = if (compact) 12.dp else Tokens.SafeX, end = if (compact) 12.dp else Tokens.SafeX),
@@ -114,7 +127,6 @@ fun MainScreen(nav: Nav, session: Session) {
                             // Select on click: passing over tabs must not load screens or start the guide poll.
                             onFocus = {},
                             onClick = { selected = i },
-                            modifier = Modifier.touchTap { selected = i },
                             colors = TabDefaults.pillIndicatorTabColors(
                                 contentColor = Tokens.Text2, selectedContentColor = Tokens.Ink,
                                 focusedContentColor = Tokens.Ink, focusedSelectedContentColor = Tokens.Ink,
@@ -129,6 +141,45 @@ fun MainScreen(nav: Nav, session: Session) {
             if (!compact) {
                 Spacer(Modifier.weight(1f))
                 Spacer(Modifier.width(96.dp))
+            }
+        }
+    }
+}
+
+@Composable
+private fun TouchNavigation(
+    tabs: List<TopTab>,
+    current: TopTab,
+    select: (TopTab) -> Unit,
+    content: @Composable () -> Unit,
+) {
+    val config = LocalConfiguration.current
+    // The root already consumes safe drawing and IME insets.
+    val noInsets = WindowInsets(0, 0, 0, 0)
+    if (config.screenWidthDp >= 600 && config.screenHeightDp >= 360) {
+        Row(Modifier.fillMaxSize()) {
+            NavigationRail(windowInsets = noInsets, containerColor = Tokens.Surface) {
+                tabs.forEach { tab ->
+                    NavigationRailItem(
+                        selected = current == tab, onClick = { select(tab) },
+                        icon = { androidx.compose.material3.Icon(tab.icon, null) },
+                        label = { androidx.compose.material3.Text(tab.label, maxLines = 1) },
+                    )
+                }
+            }
+            Box(Modifier.weight(1f)) { content() }
+        }
+    } else {
+        Column(Modifier.fillMaxSize()) {
+            Box(Modifier.weight(1f)) { content() }
+            NavigationBar(windowInsets = noInsets, containerColor = Tokens.Surface) {
+                tabs.forEach { tab ->
+                    NavigationBarItem(
+                        selected = current == tab, onClick = { select(tab) },
+                        icon = { androidx.compose.material3.Icon(tab.icon, null) },
+                        label = { androidx.compose.material3.Text(tab.label, maxLines = 1) },
+                    )
+                }
             }
         }
     }

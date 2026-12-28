@@ -1,6 +1,12 @@
 package io.github.isolson.corrosion.tv.ui
 
 import android.net.Uri
+import android.view.KeyEvent
+import androidx.compose.material.icons.filled.Settings
+import androidx.compose.material3.Slider
+import androidx.compose.ui.input.key.onPreviewKeyEvent
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import android.os.SystemClock
 import android.view.View
 import androidx.annotation.OptIn
@@ -8,29 +14,22 @@ import androidx.compose.animation.AnimatedVisibility
 import androidx.compose.animation.fadeIn
 import androidx.compose.animation.fadeOut
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.awaitEachGesture
-import androidx.compose.foundation.gestures.awaitFirstDown
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
-import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.WindowInsetsSides
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
-import androidx.compose.foundation.layout.height
-import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.only
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
-import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.widthIn
 import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material.icons.Icons
@@ -46,16 +45,16 @@ import androidx.compose.material.icons.filled.PlayArrow
 import androidx.compose.material.icons.filled.Refresh
 import androidx.compose.material.icons.filled.Replay10
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.getValue
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.LongState
-import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
-import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
@@ -74,7 +73,6 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
-import androidx.media3.exoplayer.ExoPlayer
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
 import io.github.isolson.corrosion.tv.data.Item
@@ -107,7 +105,7 @@ private sealed interface PlayerState {
 
 /** Media3 PlayerView with default TV controls, foldable/duo posture decks, progress reporting and next-episode autoplay. */
 @Composable
-fun PlayerScreen(nav: Nav, item: Item) {
+fun PlayerScreen(nav: Nav, item: Item, startOver: Boolean = false) {
     var state by remember(item.id) { mutableStateOf<PlayerState>(PlayerState.Loading) }
     var attempt by remember(item.id) { mutableIntStateOf(0) }
     ExitOnStop { nav.back() }
@@ -115,7 +113,7 @@ fun PlayerScreen(nav: Nav, item: Item) {
         state = PlayerState.Loading
         state = try {
             // prepare() re-fetches the item, so search hits and retries resume at the server position.
-            when (val plan = nav.graph.playback.prepare(item)) {
+            when (val plan = nav.graph.playback.prepare(item, startOver = startOver && attempt == 0)) {
                 is PlaybackPlan.Vod -> PlayerState.Ready(plan)
                 PlaybackPlan.Incompatible -> PlayerState.Failed(INCOMPATIBLE, retry = false)
             }
@@ -188,7 +186,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
         PlaybackReporter(plan.itemId, plan.playSessionId, plan.mediaSourceId, { p, r -> graph.api.report(p, r) }, SystemClock::elapsedRealtime)
     }
     val player = remember(plan) {
-        buildPlayer(context, graph.client.anonymousHeaders()).apply {
+        buildPlayer(context, graph.memory, graph.client.anonymousHeaders()).apply {
             setMediaItem(
                 mediaItemFor(plan.url, plan.subtitles, item),
                 plan.startTicks / TICKS_PER_MS,
@@ -215,18 +213,27 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     // Reports run on the app scope so `/Stopped` still sends after this screen is gone.
     fun report(block: suspend PlaybackReporter.() -> Unit) = graph.appScope.launch { reporter.block() }
 
-    fun trySwitchFallback(): Boolean {
-        val failed = activeVariantId?.let { failedVariantIds + it } ?: failedVariantIds
-        failedVariantIds = failed
-        val next = plan.nextFallback(activeVariantId, failed) ?: return false
+    fun switchTo(next: StreamVariant) {
         val resumeMs = player.currentPosition.coerceAtLeast(0L)
         val shouldPlay = player.playWhenReady
         activeVariantId = next.id
         reporter.mediaSourceId = next.id
         hasSubtitles = next.subtitles.isNotEmpty()
+        // Overrides point at specific TrackGroups, which belong to the old media source.
+        player.trackSelectionParameters = player.trackSelectionParameters.buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
+            .clearOverridesOfType(C.TRACK_TYPE_AUDIO)
+            .build()
         player.setMediaItem(mediaItemFor(next.url, next.subtitles, item), resumeMs)
         player.playWhenReady = shouldPlay
         player.prepare()
+    }
+
+    fun trySwitchFallback(): Boolean {
+        val failed = activeVariantId?.let { failedVariantIds + it } ?: failedVariantIds
+        failedVariantIds = failed
+        val next = plan.nextFallback(activeVariantId, failed) ?: return false
+        switchTo(next)
         return true
     }
 
@@ -241,18 +248,21 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
             !player.trackSelectionParameters.disabledTrackTypes.contains(C.TRACK_TYPE_TEXT)
     }
 
-    DisposableEffect(player) {
-        val listener = object : Player.Listener {
+    val listener = remember(player) {
+        object : Player.Listener {
             override fun onPlaybackStateChanged(state: Int) {
                 val d = player.duration
                 if (d != C.TIME_UNSET && d > 0) durationMs = d
                 positionMs.longValue = player.currentPosition.coerceAtLeast(0L)
                 when (state) {
-                    Player.STATE_READY -> report { start(ticks()) }
+                    Player.STATE_READY -> {
+                        val position = ticks()
+                        report { start(position) }
+                    }
                     Player.STATE_ENDED -> {
                         val end = ticks()
                         report { stop(end) }
-                        playNext(nav, item)
+                        playNext(nav, item, context.hostActivity())
                     }
                 }
             }
@@ -280,7 +290,8 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                 positionMs.longValue = new.positionMs.coerceAtLeast(0L)
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
                     val t = new.positionMs * TICKS_PER_MS
-                    report { seeked(t, !player.playWhenReady) }
+                    val paused = !player.playWhenReady
+                    report { seeked(t, paused) }
                 }
             }
 
@@ -291,16 +302,13 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                 onError(error.errorCode)
             }
         }
-        player.addListener(listener)
-        syncTracks(player.currentTracks)
-        onDispose {
-            val t = ticks()
-            report { stop(t) }
-            player.removeListener(listener)
-            player.release()
-        }
+    }
+    val inPip = PlaybackIntegration(player, listener, live = false) {
+        val t = ticks()
+        report { stop(t) }
     }
     LaunchedEffect(player) {
+        syncTracks(player.currentTracks)
         while (true) {
             val waitMs = reporter.nextProgressDelayMs() ?: break
             delay(waitMs.coerceAtLeast(1L))
@@ -308,7 +316,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
         }
     }
     // TV uses Media3 controls. Touch controls need position updates only while visible and moving.
-    val showProgress = when (posture) {
+    val showProgress = !inPip && when (posture) {
         DevicePosture.Normal -> false
         DevicePosture.Tent -> tentHudVisible || !isPlaying || isScrubbing
         else -> true
@@ -329,11 +337,13 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     }
 
     // Preserve a single PlayerView across posture changes without dropping playback position.
+    var playerView by remember(player) { mutableStateOf<PlayerView?>(null) }
     val videoSurface = remember(player) {
         movableContentOf<Modifier, Boolean> { mod, useDefaultController ->
             AndroidView(
                 factory = {
                     PlayerView(it).apply {
+                        playerView = this
                         this.player = player
                         setControllerVisibilityListener(
                             PlayerView.ControllerVisibilityListener { v ->
@@ -391,6 +401,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
         val turnOff = subtitlesOn
         player.trackSelectionParameters = player.trackSelectionParameters
             .buildUpon()
+            .clearOverridesOfType(C.TRACK_TYPE_TEXT)
             .setTrackTypeDisabled(C.TRACK_TYPE_TEXT, turnOff)
             .setSelectUndeterminedTextLanguage(!turnOff)
             .build()
@@ -398,12 +409,40 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
         tentActivity = System.currentTimeMillis()
     }
 
+    var options by remember(player) { mutableStateOf(false) }
+    var episodes by remember(item.id) { mutableStateOf<List<Item>?>(null) }
+    LaunchedEffect(inPip) { if (inPip) options = false }
+    if (inPip) {
+        videoSurface(Modifier.fillMaxSize(), false)
+        return
+    }
+    if (options) {
+        PlaybackOptions(
+            player, item, plan, activeVariantId, failedVariantIds, nav,
+            episodes = episodes, onLoaded = { episodes = it },
+            onVariant = ::switchTo, onDismiss = {
+                options = false
+                if (posture is DevicePosture.Normal) playerView?.let { it.post { it.requestFocus() } }
+            },
+        )
+    }
+    val openOptions = { options = true }
     when (posture) {
-        DevicePosture.Normal -> Box(Modifier.fillMaxSize()) {
+        DevicePosture.Normal -> Box(Modifier.fillMaxSize().onPreviewKeyEvent {
+            val key = it.nativeKeyEvent
+            if (key.keyCode == KeyEvent.KEYCODE_MENU || (key.keyCode == KeyEvent.KEYCODE_DPAD_UP && !controlsVisible)) {
+                if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) options = true
+                true
+            } else false
+        }) {
             videoSurface(Modifier.fillMaxSize(), true)
             // The title line shows with the system controls, whose subtitle button lists every text track.
             AnimatedVisibility(controlsVisible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopStart)) {
                 PlayerInfoBar(remember(item) { PlayerInfo.of(item) })
+            }
+            if (controlsVisible) {
+                Pill("Options", Icons.Filled.Settings, openOptions,
+                    Modifier.align(Alignment.TopEnd).padding(end = Tokens.SafeX, top = Tokens.SafeY))
             }
         }
 
@@ -426,6 +465,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                     onSeekTo = seekTo,
                     onScrubbingChange = { isScrubbing = it },
                     onToggleSubtitles = toggleSubtitles,
+                    onOptions = openOptions,
                     onToggleMute = toggleMute,
                 )
             },
@@ -466,6 +506,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                             if (!it) tentActivity = System.currentTimeMillis()
                         },
                         onToggleSubtitles = toggleSubtitles,
+                        onOptions = openOptions,
                         onToggleMute = toggleMute,
                     )
                 }
@@ -490,6 +531,7 @@ private fun VodControlDeck(
     onSeekTo: (Long) -> Unit,
     onScrubbingChange: (Boolean) -> Unit,
     onToggleSubtitles: () -> Unit,
+    onOptions: () -> Unit,
     onToggleMute: () -> Unit,
 ) {
     val subtitle = remember(item) {
@@ -534,6 +576,7 @@ private fun VodControlDeck(
                 primary = true,
             )
             DeckActionButton(Icons.Filled.Forward10, "+10s", onForward)
+            DeckActionButton(Icons.Filled.Settings, "Options", onOptions)
             if (hasSubtitles) {
                 DeckActionButton(
                     if (subtitlesOn) Icons.Filled.ClosedCaption else Icons.Filled.ClosedCaptionOff,
@@ -568,6 +611,7 @@ private fun TentVodHud(
     onSeekTo: (Long) -> Unit,
     onScrubbingChange: (Boolean) -> Unit,
     onToggleSubtitles: () -> Unit,
+    onOptions: () -> Unit,
     onToggleMute: () -> Unit,
 ) {
     val contextText = remember(item) { contextLine(item) }
@@ -616,6 +660,7 @@ private fun TentVodHud(
                     primary = true,
                 )
                 DeckActionButton(Icons.Filled.Forward10, "+10s", onForward)
+                DeckActionButton(Icons.Filled.Settings, "Options", onOptions)
                 if (hasSubtitles) {
                     DeckActionButton(
                         if (subtitlesOn) Icons.Filled.ClosedCaption else Icons.Filled.ClosedCaptionOff,
@@ -653,51 +698,28 @@ private fun TouchScrubBar(
     val remainingMs = (safeDuration - displayPositionMs).coerceAtLeast(0L)
 
     Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
-        BoxWithConstraints(
-            Modifier
-                .fillMaxWidth()
-                .height(36.dp)
-                .pointerInput(safeDuration) {
-                    if (safeDuration <= 0L) return@pointerInput
-                    awaitEachGesture {
-                        val down = awaitFirstDown(requireUnconsumed = false)
-                        onScrubbingChange(true)
-                        // Cancellation (posture change, key restart, lost pointer) must never leave scrubbing on.
-                        try {
-                            var currentFraction = (down.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                            dragFraction = currentFraction
-                            down.consume()
-                            while (true) {
-                                val event = awaitPointerEvent()
-                                val change = event.changes.firstOrNull { it.id == down.id } ?: break
-                                if (!change.pressed) {
-                                    onSeekTo((currentFraction * safeDuration).toLong())
-                                    break
-                                }
-                                currentFraction = (change.position.x / size.width.coerceAtLeast(1)).coerceIn(0f, 1f)
-                                dragFraction = currentFraction
-                                change.consume()
-                            }
-                        } finally {
-                            dragFraction = null
-                            onScrubbingChange(false)
-                        }
-                    }
-                },
-            contentAlignment = Alignment.CenterStart,
-        ) {
-            val thumbSize = if (dragFraction != null) 20.dp else 16.dp
-            val trackShape = RoundedCornerShape(50)
-            Box(Modifier.fillMaxWidth().height(6.dp).background(Color.White.copy(alpha = 0.25f), trackShape))
-            Box(Modifier.fillMaxWidth(displayFraction).height(6.dp).background(Tokens.Accent, trackShape))
-            val maxOffset = (maxWidth - thumbSize).coerceAtLeast(0.dp)
-            Box(
-                Modifier
-                    .offset(x = maxOffset * displayFraction)
-                    .size(thumbSize)
-                    .background(Color.White, CircleShape),
-            )
+        DisposableEffect(safeDuration) {
+            onDispose {
+                if (dragFraction != null) {
+                    dragFraction = null
+                    onScrubbingChange(false)
+                }
+            }
         }
+        Slider(
+            value = displayFraction,
+            enabled = safeDuration > 0,
+            onValueChange = {
+                if (dragFraction == null) onScrubbingChange(true)
+                dragFraction = it
+            },
+            onValueChangeFinished = {
+                dragFraction?.let { onSeekTo((it * safeDuration).toLong()) }
+                dragFraction = null
+                onScrubbingChange(false)
+            },
+            modifier = Modifier.fillMaxWidth().semantics { contentDescription = "Playback position" },
+        )
         Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
             Text(formatDurationMs(displayPositionMs), style = Tokens.MonoCaption, color = Tokens.Text2)
             Text(
@@ -710,12 +732,17 @@ private fun TouchScrubBar(
 }
 
 /** Episodes auto-advance in series order unless the setting is off. */
-private fun playNext(nav: Nav, item: Item) {
+private fun playNext(nav: Nav, item: Item, activity: android.app.Activity) {
+    val route = nav.top
     val graph = nav.graph
     graph.appScope.launch {
         val next = runCatching { nextToPlay(item, graph.autoplayNext) { graph.api.episodes(it).items } }.getOrNull()
-        if (nav.top != Route.Player(item)) return@launch
-        if (next != null) nav.replace(Route.Player(next)) else nav.back()
+        if (nav.top !== route || activity.isDestroyed) return@launch
+        when {
+            next != null -> nav.replace(Route.Player(next, startOver = true))
+            activity.isInPictureInPictureMode -> activity.finish()
+            else -> nav.back()
+        }
     }
 }
 

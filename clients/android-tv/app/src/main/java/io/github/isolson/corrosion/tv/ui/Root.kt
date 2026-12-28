@@ -46,7 +46,7 @@ import kotlinx.coroutines.launch
 sealed interface Route {
     data object Main : Route
     data class Detail(val id: String) : Route
-    data class Player(val item: Item) : Route
+    data class Player(val item: Item, val startOver: Boolean = false) : Route
     /** [handed] is the guide preview's open stream for this channel, adopted without a second tune. */
     data class LivePlayer(val channelId: String, val handed: LiveTune? = null) : Route
     data class Library(val tab: HomeTab) : Route
@@ -124,6 +124,9 @@ fun CorrosionRoot(graph: AppGraph) {
         var session by remember { mutableStateOf<Session?>(null) }
         val stack = remember { mutableStateListOf(Entry(Route.Main)) }
         // Per-entry saveable state: Back restores the tab, scroll positions and rail offsets.
+        DisposableEffect(stack) {
+            onDispose { stack.forEach { it.viewModelStore.clear() } }
+        }
         val holder = rememberSaveableStateHolder()
         val nav = remember {
             Nav(
@@ -170,7 +173,7 @@ fun CorrosionRoot(graph: AppGraph) {
                                 when (val r = entry.route) {
                                     Route.Main -> Box(insets) { MainScreen(nav, s) }
                                     is Route.Detail -> Box(insets) { DetailScreen(nav, r.id) }
-                                    is Route.Player -> PlayerScreen(nav, r.item)
+                                    is Route.Player -> PlayerScreen(nav, r.item, r.startOver)
                                     is Route.LivePlayer -> LivePlayerScreen(nav, r.channelId, r.handed)
                                     is Route.Library -> Box(insets) { LibraryScreen(nav, r.tab) }
                                 }

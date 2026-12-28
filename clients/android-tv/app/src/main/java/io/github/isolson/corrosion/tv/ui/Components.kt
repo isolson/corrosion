@@ -8,11 +8,6 @@ import android.graphics.Bitmap
 import android.util.LruCache
 import androidx.compose.foundation.ExperimentalFoundationApi
 import androidx.compose.foundation.background
-import androidx.compose.foundation.gestures.detectTapGestures
-import androidx.compose.runtime.rememberUpdatedState
-import androidx.compose.ui.input.pointer.pointerInput
-import io.github.isolson.corrosion.tv.domain.DevicePosture
-import io.github.isolson.corrosion.tv.domain.LocalDevicePosture
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -42,6 +37,8 @@ import androidx.compose.ui.focus.onFocusChanged
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.ExperimentalComposeUiApi
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.focus.focusRestorer
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.asImageBitmap
@@ -162,20 +159,42 @@ fun Modifier.rememberFocus(key: String?): Modifier {
     return focusRequester(fr).onFocusChanged { if (it.isFocused) mem.key = key }
 }
 
-/** TV Material handles keys and accessibility actions but needs a pointer handler on touch devices. */
 @Composable
-internal fun Modifier.touchTap(onClick: () -> Unit): Modifier {
-    if (LocalDevicePosture.current is DevicePosture.Normal) return this
-    val action by rememberUpdatedState(onClick)
-    return pointerInput(Unit) { detectTapGestures { action() } }
+internal fun MediaRow(
+    onClick: () -> Unit,
+    modifier: Modifier,
+    background: Color = Tokens.Glass,
+    focused: Color = Tokens.GlassStrong,
+    content: @Composable () -> Unit,
+) {
+    val shape = RoundedCornerShape(12.dp)
+    if (touchLayout) {
+        androidx.compose.material3.Surface(onClick = onClick, modifier = modifier, shape = shape, color = background, content = content)
+    } else {
+        androidx.tv.material3.Surface(
+            onClick = onClick,
+            modifier = modifier,
+            shape = androidx.tv.material3.ClickableSurfaceDefaults.shape(shape),
+            colors = androidx.tv.material3.ClickableSurfaceDefaults.colors(containerColor = background, focusedContainerColor = focused),
+            scale = androidx.tv.material3.ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
+            border = androidx.tv.material3.ClickableSurfaceDefaults.border(focusedBorder = Tokens.FocusBorder),
+        ) { content() }
+    }
 }
 
 /** Only the art scales and glows on focus; the caption below stays put. */
 @Composable
-fun ArtCard(onClick: () -> Unit, modifier: Modifier = Modifier, focusKey: String? = null, content: @Composable () -> Unit) {
+fun ArtCard(label: String, onClick: () -> Unit, modifier: Modifier = Modifier, focusKey: String? = null, content: @Composable () -> Unit) {
+    if (touchLayout) {
+        androidx.compose.material3.Surface(
+            onClick = onClick, modifier = modifier.semantics { contentDescription = label },
+            shape = Tokens.CardShape, color = Tokens.Surface, content = content,
+        )
+        return
+    }
     Card(
         onClick = onClick,
-        modifier = modifier.rememberFocus(focusKey).touchTap(onClick),
+        modifier = modifier.rememberFocus(focusKey),
         shape = CardDefaults.shape(Tokens.CardShape),
         colors = CardDefaults.colors(containerColor = Tokens.Surface, focusedContainerColor = Tokens.Surface),
         scale = CardDefaults.scale(focusedScale = Tokens.FocusScale),
@@ -187,7 +206,7 @@ fun ArtCard(onClick: () -> Unit, modifier: Modifier = Modifier, focusKey: String
 @Composable
 fun PosterCard(item: Item, api: CorrosionApi, onClick: () -> Unit) {
     Column(Modifier.width(Tokens.PosterWidth)) {
-        ArtCard(onClick, Modifier.fillMaxWidth().aspectRatio(2f / 3f), focusKey = item.id) {
+        ArtCard(item.name, onClick, Modifier.fillMaxWidth().aspectRatio(2f / 3f), focusKey = item.id) {
             ArtImage(api.poster(item), Modifier.fillMaxSize(), fallback = item.name)
         }
         Spacer(Modifier.height(6.dp))
@@ -215,7 +234,7 @@ fun contextLine(item: Item): String = when (item.type) {
 @Composable
 fun UpNextCard(item: Item, api: CorrosionApi, onClick: () -> Unit) {
     Column(Modifier.width(Tokens.UpNextWidth)) {
-        ArtCard(onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f), focusKey = item.id) {
+        ArtCard(item.name, onClick, Modifier.fillMaxWidth().aspectRatio(16f / 9f), focusKey = item.id) {
             Box(Modifier.fillMaxSize()) {
                 ArtImage(api.landscape(item), Modifier.fillMaxSize(), fallback = item.name)
                 if (item.progress > 0f) ProgressBar(item.progress, Modifier.align(Alignment.BottomStart))
@@ -264,9 +283,27 @@ fun Chip(text: String, onClick: () -> Unit, modifier: Modifier = Modifier, selec
 
 @Composable
 private fun PillButton(text: String, icon: ImageVector?, onClick: () -> Unit, modifier: Modifier, primary: Boolean, focusKey: String?) {
+    if (touchLayout) {
+        androidx.compose.material3.Button(
+            onClick = onClick,
+            modifier = modifier,
+            colors = androidx.compose.material3.ButtonDefaults.buttonColors(
+                containerColor = if (primary) Tokens.Text else Tokens.Glass,
+                contentColor = if (primary) Tokens.Ink else Tokens.Text,
+            ),
+            contentPadding = PaddingValues(horizontal = 16.dp, vertical = 10.dp),
+        ) {
+            if (icon != null) {
+                androidx.compose.material3.Icon(icon, null, Modifier.size(18.dp))
+                Spacer(Modifier.width(8.dp))
+            }
+            androidx.compose.material3.Text(text, maxLines = 1)
+        }
+        return
+    }
     Button(
         onClick = onClick,
-        modifier = modifier.rememberFocus(focusKey).touchTap(onClick),
+        modifier = modifier.rememberFocus(focusKey),
         shape = ButtonDefaults.shape(RoundedCornerShape(50)),
         scale = ButtonDefaults.scale(focusedScale = 1.06f),
         colors = if (primary) {

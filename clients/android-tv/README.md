@@ -1,6 +1,6 @@
 # Corrosion for Android and Android TV
 
-Kotlin, Compose for TV (`androidx.tv:tv-material`), Media3 ExoPlayer. Direct play only. Spec: [docs/native-clients.md](../../docs/native-clients.md).
+Kotlin, Material 3 for touch, Compose for TV and Media3 ExoPlayer. See [docs/native-clients.md](../../docs/native-clients.md).
 
 ## Build and test
 
@@ -21,9 +21,13 @@ echo "sdk.dir=$HOME/Library/Android/sdk" > local.properties   # platform 35, bui
 
 Without the binary or `python3` the suite is skipped (JUnit Assume), so `./gradlew testDebugUnitTest` stays green on hosts without Rust. With the `--tests '*e2e*'` filter alone, Gradle reports "No tests found" when the suite skips; that is expected.
 
-## Phone emulator check
+## Phone and TV emulator checks
 
-On a fresh portrait API 34 phone emulator with the debug APK installed, run `python3 clients/e2e/android_touch.py emulator-5554` from the repository root (use the serial from `adb devices`). Requires adb, Python, Cargo and ffmpeg on PATH. The check signs in to a temporary loopback server, taps Live TV and News, then verifies presented video frames with SurfaceFlinger. The sample frame rate depends on host load and graphics emulation. Use a disposable emulator since it retains the temporary sign-in.
+Use a fresh disposable API 34 phone or Android TV emulator with adb, Python, Cargo and ffmpeg on PATH. Build with `./gradlew assembleBenchmark` for release optimization and a local development signature. Install `app/build/outputs/apk/benchmark/app-benchmark.apk` on the emulator. From the repository root run `python3 clients/e2e/android_touch.py emulator-5554` using the serial from `adb devices`.
+
+The test signs in to a temporary loopback server, plays a 720p30 movie and a 360p25 live channel, checks system media controls and verifies lease cleanup. Phones exercise touch and picture-in-picture. TV uses the D-pad and checks the muted guide preview. Clear the test app's data before repeating. For a build predating the media controls, use `--baseline` and lock the phone in landscape before launch.
+
+Compare the same emulator, orientation, host load and build type. SurfaceFlinger reports presented frames and the longest gap. CPU measures the app process as a percentage of one core and excludes system decoders. PSS includes the app's share of shared memory. Emulator measurements cannot establish hardware codec support or performance on a physical device.
 
 ## Run on a device
 
@@ -50,15 +54,23 @@ The token is sealed with an AES-GCM Android Keystore key in `noBackupFilesDir`. 
 - `domain/`: pure Kotlin. `HomeComposer` (hero shuffle bit-identical to the web), `GuideComposer`, `DeviceProfile`, `Playback`, `PlaybackReporter`, `BlurHash`.
 - `ui/`: Compose screens. Each back-stack entry owns its ViewModels, so leaving the live player closes its lease.
 
+## Touch and playback
+
+Phones use bottom navigation. Larger screens use a navigation rail. Pull down on Movies or Shows to refresh. Choose Start over on a partially watched title to play it from the beginning. Filter the guide or the player drawer by channel number, channel name, programme or group. Tap video for controls, swipe vertically to change channel or swipe left for the guide. Go live returns to the live edge.
+
+On supported phones and tablets, press Home during active playback for picture-in-picture. Pausing before Home exits playback. A five-second pause in the floating live player frees the tuner. Play retunes the channel. Android TV releases the stream on Home. Full-screen and picture-in-picture playback respond to system play and pause controls.
+
+Open Options during a movie or episode to change speed, pick available quality, audio and subtitle tracks, or jump to chapters and episodes. Quality changes keep the playhead and pause state. If a playing live stream fails, the app tries once to reconnect. A second failure within a minute or a failure while paused offers Retry.
+
 ## Remote keys
 
 Guide: a time grid with a muted live preview. The preview tunes the focused channel after 2 s; Select plays it full screen on the same lease. Right at the last block pages 30 minutes forward, Left at the first block pages back to now.
 
 Above the grid sit only the preview, the focused programme and, under it, the group pills from the M3U `group-title` (shown with two or more groups, All first). Up from the top row moves to the selected pill. The Search key, `/` on a keyboard or Up from the pills opens a search field in the pills row; without pills, Up from the top row opens it; typing filters the grid by channel and show. Back clears the term, then closes the field and returns to the grid. Admins refresh channels from the web Admin portal.
 
-Live player: D-pad Up / Channel Up = next channel, Down / Channel Down = previous (both wrap). Left or the Last Channel key returns to the previous channel. Right opens the channel strip along the bottom; Select tunes. Select, Guide or Menu opens the Guide drawer. Back closes the strip or drawer, then the player.
+Live player: D-pad Up / Channel Up = next channel, Down / Channel Down = previous (both wrap). Left or the Last Channel key returns to the previous channel. Right opens the channel strip along the bottom; Select tunes. Select plays or pauses. Hold Select or press Guide or Menu to open the guide drawer. Fast Forward returns to the live edge. Back closes the strip or drawer, then the player.
 
-VOD player: the title, episode or year, and description show with the controls. The CC button lists every subtitle track the server delivers.
+VOD player: the title, episode or year, and description show with the controls. The CC button lists available subtitle tracks. Press Menu or press Up with the controls hidden to open Options.
 
 ## Verified on the emulator
 

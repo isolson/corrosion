@@ -27,7 +27,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.ui.focus.focusRequester
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Alignment
@@ -41,8 +41,6 @@ import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModel
 import androidx.lifecycle.viewModelScope
 import androidx.lifecycle.viewmodel.compose.viewModel
-import androidx.tv.material3.ClickableSurfaceDefaults
-import androidx.tv.material3.Surface
 import androidx.tv.material3.Text
 import coil.compose.AsyncImage
 import io.github.isolson.corrosion.tv.AppGraph
@@ -139,7 +137,7 @@ class DetailViewModel(private val graph: AppGraph, private val id: String) : Vie
 @Composable
 fun DetailScreen(nav: Nav, id: String) {
     val vm: DetailViewModel = viewModel(key = "detail-$id") { DetailViewModel(nav.graph, id) }
-    val state by vm.state.collectAsState()
+    val state by vm.state.collectAsStateWithLifecycle()
     val api = nav.graph.api
     // Runs again each time this entry returns to the top (e.g. back from the player).
     LaunchedEffect(Unit) { vm.refreshQuiet() }
@@ -179,6 +177,9 @@ fun DetailScreen(nav: Nav, id: String) {
                                 modifier = Modifier.padding(top = 4.dp).horizontalScroll(rememberScrollState()),
                             ) {
                                 Pill(if (item.progress > 0f) "Resume" else "Play", Icons.Filled.PlayArrow, { nav.play(item) }, Modifier.focusRequester(play), primary = true, focusKey = "play")
+                                if (item.progress > 0f && item.type != "Series") {
+                                    Pill("Start over", Icons.Filled.Replay, { nav.push(Route.Player(item, startOver = true)) }, focusKey = "restart")
+                                }
                                 Pill(if (item.userData.played) "Watched" else "Mark as Watched", Icons.Filled.Check, vm::togglePlayed, focusKey = "played")
                                 Pill("Favorite", if (item.userData.isFavorite) Icons.Filled.Favorite else Icons.Outlined.FavoriteBorder, vm::toggleFavorite, focusKey = "favorite")
                             }
@@ -211,13 +212,11 @@ fun DetailScreen(nav: Nav, id: String) {
 @Composable
 private fun EpisodeRow(ep: Item, nav: Nav) {
     val compact = LocalConfiguration.current.screenWidthDp < 500
-    Surface(
+    MediaRow(
         onClick = { nav.play(ep) },
-        modifier = Modifier.padding(horizontal = if (compact) 16.dp else Tokens.SafeX, vertical = 6.dp).fillMaxWidth().rememberFocus(ep.id).touchTap { nav.play(ep) },
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(containerColor = Color.Transparent, focusedContainerColor = Tokens.Glass),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.02f),
-        border = ClickableSurfaceDefaults.border(focusedBorder = Tokens.FocusBorder),
+        modifier = Modifier.padding(horizontal = if (compact) 16.dp else Tokens.SafeX, vertical = 6.dp).fillMaxWidth().rememberFocus(ep.id),
+        background = Color.Transparent,
+        focused = Tokens.Glass,
     ) {
         Row(Modifier.padding(8.dp), horizontalArrangement = Arrangement.spacedBy(16.dp), verticalAlignment = Alignment.CenterVertically) {
             Box(Modifier.width(if (compact) 120.dp else 176.dp).aspectRatio(16f / 9f)) {

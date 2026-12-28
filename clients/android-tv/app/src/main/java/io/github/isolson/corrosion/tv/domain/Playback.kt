@@ -3,6 +3,7 @@ package io.github.isolson.corrosion.tv.domain
 import androidx.compose.runtime.Immutable
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
+import io.github.isolson.corrosion.tv.data.Chapter
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -40,6 +41,7 @@ sealed interface PlaybackPlan {
         val playSessionId: String?,
         val startTicks: Long,
         val variants: List<StreamVariant> = emptyList(),
+        val chapters: List<Chapter> = emptyList(),
     ) : PlaybackPlan {
         /** The URL carries `api_key`. */
         override fun toString() = "Vod(itemId=$itemId, mediaSourceId=$mediaSourceId, startTicks=$startTicks)"
@@ -156,8 +158,10 @@ class Playback(
      * Re-fetch the item first: search hits and stale lists may lack the current `UserData`,
      * so resume would start at 0.
      */
-    suspend fun prepare(item: Item): PlaybackPlan =
-        vod(runCatching { api.item(item.id) }.getOrElse { item })
+    suspend fun prepare(item: Item, startOver: Boolean = false): PlaybackPlan {
+        val fresh = runCatching { api.item(item.id) }.getOrElse { item }
+        return vod(if (startOver) fresh.copy(userData = fresh.userData.copy(positionTicks = 0)) else fresh)
+    }
 
     suspend fun vod(item: Item): PlaybackPlan {
         val info = api.playbackInfo(item.id, profile)
@@ -205,6 +209,7 @@ class Playback(
             playSessionId = info.playSessionId,
             startTicks = item.userData.positionTicks,
             variants = variants,
+            chapters = item.chapters.orEmpty().filter { it.startTicks >= 0 }.sortedBy { it.startTicks },
         )
     }
 

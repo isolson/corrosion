@@ -56,13 +56,17 @@ import androidx.compose.material.icons.automirrored.filled.VolumeUp
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.Pause
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.Refresh
+import androidx.compose.material.icons.filled.LiveTv
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material.icons.filled.SkipNext
 import androidx.compose.material.icons.filled.SkipPrevious
 import androidx.compose.runtime.Composable
-import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.Lifecycle
+import androidx.lifecycle.compose.LocalLifecycleOwner
+import androidx.lifecycle.repeatOnLifecycle
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.movableContentOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -89,7 +93,9 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.viewinterop.AndroidView
 import androidx.lifecycle.viewmodel.compose.viewModel
+import androidx.media3.common.ForwardingPlayer
 import androidx.media3.common.MediaItem
+import androidx.media3.common.MediaMetadata
 import androidx.media3.common.MimeTypes
 import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
@@ -126,15 +132,16 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
     val vm: LivePlayerViewModel = viewModel(key = "live-$channelId") {
         LivePlayerViewModel(graph.playback, { graph.api.channels() }, { loadGuide(graph.api) }, channelId, graph.appScope, handed = handed)
     }
-    val ui by vm.ui.collectAsState()
+    val ui by vm.ui.collectAsStateWithLifecycle()
     val posture = LocalDevicePosture.current
     val context = LocalContext.current
-    val player = remember { buildLivePlayer(context, graph.client.anonymousHeaders()).apply { playWhenReady = true } }
+    val player = remember { buildLivePlayer(context, graph.memory, graph.client.anonymousHeaders()).apply { playWhenReady = true } }
     var isPlaying by remember { mutableStateOf(true) }
     var isMuted by remember { mutableStateOf(false) }
     var drawer by remember { mutableStateOf(false) }
     var strip by remember { mutableStateOf(false) }
     var selectDown by remember { mutableStateOf(false) }
+    var longPress by remember { mutableStateOf(false) }
     var activity by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var hud by remember { mutableStateOf(true) }
     var banner by remember { mutableStateOf(false) }
@@ -142,10 +149,11 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
     val focus = remember { FocusRequester() }
     ExitOnStop { nav.back() }
 
-    DisposableEffect(Unit) {
-        val listener = object : Player.Listener {
+    val listener = remember(player) {
+        object : Player.Listener {
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 isPlaying = playWhenReady
+                if (playWhenReady) vm.resumeSuspendedStream()
             }
 
             override fun onVolumeChanged(volume: Float) {
@@ -158,17 +166,45 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                         player.seekToDefaultPosition()
                         player.prepare()
                     }
-                    LiveErrorAction.Fail -> vm.playerFailed(player.currentMediaItem?.localConfiguration?.uri?.toString())
+                    LiveErrorAction.Fail -> vm.playerFailed(
+                        player.currentMediaItem?.localConfiguration?.uri?.toString(), player.playWhenReady,
+                    )
                 }
             }
         }
-        player.addListener(listener)
-        onDispose { player.removeListener(listener); player.release() }
     }
-    LaunchedEffect(ui.url) {
+    // Keep the paused item's metadata and Play action available. System Play normally prepares
+    // an idle player first, but the old lease is invalid. Only a fresh tune can prepare it.
+    val controls = remember(player, vm) {
+        object : ForwardingPlayer(player) {
+            override fun prepare() {
+                if (!vm.ui.value.suspended) super.prepare()
+            }
+        }
+    }
+    val inPip = PlaybackIntegration(controls, listener, live = true)
+    LaunchedEffect(inPip, isPlaying, ui.url) {
+        if (inPip && !isPlaying && ui.url != null) {
+            delay(5_000)
+            if (!player.playWhenReady) vm.suspendPausedStream()
+        }
+    }
+    val lifecycle = LocalLifecycleOwner.current.lifecycle
+    LaunchedEffect(lifecycle, vm, inPip) {
+        if (!inPip) lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) { vm.refreshGuideWhileVisible() }
+    }
+    val channel = ui.row?.channel?.name
+    val program = ui.row?.now?.name
+    val metadata = remember(channel, program) {
+        MediaMetadata.Builder().setTitle(program ?: channel ?: "Live TV").setArtist(channel).build()
+    }
+    LaunchedEffect(ui.url, ui.tuneCount) {
         val url = ui.url
-        if (url == null) player.stop() else {
-            val itemBuilder = MediaItem.Builder().setUri(url)
+        if (url == null) {
+            player.stop()
+            if (!ui.suspended) player.clearMediaItems()
+        } else {
+            val itemBuilder = MediaItem.Builder().setUri(url).setMediaMetadata(metadata)
                 .setLiveConfiguration(
                     MediaItem.LiveConfiguration.Builder()
                         .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
@@ -182,9 +218,22 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
             player.prepare()
         }
     }
-    LaunchedEffect(ui.error) { ui.error?.let { nav.toast(it) } }
+    // Media3 updates metadata in place for an unchanged HLS source.
+    LaunchedEffect(metadata) {
+        val current = player.currentMediaItem ?: return@LaunchedEffect
+        if (current.mediaMetadata != metadata) {
+            player.replaceMediaItem(0, current.buildUpon().setMediaMetadata(metadata).build())
+        }
+    }
+    LaunchedEffect(ui.error) {
+        if (ui.error != null) {
+            drawer = false
+            strip = false
+        }
+    }
     LaunchedEffect(ui.zapCount) {
         if (ui.zapCount == 0) return@LaunchedEffect
+        player.playWhenReady = true
         banner = true
         delay(2_400)
         banner = false
@@ -204,8 +253,8 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
             }
         }
     }
-    LaunchedEffect(drawer, strip, posture) {
-        if (posture is DevicePosture.Normal && !drawer && !strip) {
+    LaunchedEffect(drawer, strip, posture, ui.error, inPip) {
+        if (!inPip && ui.error == null && posture is DevicePosture.Normal && !drawer && !strip) {
             withFrameNanos { }
             runCatching { focus.requestFocus() }
         }
@@ -221,6 +270,7 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                 factory = {
                     PlayerView(it).apply {
                         useController = false
+                        setKeepContentOnPlayerReset(true)
                         keepScreenOn = true
                         this.player = player
                     }
@@ -233,11 +283,42 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
         }
     }
 
+    if (inPip) {
+        videoSurface(Modifier.fillMaxSize())
+        return
+    }
+    if (ui.suspended) {
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            Pill("Resume live TV", Icons.Filled.PlayArrow, {
+                player.play()
+                vm.resumeSuspendedStream()
+            }, primary = true)
+        }
+        return
+    }
+    if (ui.error != null) {
+        val retryFocus = initialFocus()
+        Box(Modifier.fillMaxSize().background(Color.Black), contentAlignment = Alignment.Center) {
+            Column(horizontalAlignment = Alignment.CenterHorizontally, verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text(ui.error.orEmpty(), color = Tokens.Text, style = Tokens.ShelfTitle)
+                Pill("Retry", Icons.Filled.Refresh, {
+                    player.playWhenReady = true
+                    vm.retry()
+                }, Modifier.focusRequester(retryFocus), primary = true)
+            }
+        }
+        return
+    }
     val allRows = remember(ui.rows, ui.channels) {
         ui.rows.ifEmpty { ui.channels.map { GuideRow(it, null, null) } }
     }
     val togglePlayPause = {
         player.playWhenReady = !player.playWhenReady
+        activity = System.currentTimeMillis()
+    }
+    val goLive = {
+        player.seekToDefaultPosition()
+        player.play()
         activity = System.currentTimeMillis()
     }
     val toggleMute = {
@@ -254,9 +335,13 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                         if (drawer || strip) return@onPreviewKeyEvent false
                         val code = e.nativeKeyEvent.keyCode
                         if (code == AKeyEvent.KEYCODE_DPAD_CENTER || code == AKeyEvent.KEYCODE_ENTER) {
-                            // Open on release, so the same press cannot also pick a row in the Guide drawer.
-                            if (e.type == KeyEventType.KeyDown) selectDown = true
-                            else if (e.type == KeyEventType.KeyUp && selectDown) { selectDown = false; drawer = true }
+                            if (e.type == KeyEventType.KeyDown) {
+                                selectDown = true
+                                longPress = e.nativeKeyEvent.repeatCount > 0
+                            } else if (e.type == KeyEventType.KeyUp && selectDown) {
+                                selectDown = false
+                                if (longPress) drawer = true else togglePlayPause()
+                            }
                             activity = System.currentTimeMillis()
                             return@onPreviewKeyEvent true
                         }
@@ -267,6 +352,7 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                             AKeyEvent.KEYCODE_DPAD_DOWN, AKeyEvent.KEYCODE_CHANNEL_DOWN -> { vm.zap(-1); true }
                             AKeyEvent.KEYCODE_DPAD_LEFT, AKeyEvent.KEYCODE_LAST_CHANNEL -> { vm.lastChannel(); true }
                             AKeyEvent.KEYCODE_DPAD_RIGHT -> { if (ui.error == null && allRows.isNotEmpty()) strip = true; true }
+                            AKeyEvent.KEYCODE_MEDIA_FAST_FORWARD -> { player.seekToDefaultPosition(); player.play(); true }
                             AKeyEvent.KEYCODE_GUIDE, AKeyEvent.KEYCODE_MENU -> { drawer = true; true }
                             else -> false
                         }
@@ -319,6 +405,7 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                     onFilterChange = { channelFilter = it },
                     onBack = { nav.back() },
                     onPlayPause = togglePlayPause,
+                    onGoLive = goLive,
                     onPrevChannel = { vm.zap(-1) },
                     onNextChannel = { vm.zap(1) },
                     onLastChannel = { vm.lastChannel() },
@@ -392,8 +479,10 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                         isMuted = isMuted,
                         onBack = { nav.back() },
                         onPlayPause = togglePlayPause,
+                        onGoLive = goLive,
                         onPrevChannel = { vm.zap(-1); activity = System.currentTimeMillis() },
                         onNextChannel = { vm.zap(1); activity = System.currentTimeMillis() },
+                        onLastChannel = if (ui.lastChannelId == null) null else vm::lastChannel,
                         onOpenGuide = { drawer = true; activity = System.currentTimeMillis() },
                         onToggleMute = toggleMute,
                     )
@@ -467,6 +556,7 @@ private fun LiveCompanionDeck(
     onFilterChange: (String) -> Unit,
     onBack: () -> Unit,
     onPlayPause: () -> Unit,
+    onGoLive: () -> Unit,
     onPrevChannel: () -> Unit,
     onNextChannel: () -> Unit,
     onLastChannel: () -> Unit,
@@ -538,6 +628,7 @@ private fun LiveCompanionDeck(
                 onPlayPause,
                 primary = true,
             )
+            DeckActionButton(Icons.Filled.LiveTv, "Go live", onGoLive)
             DeckActionButton(Icons.Filled.SkipPrevious, "Prev Ch", onPrevChannel)
             DeckActionButton(Icons.Filled.SkipNext, "Next Ch", onNextChannel)
             if (hasLastChannel) {
@@ -615,7 +706,7 @@ fun LiveBadge() {
 }
 
 @Composable
-private fun ChannelFilterField(
+internal fun ChannelFilterField(
     value: String,
     onValueChange: (String) -> Unit,
     modifier: Modifier = Modifier,
@@ -666,20 +757,12 @@ private fun CompanionChannelCard(
     active: Boolean,
     onClick: () -> Unit,
 ) {
-    val activeBorder = Border(BorderStroke(1.5.dp, Tokens.Accent), shape = RoundedCornerShape(12.dp))
-    Surface(
+    androidx.compose.material3.Surface(
         onClick = onClick,
-        modifier = Modifier.fillMaxWidth().touchTap(onClick),
-        shape = ClickableSurfaceDefaults.shape(RoundedCornerShape(12.dp)),
-        colors = ClickableSurfaceDefaults.colors(
-            containerColor = if (active) Tokens.Accent.copy(alpha = 0.16f) else Tokens.Glass,
-            focusedContainerColor = if (active) Tokens.Accent.copy(alpha = 0.24f) else Tokens.GlassStrong,
-        ),
-        scale = ClickableSurfaceDefaults.scale(focusedScale = 1.01f, pressedScale = 0.98f),
-        border = ClickableSurfaceDefaults.border(
-            border = if (active) activeBorder else Border.None,
-            focusedBorder = Tokens.FocusBorder,
-        ),
+        modifier = Modifier.fillMaxWidth(),
+        shape = RoundedCornerShape(12.dp),
+        color = if (active) Tokens.Accent.copy(alpha = 0.16f) else Tokens.Glass,
+        border = if (active) BorderStroke(1.5.dp, Tokens.Accent) else null,
     ) {
         Row(
             Modifier.fillMaxWidth().padding(horizontal = 10.dp, vertical = 8.dp),
@@ -732,8 +815,10 @@ private fun TentLiveHud(
     isMuted: Boolean,
     onBack: () -> Unit,
     onPlayPause: () -> Unit,
+    onGoLive: () -> Unit,
     onPrevChannel: () -> Unit,
     onNextChannel: () -> Unit,
+    onLastChannel: (() -> Unit)?,
     onOpenGuide: () -> Unit,
     onToggleMute: () -> Unit,
 ) {
@@ -792,9 +877,11 @@ private fun TentLiveHud(
                 onPlayPause,
                 primary = true,
             )
+            DeckActionButton(Icons.Filled.LiveTv, "Go live", onGoLive)
             DeckActionButton(Icons.Filled.SkipPrevious, "Prev", onPrevChannel)
             DeckActionButton(Icons.Filled.SkipNext, "Next", onNextChannel)
             DeckActionButton(Icons.AutoMirrored.Filled.List, "Guide", onOpenGuide)
+            if (onLastChannel != null) DeckActionButton(Icons.AutoMirrored.Filled.Undo, "Last Ch", onLastChannel)
             DeckActionButton(
                 if (isMuted) Icons.AutoMirrored.Filled.VolumeOff else Icons.AutoMirrored.Filled.VolumeUp,
                 if (isMuted) "Unmute" else "Mute",
@@ -835,13 +922,15 @@ private fun TentGuideDrawer(
             Text("Live TV Guide", style = Tokens.ShelfTitle, color = Tokens.Text)
             DeckActionButton(Icons.Filled.Close, "Close", onClose, showLabel = false)
         }
+        val filtered = ChannelFilters(rows)
+        if (filtered.isEmpty()) EmptyLine("No matching channels.")
         LazyColumn(
             state = state,
             modifier = Modifier.fillMaxSize(),
             contentPadding = PaddingValues(bottom = 12.dp),
             verticalArrangement = Arrangement.spacedBy(8.dp),
         ) {
-            items(rows, key = { it.channel.id }, contentType = { "tent-drawer-channel" }) { row ->
+            items(filtered, key = { it.channel.id }, contentType = { "tent-drawer-channel" }) { row ->
                 CompanionChannelCard(
                     row = row,
                     api = api,
@@ -882,7 +971,7 @@ private fun LiveHud(nav: Nav, row: GuideRow?, error: String?) {
             }
             row?.next?.let { Text("Next · ${timeOf(it.startDate)} · ${it.name}", style = Tokens.Caption, color = Tokens.Text3) }
         }
-        Text("▲ ▼ Channels   ▶ Channel strip   ◀ Last channel   OK Guide", style = Tokens.Caption, color = Tokens.Text3)
+        Text("▲ ▼ Channels   ▶ Channel strip   ◀ Last channel   OK Play/Pause   Hold OK Guide", style = Tokens.Caption, color = Tokens.Text3)
     }
 }
 

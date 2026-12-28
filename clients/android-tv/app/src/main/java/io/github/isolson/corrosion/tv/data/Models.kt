@@ -53,6 +53,15 @@ data class MediaSource(
     @SerialName("MediaStreams") val mediaStreams: List<MediaStream> = emptyList(),
 )
 
+@Immutable
+@Serializable
+data class Chapter(
+    @SerialName("StartPositionTicks") val startTicks: Long,
+    @SerialName("Name") val name: String? = null,
+) {
+    fun title(index: Int) = name?.trim()?.takeIf { it.isNotEmpty() } ?: "Chapter ${index + 1}"
+}
+
 /** One shape for movies, series, seasons, episodes, channels and programmes (Jellyfin BaseItemDto). */
 @Immutable
 @Serializable
@@ -88,6 +97,7 @@ data class Item(
     @SerialName("MediaSources") val mediaSources: List<MediaSource> = emptyList(),
     /** A channel's M3U `group-title`, as Corrosion and Jellyfin send it. */
     @SerialName("Tags") val tags: List<String>? = null,
+    @SerialName("Chapters") val chapters: List<Chapter>? = null,
 ) {
     val backdropTag: String? get() = imageTags["Backdrop"] ?: backdropImageTags.firstOrNull()
     val progress: Float

@@ -26,7 +26,7 @@ import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableStateOf
@@ -101,7 +101,7 @@ fun isGuideSearchKey(e: AKeyEvent): Boolean = e.keyCode == AKeyEvent.KEYCODE_SEA
 @Composable
 fun GuideGridView(nav: Nav, vm: LiveGuideViewModel, ui: GuideUi, searchKey: Flow<Unit>) {
     val graph = nav.graph
-    val grid by vm.grid.collectAsState()
+    val grid by vm.grid.collectAsStateWithLifecycle()
     val now by tickingNow(30_000)
     var savedStart by rememberSaveable { mutableStateOf(GuideGrid.slotStart(Instant.now()).epochSecond) }
     val windowStart = maxOf(Instant.ofEpochSecond(savedStart), GuideGrid.slotStart(now))
@@ -314,8 +314,8 @@ private fun PreviewLifecycle(nav: Nav, vm: LiveGuideViewModel, focused: () -> St
 private fun PreviewPane(nav: Nav, vm: LiveGuideViewModel, channel: Item?) {
     val context = LocalContext.current
     val headers = remember(nav.graph.client) { nav.graph.client.anonymousHeaders() }
-    val state by vm.preview.ui.collectAsState()
-    val player = remember { buildLivePlayer(context, headers, preview = true).apply { playWhenReady = true } }
+    val state by vm.preview.ui.collectAsStateWithLifecycle()
+    val player = remember { buildLivePlayer(context, nav.graph.memory, headers, preview = true).apply { playWhenReady = true } }
     DisposableEffect(player) { onDispose { player.release() } }
     LaunchedEffect(state.tune?.url) {
         val url = state.tune?.url

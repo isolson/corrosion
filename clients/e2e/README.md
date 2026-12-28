@@ -26,20 +26,8 @@ Suites that use it:
 | `clients/apple/Tests/CorrosionE2ETests` | `clients/apple/scripts/test.sh --filter E2ETests` (skipped when `target/debug/corrosion` is missing) |
 | `clients/android-tv` e2e package | `./gradlew testDebugUnitTest --tests '*e2e*'` |
 
-## Android TV emulator smoke test
+## Android phone and TV emulators
 
-No device is needed for a real on-screen pass. Once (Homebrew host): `brew install --cask android-commandlinetools`, then `sdkmanager "emulator" "system-images;android-34;android-tv;arm64-v8a" "cmdline-tools;latest"` and `avdmanager create avd -n corrosion_tv -k "system-images;android-34;android-tv;arm64-v8a" -d tv_1080p`.
+On a fresh API 34 virtual device, install the APK and run `python3 clients/e2e/android_touch.py emulator-5554` with its actual adb serial. The test uses Quick Connect against a disposable server and checks video presentation, media keys and live leases. Phone runs cover picture-in-picture. TV runs cover the D-pad, playback options and preview hand-off. See [Android build and benchmark instructions](../android-tv/README.md#phone-and-tv-emulator-checks).
 
-```sh
-emulator -avd corrosion_tv -no-window -no-audio -no-boot-anim -no-snapshot -gpu swiftshader_indirect &
-sleep 100000 | python3 clients/e2e/harness.py --keep > /tmp/harness.json &   # the emulator reaches the host at 10.0.2.2
-adb install -r clients/android-tv/app/build/outputs/apk/debug/app-debug.apk
-adb shell am start -n io.github.isolson.corrosion.tv/.MainActivity
-adb shell input text "http://10.0.2.2:$(python3 -c 'import json;print(json.load(open("/tmp/harness.json"))["baseURL"].rsplit(":",1)[1])')"
-adb shell input keyevent KEYCODE_ENTER
-adb exec-out screencap -p > code.png          # read the six-digit code
-curl -X POST -H "Cookie: $(python3 -c 'import json;print(json.load(open("/tmp/harness.json"))["cookie"])')" \
-  -H 'Content-Type: application/json' -d '{"code":"<code>","user_id":"<adminId>"}' "$(python3 -c 'import json;print(json.load(open("/tmp/harness.json"))["baseURL"])')/QuickConnect/Authorize"
-```
-
-Then drive with `adb shell input keyevent KEYCODE_DPAD_*`, screenshot with `screencap`, watch `adb logcat` for `ExoPlaybackException`, and read `/LiveTv/Status` with the cookie to see leases come and go. Verified on 2026-12-21: sign-in, Home with artwork and row focus, search, VOD playback with title line and side-loaded WebVTT CC picker, guide time grid with paging, muted preview hand-off to full screen on one lease, channel strip, last channel, and lease release on Back and Home.
+The harness's `--playback-sample` flag requires ffmpeg. It supplies a two-minute H.264/AAC movie so playback lasts through lifecycle and steady-state frame checks. Omit the flag for the standard mixed-format library.

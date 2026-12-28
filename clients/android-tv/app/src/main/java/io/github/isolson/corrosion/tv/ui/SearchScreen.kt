@@ -8,7 +8,7 @@ import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
-import androidx.compose.runtime.collectAsState
+import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.runtime.getValue
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
@@ -78,9 +78,9 @@ class SearchViewModel(private val graph: AppGraph) : ViewModel() {
 @Composable
 fun SearchScreen(nav: Nav) {
     val vm: SearchViewModel = viewModel(key = "search") { SearchViewModel(nav.graph) }
-    val ui by vm.ui.collectAsState()
+    val ui by vm.ui.collectAsStateWithLifecycle()
     val api = nav.graph.api
-    Column(Modifier.fillMaxSize().padding(top = 80.dp)) {
+    Column(Modifier.fillMaxSize().padding(top = if (touchLayout) 16.dp else 80.dp)) {
         GlassField(
             ui.query, vm::setQuery, "Movies, shows, episodes, channels",
             modifier = Modifier.padding(start = Tokens.SafeX, end = 16.dp).focusRequester(initialFocus()), width = 480.dp,

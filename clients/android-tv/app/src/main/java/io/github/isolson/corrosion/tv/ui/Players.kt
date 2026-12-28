@@ -28,7 +28,6 @@ import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.State
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableStateOf
-import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.runtime.withFrameNanos
@@ -161,14 +160,16 @@ fun initialFocus(ready: Boolean = true): FocusRequester {
 @Composable
 fun tickingNow(intervalMs: Long = 15_000): State<Instant> {
     val lifecycle = LocalLifecycleOwner.current.lifecycle
-    return produceState(Instant.now(), lifecycle, intervalMs) {
+    val now = remember { mutableStateOf(Instant.now()) }
+    LaunchedEffect(lifecycle, intervalMs) {
         lifecycle.repeatOnLifecycle(Lifecycle.State.STARTED) {
             while (true) {
-                value = Instant.now()
+                now.value = Instant.now()
                 delay(intervalMs)
             }
         }
     }
+    return now
 }
 
 /**

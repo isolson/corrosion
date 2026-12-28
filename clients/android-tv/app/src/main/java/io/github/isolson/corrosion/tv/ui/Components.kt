@@ -29,7 +29,8 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.Immutable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
-import androidx.compose.runtime.produceState
+import androidx.compose.runtime.mutableStateOf
+import androidx.compose.runtime.setValue
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.withFrameNanos
 import androidx.compose.ui.focus.FocusRequester
@@ -100,18 +101,15 @@ fun CorrosionApi.landscape(item: Item, width: Int = 560): Art =
 
 @Composable
 fun ArtImage(art: Art, modifier: Modifier = Modifier, contentScale: ContentScale = ContentScale.Crop, fallback: String = "") {
-    val cached = remember(art.blurHash, art.wide) {
-        art.blurHash?.let { BlurHashPainterCache.get(it, art.wide) }
+    var placeholder by remember(art.blurHash, art.wide) {
+        mutableStateOf(art.blurHash?.let { BlurHashPainterCache.get(it, art.wide) })
     }
-    val placeholder by produceState<BitmapPainter?>(initialValue = cached, art.blurHash, art.wide) {
-        val hash = art.blurHash
-        if (hash == null) {
-            value = null
-            return@produceState
-        }
+    LaunchedEffect(art.blurHash, art.wide) {
+        val hash = art.blurHash ?: return@LaunchedEffect
+        if (placeholder != null) return@LaunchedEffect
         BlurHashPainterCache.get(hash, art.wide)?.let {
-            value = it
-            return@produceState
+            placeholder = it
+            return@LaunchedEffect
         }
         val w = if (art.wide) 20 else 12
         val h = if (art.wide) 12 else 18
@@ -123,7 +121,7 @@ fun ArtImage(art: Art, modifier: Modifier = Modifier, contentScale: ContentScale
         if (decoded != null) {
             BlurHashPainterCache.put(hash, art.wide, decoded)
         }
-        value = decoded
+        placeholder = decoded
     }
     Box(modifier.background(Tokens.Surface), contentAlignment = Alignment.Center) {
         if (art.url == null) {

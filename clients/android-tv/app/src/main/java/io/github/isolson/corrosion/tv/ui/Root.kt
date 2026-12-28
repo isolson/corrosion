@@ -239,9 +239,9 @@ fun CorrosionRoot(graph: AppGraph, links: Flow<DeepLink>) {
                 else -> {
                     BackHandler(stack.size > 1) { nav.back() }
                     val entry = stack.last()
-                    CompositionLocalProvider(LocalViewModelStoreOwner provides entry, LocalFocusMemory provides entry.focus) {
+                    val focus = remember(entry) { entry.focus.apply { restore = key } }
+                    CompositionLocalProvider(LocalViewModelStoreOwner provides entry, LocalFocusMemory provides focus) {
                         key(entry) {
-                            remember { entry.focus.restore = entry.focus.key }
                             holder.SaveableStateProvider(entry.id) {
                                 when (val r = entry.route) {
                                     Route.Main -> Box(insets) { MainScreen(nav, s) }

@@ -364,6 +364,10 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                         }
                     }
                 },
+                onRelease = { view ->
+                    view.player = null
+                    if (playerView === view) playerView = null
+                },
                 update = { view ->
                     if (view.player !== player) view.player = player
                     if (view.useController != useDefaultController) {

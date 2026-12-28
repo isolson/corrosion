@@ -6,6 +6,7 @@ import android.content.pm.PackageManager
 import android.content.res.Configuration
 import android.graphics.Color
 import android.os.Bundle
+import android.view.InputDevice
 import android.view.KeyEvent
 import android.view.WindowManager
 import androidx.activity.ComponentActivity
@@ -105,23 +106,40 @@ open class MainActivity : ComponentActivity() {
 
     internal var playerKey: ((Int) -> Boolean)? = null
 
-    override fun onKeyDown(keyCode: Int, event: KeyEvent): Boolean {
-        if (!isTv && event.hasNoModifiers() && event.repeatCount == 0 && !isInPictureInPictureMode &&
-            playerKey?.invoke(keyCode) == true
-        ) return true
-        return super.onKeyDown(keyCode, event)
+    // Consume the complete press, including repeats and key-up, even if Escape closes the player.
+    private val handledKeys = mutableSetOf<Int>()
+
+    override fun onWindowFocusChanged(hasFocus: Boolean) {
+        super.onWindowFocusChanged(hasFocus)
+        if (!hasFocus) handledKeys.clear()
     }
 
-    override fun onKeyShortcut(keyCode: Int, event: KeyEvent): Boolean {
-        if (!isTv && hasTouchscreen && !isInPictureInPictureMode && event.hasModifiers(KeyEvent.META_CTRL_ON)) {
-            val session = (application as? CorrosionApplication)?.graph?.session
-            val link = keyboardDestination(keyCode)
-            if (session != null && link != null && link.allowed(session)) {
-                if (event.repeatCount == 0) destinations.trySend(link)
-                return true
+    override fun dispatchKeyEvent(event: KeyEvent): Boolean {
+        val key = event.keyCode
+        if (event.action == KeyEvent.ACTION_UP && handledKeys.remove(key)) return true
+        if (event.action == KeyEvent.ACTION_DOWN && !isTv && hasTouchscreen && !isInPictureInPictureMode) {
+            if (event.repeatCount > 0 && key in handledKeys) return true
+            if (event.repeatCount == 0) {
+                handledKeys.remove(key)
+                val handled = when {
+                    event.hasModifiers(KeyEvent.META_CTRL_ON) -> followShortcut(key)
+                    event.hasNoModifiers() && event.isFromSource(InputDevice.SOURCE_KEYBOARD) ->
+                        playerKey?.invoke(key) == true
+                    else -> false
+                }
+                if (handled) {
+                    handledKeys.add(key)
+                    return true
+                }
             }
         }
-        return super.onKeyShortcut(keyCode, event)
+        return super.dispatchKeyEvent(event)
+    }
+
+    private fun followShortcut(key: Int): Boolean {
+        val link = keyboardDestination(key) ?: return false
+        val session = (application as? CorrosionApplication)?.graph?.session ?: return false
+        return link.allowed(session) && destinations.trySend(link).isSuccess
     }
 
     private fun acceptLink(intent: Intent) {

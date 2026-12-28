@@ -63,14 +63,18 @@ internal fun pipAspect(width: Int, height: Int, pixelRatio: Float): Int {
     return (ratio.coerceIn(.42f, 2.38f) * 1000).roundToInt()
 }
 
-private fun Player.pipParams(auto: Boolean, surface: View?): PictureInPictureParams {
-    val size = videoSize
-    return PictureInPictureParams.Builder().apply {
-        setAspectRatio(Rational(pipAspect(size.width, size.height, size.pixelWidthHeightRatio), 1000))
-        val rect = Rect()
-        if (surface?.getGlobalVisibleRect(rect) == true && !rect.isEmpty) setSourceRectHint(rect)
+private data class PipWindow(val auto: Boolean, val aspect: Int, val source: Rect?) {
+    fun params(): PictureInPictureParams = PictureInPictureParams.Builder().apply {
+        setAspectRatio(Rational(aspect, 1000))
+        source?.let { setSourceRectHint(it) }
         if (Build.VERSION.SDK_INT >= 31) setAutoEnterEnabled(auto)
     }.build()
+}
+
+private fun Player.pipWindow(auto: Boolean, surface: View?): PipWindow {
+    val size = videoSize
+    val source = Rect().takeIf { surface?.getGlobalVisibleRect(it) == true && !it.isEmpty }
+    return PipWindow(auto, pipAspect(size.width, size.height, size.pixelWidthHeightRatio), source)
 }
 
 internal tailrec fun Context.hostActivity(): ComponentActivity = when (this) {
@@ -150,9 +154,15 @@ internal fun playbackIntegration(
     }
     if (canPip) {
         DisposableEffect(activity, player, surface) {
+            var applied: PipWindow? = null
             fun update() {
                 if (Build.VERSION.SDK_INT >= 31 && !activity.isFinishing) {
-                    activity.tryPip { activity.setPictureInPictureParams(player.pipParams(player.isPlaying, surface)) }
+                    val next = player.pipWindow(player.isPlaying, surface)
+                    if (applied == next) return
+                    activity.tryPip {
+                        activity.setPictureInPictureParams(next.params())
+                        applied = next
+                    }
                 }
             }
             val listener = object : Player.Listener {
@@ -162,7 +172,7 @@ internal fun playbackIntegration(
             val mode = Consumer<PictureInPictureModeChangedInfo> { inPip = it.isInPictureInPictureMode }
             val leave = Runnable {
                 if (Build.VERSION.SDK_INT < 31 && player.isPlaying && !activity.isFinishing) {
-                    activity.tryPip { activity.enterPictureInPictureMode(player.pipParams(false, surface)) }
+                    activity.tryPip { activity.enterPictureInPictureMode(player.pipWindow(false, surface).params()) }
                 }
             }
             val layout = View.OnLayoutChangeListener { _, _, _, _, _, _, _, _, _ ->

@@ -78,7 +78,7 @@ Open Options during a movie or episode to change speed, pick available quality, 
 
 On Android 14 and later, scroll the touch controls to Audio output to open the system device picker. A brief notice identifies metered or cellular playback. An offline banner clears when a network becomes available.
 
-With a hardware keyboard, Ctrl+1, Ctrl+2 and Ctrl+3 open Movies, Shows and Live TV. Ctrl+F opens Search and Ctrl+comma opens Settings. During playback, Space toggles playback, M toggles mute and Escape closes the player. For movies and episodes, Left and Right skip ten seconds and C toggles captions. Focused controls take precedence.
+With a hardware keyboard, Ctrl+1, Ctrl+2 and Ctrl+3 open Movies, Shows and Live TV. Ctrl+F opens Search and Ctrl+comma opens Settings. During playback, Space toggles playback, M toggles mute and Escape closes the player. For movies and episodes, Left and Right skip ten seconds and C toggles captions. These playback shortcuts stay out of text fields and dialogs. After using touch, press Tab to give the keyboard focus.
 
 ## Remote keys
 

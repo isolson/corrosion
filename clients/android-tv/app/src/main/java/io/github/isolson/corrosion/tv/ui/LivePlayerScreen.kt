@@ -295,6 +295,10 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
                         this.player = player
                     }
                 },
+                onRelease = { view ->
+                    view.player = null
+                    if (playerView === view) playerView = null
+                },
                 update = { view ->
                     if (view.player !== player) view.player = player
                 },
@@ -705,7 +709,7 @@ private fun LiveCompanionDeck(
         ChannelFilterField(
             value = filter,
             onValueChange = onFilterChange,
-            modifier = Modifier.fillMaxWidth().onFocusChanged { onEditing(it.isFocused) },
+            modifier = Modifier.fillMaxWidth().onFocusChanged { onEditing(it.hasFocus) },
         )
 
         // Filterable Live TV channel list (2-column grid on wide Clamshell bottom screen, 1-column on narrow panes)

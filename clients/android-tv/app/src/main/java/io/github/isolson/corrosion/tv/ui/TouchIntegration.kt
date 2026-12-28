@@ -1,6 +1,5 @@
 package io.github.isolson.corrosion.tv.ui
 
-import android.content.Context
 import android.media.MediaRouter2
 import android.net.ConnectivityManager
 import android.net.Network
@@ -43,7 +42,7 @@ internal fun OutputButton() {
     })
 }
 
-// Only unhandled keyboard events reach this listener. Focused controls and TV remotes come first.
+// The player unregisters while a dialog, drawer or text editor owns the keyboard.
 @Composable
 internal fun PlayerKeys(
     enabled: Boolean,
@@ -97,8 +96,8 @@ internal fun NetworkNotice(playing: Boolean, modifier: Modifier = Modifier) {
     val context = LocalContext.current
     var status by remember { mutableStateOf<Connection?>(null) }
     // Keep the overlay out of PiP, and unregister as soon as the activity loses the foreground.
-    LifecycleResumeEffect(context) {
-        val manager = context.getSystemService(Context.CONNECTIVITY_SERVICE) as ConnectivityManager
+    val manager = remember(context) { context.getSystemService(ConnectivityManager::class.java) } ?: return
+    LifecycleResumeEffect(manager) {
         val callback = object : ConnectivityManager.NetworkCallback() {
             var current: Network? = null
             var active = true

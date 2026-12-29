@@ -1202,7 +1202,7 @@ impl Live {
         .map_err(|_| DEAD)??;
         // Serialize final validation and publication with device revocation.
         let mut db = a.db.lock().unwrap();
-        if db.identify(a, r).as_deref() != Some(user) {
+        if db.identify(a, r).is_none_or(|(uid, _)| uid != user) {
             return Err(NO);
         }
         if !db.users.get(user).is_some_and(auth::User::live_access) {

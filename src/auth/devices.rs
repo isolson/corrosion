@@ -96,7 +96,7 @@ pub(super) struct Device {
     jellyfin_hash: Option<String>,
     // The user ID an app signed in to Jellyfin still sends. It is valid for this session only.
     #[serde(default, skip_serializing_if = "Option::is_none")]
-    pub(super) jellyfin_uid: Option<String>,
+    jellyfin_uid: Option<String>,
 }
 
 // Jellyfin stores `$PBKDF2-SHA512$iterations=N$SALT$HASH` with hex salt and hash.
@@ -229,12 +229,12 @@ impl Db {
                 .map(|d| d.uid.as_str())
         }
     }
-    pub fn identify(&mut self, a: &App, r: &Call) -> Option<String> {
+    pub fn identify(&mut self, a: &App, r: &Call) -> Option<(String, Option<String>)> {
         let token = r.token();
         let owner = hash(token);
         let uid = self.session_user(a, &owner)?.to_owned();
         let cookie = r.session_cookie() == token;
-        if owner == hash(&a.cfg.api_key) {
+        let jellyfin_uid = if owner == hash(&a.cfg.api_key) {
             // The master key serves loopback automation only, never proxied public traffic.
             if cookie || r.public() || !r.ip.is_loopback() {
                 return None;
@@ -252,6 +252,7 @@ impl Db {
                 api.client = client;
             }
             api.last_used_at = Some(Utc::now());
+            None
         } else {
             let d = self.devices.get_mut(&owner)?;
             if cookie && !d.web() {
@@ -268,8 +269,9 @@ impl Db {
                 d.last_used_at = Some(now);
                 self.touched = true;
             }
-        }
-        Some(uid)
+            d.jellyfin_uid.clone()
+        };
+        Some((uid, jellyfin_uid))
     }
 
     pub(super) fn issue(&mut self, uid: &str, kind: Kind, client: Client) -> Result<String> {

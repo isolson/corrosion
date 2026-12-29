@@ -1264,9 +1264,13 @@ async fn dispatch(a: &App, r: &Call) -> Result {
     {
         return Err(MISS);
     }
-    let (uid, touched) = {
+    let (ident, touched) = {
         let mut db = a.db.lock().unwrap();
         (db.identify(a, r), std::mem::take(&mut db.touched))
+    };
+    let (uid, jellyfin_uid) = match ident {
+        Some((uid, jellyfin_uid)) => (Some(uid), jellyfin_uid),
+        None => (None, None),
     };
     // Persist the hourly web session refresh. After a failed write, the next change writes it.
     if touched {
@@ -1298,17 +1302,13 @@ async fn dispatch(a: &App, r: &Call) -> Result {
         return library::tagged_image(a, r, k, label).await;
     }
     let uid = uid.ok_or(NO)?;
-    let sent = [
-        r.get("userid"),
-        match p {
-            ["Users", user, ..] => user,
-            _ => "",
-        },
-    ];
-    if sent
-        .iter()
-        .any(|k| !k.is_empty() && !a.db.lock().unwrap().own_id(r, &uid, k))
-    {
+    let own = |k: &str| {
+        k.is_empty()
+            || k == uid
+            || (uid == ADMIN && k == "admin")
+            || jellyfin_uid.as_deref() == Some(k)
+    };
+    if !own(r.get("userid")) || matches!(p, ["Users", user, ..] if !own(user)) {
         return Err(DENY);
     }
     match (method, p) {

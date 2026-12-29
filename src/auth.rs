@@ -83,6 +83,9 @@ pub struct Db {
     #[serde(skip)]
     api: Option<Device>,
     pub imported: bool,
+    // Signed-in Jellyfin apps were imported. A repeat would restore revoked sessions.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub devices_imported: bool,
     // Admin override of the configured tuner slots.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub tuner_slots: Option<usize>,
@@ -129,6 +132,15 @@ impl Db {
             }
             Err(_) => panic!("cannot read state"),
         }
+    }
+    // A user ID in a request must be the session's own, or the Jellyfin ID imported with it.
+    pub fn own_id(&self, r: &Call, uid: &str, sent: &str) -> bool {
+        sent == uid
+            || (uid == ADMIN && sent == "admin")
+            || self
+                .devices
+                .get(&hash(r.token()))
+                .is_some_and(|d| d.uid == uid && d.jellyfin_uid.as_deref() == Some(sent))
     }
     pub fn is_admin(&self, uid: &str) -> bool {
         uid == ADMIN || self.users.get(uid).is_some_and(|u| u.admin)

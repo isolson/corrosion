@@ -730,6 +730,101 @@ async fn jellyfin_passwords_become_revocable_app_passwords() {
     expect(login("Viewer", "New horse 2"), 401).await;
 }
 
+#[cfg(feature = "jellyfin-import")]
+#[tokio::test]
+async fn jellyfin_devices_stay_signed_in_with_their_old_user_id() {
+    const OLD: &str = "A05FAE00-0000-4000-8000-00000000000A";
+    const OTHER: &str = "933CBB00-0000-4000-8000-00000000000B";
+    let s = Site::new(json!({})).await;
+    let mut ids = vec![];
+    for name in ["Viewer", "Other", "Off", "Open"] {
+        let user = s.post("/account/users", json!({"Username":name})).await;
+        ids.push(user["Id"].as_str().unwrap().to_owned());
+    }
+    s.app
+        .db
+        .lock()
+        .unwrap()
+        .users
+        .get_mut(&ids[0])
+        .unwrap()
+        .admin = true;
+    let path = s._dir.path().join("devices.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    let pw = format!("$PBKDF2-SHA512$iterations=1000$00${}", "AB".repeat(64));
+    let token = |c: &str| c.repeat(32);
+    conn.execute_batch(&format!(
+        "CREATE TABLE Users(Id,Username,Password);
+         CREATE TABLE Permissions(Id INTEGER PRIMARY KEY,Kind INTEGER,Value INTEGER,UserId);
+         CREATE TABLE Devices(UserId,AccessToken,AppName,AppVersion,DeviceName);
+         INSERT INTO Users VALUES('{OLD}','viewer','{pw}'),('{OTHER}','Other','{pw}'),
+           ('off','Off','{pw}'),('open','Open',NULL),('gone','Gone','{pw}');
+         INSERT INTO Permissions(Kind,Value,UserId) VALUES(2,1,'off');
+         INSERT INTO Devices VALUES('{OLD}','{}','TV App','1.2','Den'),
+           ('{OTHER}','{}','TV App','1.2','Loft'),('off','{}','TV App','1.2','Off'),
+           ('{OLD}','{}','Jellyfin Web','1','Firefox'),('open','{}','TV App','1','Open'),
+           ('gone','{}','TV App','1','Gone'),('{OLD}','','TV App','1','Empty');",
+        token("a"),
+        token("b"),
+        token("c"),
+        token("d"),
+        token("e"),
+        token("f"),
+    ))
+    .unwrap();
+    let path = path.to_str().unwrap();
+    import::passwords(&s.app, path).unwrap();
+    let report = import::DeviceReport {
+        imported: 2,
+        skipped_disabled: 1,
+        skipped_web: 1,
+        no_user: 2,
+    };
+    assert_eq!(import::devices(&s.app, path).unwrap(), report);
+
+    let get = |path: String, c: &str| s.public("GET", &path).header("x-emby-token", token(c));
+    let simple = OLD.replace('-', "").to_lowercase();
+    for id in [OLD, &simple, &ids[0]] {
+        expect(get(format!("/Users/{id}/Items"), "a"), 200).await;
+        expect(get(format!("/Items?userId={id}"), "a"), 200).await;
+        // Another user's old ID, or the same old ID on another session, is refused.
+        expect(get(format!("/Users/{id}/Items"), "b"), 403).await;
+        expect(get(format!("/Items?userId={id}"), "b"), 403).await;
+    }
+    expect(get(format!("/Users/{OTHER}/Items"), "a"), 403).await;
+    assert_eq!(value(get(format!("/Users/{OLD}"), "a")).await["Id"], ids[0]);
+    for c in ["c", "d", "e", "f"] {
+        expect(get("/Items".into(), c), 401).await;
+    }
+    // It never gives admin rights, even to an administrator.
+    expect(get("/Sessions".into(), "a"), 403).await;
+
+    // Only a digest is stored, and the sessions survive a restart.
+    let raw = fs::read_to_string(&s.app.cfg.state).unwrap();
+    assert!(!raw.contains(&token("a")));
+    let owner = hash(&token("a"));
+    let db = auth::Db::load(&s.app.cfg.state);
+    assert_eq!(db.session_user(&s.app, &owner), Some(ids[0].as_str()));
+
+    // A repeat, also after a restart, does not restore a revoked session.
+    let saved: V = serde_json::from_str(&raw).unwrap();
+    let revoke = async |id: &V| {
+        let path = format!("/account/devices/{}", id.as_str().unwrap());
+        expect(s.req("DELETE", &path), 204).await
+    };
+    revoke(&saved["devices"][hash(&token("b"))]["id"]).await;
+    assert!(import::devices(&s.app, path).is_err());
+    assert!(auth::Db::load(&s.app.cfg.state).devices_imported);
+    expect(get("/Items".into(), "b"), 401).await;
+    expect(get("/Items".into(), "a"), 200).await;
+
+    // Revoking the imported password ends that user's imported sessions.
+    let mut devices = saved["devices"].as_object().unwrap().values();
+    let password = devices.find(|d| d["uid"] == ids[0] && d["jellyfin_hash"].is_string());
+    revoke(&password.unwrap()["id"]).await;
+    expect(get("/Items".into(), "a"), 401).await;
+}
+
 #[tokio::test]
 async fn abandoned_jellyfin_password_login_keeps_hashing_lock() {
     let s = Site::new(json!({})).await;

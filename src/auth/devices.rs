@@ -94,6 +94,9 @@ pub(super) struct Device {
     // A Jellyfin password hash. Its map key is random, so no plain digest can match it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     jellyfin_hash: Option<String>,
+    // The user ID an app signed in to Jellyfin still sends. It is valid for this session only.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub(super) jellyfin_uid: Option<String>,
 }
 
 // Jellyfin stores `$PBKDF2-SHA512$iterations=N$SALT$HASH` with hex salt and hash.
@@ -162,6 +165,7 @@ impl Device {
             created_at: Some(now),
             last_used_at: Some(now),
             jellyfin_hash: None,
+            jellyfin_uid: None,
         }
     }
     fn web(&self) -> bool {
@@ -339,6 +343,37 @@ impl Db {
         d.last_used_at = None;
         d.jellyfin_hash = Some(raw);
         self.devices.insert(hash(&(id() + &id())), d);
+    }
+
+    // Keep an app signed in to Jellyfin signed in here, under the user's imported password, so
+    // revoking that password ends it. False when the user has no imported password.
+    #[cfg(feature = "jellyfin-import")]
+    pub fn add_jellyfin_session(
+        &mut self,
+        uid: &str,
+        jellyfin_uid: &str,
+        token: &str,
+        [app_name, device_name, version]: [String; 3],
+    ) -> bool {
+        let Some(password) = self
+            .devices
+            .values()
+            .find(|d| d.uid == uid && d.jellyfin_hash.is_some())
+            .map(|d| d.id.clone())
+        else {
+            return false;
+        };
+        let client = Client {
+            app_name: short(&app_name),
+            device_name: short(&device_name),
+            version: short(&version),
+        };
+        let mut d = Device::new(uid, session_id(token), Kind::AppPassword, client);
+        d.app_password_id = Some(password);
+        d.jellyfin_uid = Some(guid(jellyfin_uid));
+        d.last_used_at = None;
+        self.devices.entry(hash(token)).or_insert(d);
+        true
     }
 
     // The key and hash to verify outside the state lock.

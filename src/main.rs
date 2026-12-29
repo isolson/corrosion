@@ -476,7 +476,7 @@ impl Server {
 fn main() {
     let mut args = std::env::args().skip(1);
     let raw = fs::read(args.next().expect(
-        "usage: corrosion CONFIG [setup-code|import|import-metadata jellyfin.db [METADATA_DIR]|import-passwords jellyfin.db]",
+        "usage: corrosion CONFIG [setup-code|import|import-metadata jellyfin.db [METADATA_DIR]|import-passwords jellyfin.db|import-devices jellyfin.db]",
     ))
     .expect("read config");
     let cfg = parse_config(&raw).unwrap_or_else(|e| panic!("{e}"));
@@ -498,6 +498,11 @@ fn main() {
         // The Jellyfin metadata folder, when the database is a copy elsewhere.
         let metadata = args.next().map(PathBuf::from);
         let metadata = metadata.as_deref();
+        if cmd == "import-devices" {
+            let report = import::devices(&app, &db).expect("import failed");
+            println!("{}", json!(report));
+            return;
+        }
         if cmd == "import-passwords" {
             let report = import::passwords(&app, &db).expect("import failed");
             println!("{}", json!(report));
@@ -513,7 +518,7 @@ fn main() {
             // is safe beside a running server, which applies it on its next scan.
             "import-metadata" => import::metadata(&app, &db, metadata),
             _ => panic!(
-                "usage: corrosion CONFIG [import|import-metadata jellyfin.db [METADATA_DIR]|import-passwords jellyfin.db]"
+                "usage: corrosion CONFIG [import|import-metadata jellyfin.db [METADATA_DIR]|import-passwords jellyfin.db|import-devices jellyfin.db]"
             ),
         }
         .expect("import failed");
@@ -1293,15 +1298,16 @@ async fn dispatch(a: &App, r: &Call) -> Result {
         return library::tagged_image(a, r, k, label).await;
     }
     let uid = uid.ok_or(NO)?;
-    if !r.get("userid").is_empty()
-        && r.get("userid") != uid
-        && !(uid == ADMIN && r.get("userid") == "admin")
-    {
-        return Err(DENY);
-    }
-    if let ["Users", user, ..] = p
-        && *user != uid
-        && !(uid == ADMIN && *user == "admin")
+    let sent = [
+        r.get("userid"),
+        match p {
+            ["Users", user, ..] => user,
+            _ => "",
+        },
+    ];
+    if sent
+        .iter()
+        .any(|k| !k.is_empty() && !a.db.lock().unwrap().own_id(r, &uid, k))
     {
         return Err(DENY);
     }

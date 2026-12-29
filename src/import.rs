@@ -105,7 +105,7 @@ fn snapshot(path: &str) -> Result<Connection> {
     Ok(conn)
 }
 // Match files by their exact local path. Never copy authentication data;
-// `passwords` does that on request.
+// `passwords` and `devices` do that on request.
 pub fn run(a: &App, path: &str, metadata_dir: Option<&Path>) -> Result<Report> {
     let conn = snapshot(path)?;
     let limits = limits(&conn)?;
@@ -280,6 +280,68 @@ pub fn passwords(a: &App, path: &str) -> Result<PasswordReport> {
                     db.set_jellyfin_password(&uid, p);
                     report.imported += 1;
                 }
+            }
+        }
+        Ok(report)
+    })
+}
+#[derive(Serialize, Debug, PartialEq, Default)]
+pub struct DeviceReport {
+    pub imported: usize,
+    pub skipped_disabled: usize,
+    // The browser app is replaced and needs a passkey.
+    pub skipped_web: usize,
+    // No Corrosion user of the same name, or that user has no imported password.
+    pub no_user: usize,
+}
+// Keep apps that are signed in to Jellyfin signed in. Run it after `passwords`, with the
+// server stopped. A repeat is refused: it would restore sessions revoked since. Only a digest of
+// each token is stored.
+pub fn devices(a: &App, path: &str) -> Result<DeviceReport> {
+    let conn = snapshot(path)?;
+    let limits = limits(&conn)?;
+    let mut devices = conn
+        .prepare(
+            "SELECT hex(u.Id), u.Id, u.Username, d.AccessToken, d.AppName, d.DeviceName, d.AppVersion
+             FROM Devices d JOIN Users u ON u.Id = d.UserId WHERE length(d.AccessToken) >= 32",
+        )
+        .map_err(|_| BAD)?;
+    let rows = devices
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                [r.get::<_, String>(1)?, r.get(2)?, r.get(3)?],
+                [r.get::<_, String>(4)?, r.get(5)?, r.get(6)?],
+            ))
+        })
+        .map_err(|_| BAD)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| BAD)?;
+    auth::change(a, |db| {
+        if db.devices_imported {
+            return Err(Code::CONFLICT);
+        }
+        db.devices_imported = true;
+        let mut report = DeviceReport::default();
+        for (src, [jellyfin_uid, name, token], client) in rows {
+            if limits.get(&src).is_some_and(|l| l.disabled) {
+                report.skipped_disabled += 1;
+                continue;
+            }
+            if client[0] == "Jellyfin Web" {
+                report.skipped_web += 1;
+                continue;
+            }
+            let uid = db
+                .users
+                .iter()
+                .find(|(_, u)| u.name.eq_ignore_ascii_case(&name))
+                .map(|(k, _)| k.clone());
+            match uid {
+                Some(uid) if db.add_jellyfin_session(&uid, &jellyfin_uid, &token, client) => {
+                    report.imported += 1
+                }
+                _ => report.no_user += 1,
             }
         }
         Ok(report)

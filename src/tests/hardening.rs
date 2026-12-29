@@ -655,6 +655,120 @@ async fn import_carries_jellyfin_access_restrictions() {
     }
 }
 
+#[cfg(feature = "jellyfin-import")]
+#[tokio::test]
+async fn jellyfin_passwords_become_revocable_app_passwords() {
+    let s = Site::new(json!({})).await;
+    for name in ["Viewer", "Open", "Old", "Off"] {
+        s.post("/account/users", json!({"Username":name})).await;
+    }
+    let path = s._dir.path().join("passwords.db");
+    let conn = rusqlite::Connection::open(&path).unwrap();
+    conn.execute_batch(
+        "CREATE TABLE Users(Id,Username,Password);
+         CREATE TABLE Permissions(Id INTEGER PRIMARY KEY,Kind INTEGER,Value INTEGER,UserId);
+         INSERT INTO Permissions(Kind,Value,UserId) VALUES(2,1,'off');
+         INSERT INTO Users VALUES('open','Open',NULL),('gone','Gone',NULL),
+           ('old','Old','$PBKDF2$iterations=1000$AA$BB');",
+    )
+    .unwrap();
+    // Python hashlib.pbkdf2_hmac('sha512', pw, bytes(range(16)), 1000) in Jellyfin's format.
+    let first = "$PBKDF2-SHA512$iterations=1000$000102030405060708090A0B0C0D0E0F$3BC18D0C12F7496ED4CCC9FBC2AD0385F6D5D98B2E4D5BBF8BE7A981AC2AE2D21174B32051E2AD99ABBFA4EC8CF78E6791C383924E54DA61786D93F150495874";
+    let second = "$PBKDF2-SHA512$iterations=1000$000102030405060708090A0B0C0D0E0F$1A9A4922BAD2DBCD70DAAD7E7F49CDD810271C5B7AD5F6A1529339E408F2B103AC544745DD13EC1A0C6DDAD8F95857EE6D1A9F7E78B3AEA44F1D16A7CF1C7F7B";
+    for (id, name) in [("viewer", "viewer"), ("off", "Off")] {
+        conn.execute("INSERT INTO Users VALUES(?1,?2,?3)", [id, name, first])
+            .unwrap();
+    }
+    let path = path.to_str().unwrap();
+    let report = import::PasswordReport {
+        imported: 1,
+        skipped_disabled: 1,
+        no_user: 1,
+        no_password: 1,
+        unsupported: 1,
+    };
+    // It works after the one-shot import, and a repeat adds no second password.
+    s.app.db.lock().unwrap().imported = true;
+    assert_eq!(import::passwords(&s.app, path).unwrap(), report);
+    assert_eq!(import::passwords(&s.app, path).unwrap(), report);
+
+    let login = |name: &str, pw: &str| {
+        s.public("POST", "/Users/AuthenticateByName")
+            .json(&json!({"Username":name,"Pw":pw}))
+    };
+    expect(login("Viewer", "Wrong horse"), 401).await;
+    expect(login("Viewer", first), 401).await;
+    expect(login("Off", "Old horse 1"), 401).await;
+    expect(login("Open", ""), 401).await;
+    let session = value(login("viewer", "Old horse 1")).await;
+    let token = session["AccessToken"].as_str().unwrap();
+    let items = || s.public("GET", "/Items").header("x-emby-token", token);
+    expect(items(), 200).await;
+    // The stored hash never leaves the server.
+    let devices = s.get("/account/devices").await;
+    assert!(!devices.to_string().contains("PBKDF2"));
+
+    // A changed Jellyfin password replaces the old one.
+    conn.execute("UPDATE Users SET Password=?1 WHERE Id='viewer'", [second])
+        .unwrap();
+    import::passwords(&s.app, path).unwrap();
+    expect(login("Viewer", "Old horse 1"), 401).await;
+    expect(login("Viewer", "New horse 2"), 200).await;
+
+    let saved: V = serde_json::from_slice(&fs::read(&s.app.cfg.state).unwrap()).unwrap();
+    let stored: Vec<_> = saved["devices"]
+        .as_object()
+        .unwrap()
+        .values()
+        .filter(|d| d["jellyfin_hash"].is_string())
+        .collect();
+    assert_eq!(stored.len(), 1);
+    // Revoking it ends its sessions, like any app password.
+    let key = stored[0]["id"].as_str().unwrap();
+    expect(s.req("DELETE", &format!("/account/devices/{key}")), 204).await;
+    expect(items(), 401).await;
+    expect(login("Viewer", "New horse 2"), 401).await;
+}
+
+#[tokio::test]
+async fn abandoned_jellyfin_password_login_keeps_hashing_lock() {
+    let s = Site::new(json!({})).await;
+    let uid = s.post("/account/users", json!({"Username":"Viewer"})).await["Id"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    let hash = "$PBKDF2-SHA512$iterations=1000$000102030405060708090A0B0C0D0E0F$3BC18D0C12F7496ED4CCC9FBC2AD0385F6D5D98B2E4D5BBF8BE7A981AC2AE2D21174B32051E2AD99ABBFA4EC8CF78E6791C383924E54DA61786D93F150495874";
+    s.app
+        .db
+        .lock()
+        .unwrap()
+        .set_jellyfin_password(&uid, hash.into());
+
+    let gate = s.app.auth.hash_gate.clone().lock_owned().await;
+    let client = tokio::spawn(
+        s.public("POST", "/Users/AuthenticateByName")
+            .json(&json!({"Username":"Viewer","Pw":"Old horse 1"}))
+            .send(),
+    );
+    tokio::time::timeout(Duration::from_secs(5), async {
+        while s.app.auth.hashing.try_lock().is_ok() {
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    })
+    .await
+    .unwrap();
+    // The client leaves mid-hash. Hyper drops the handler; the blocking task keeps the lock.
+    client.abort();
+    tokio::time::sleep(Duration::from_millis(300)).await;
+    assert!(s.app.auth.hashing.try_lock().is_err());
+    drop(gate);
+    tokio::time::timeout(Duration::from_secs(5), async {
+        let _ = s.app.auth.hashing.lock().await;
+    })
+    .await
+    .unwrap();
+}
+
 #[tokio::test]
 async fn public_info_logout_cookie_favicon_and_robots() {
     let s = Site::new(json!({})).await;

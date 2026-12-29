@@ -91,6 +91,49 @@ pub(super) struct Device {
     created_at: Option<DateTime<Utc>>,
     #[serde(default)]
     last_used_at: Option<DateTime<Utc>>,
+    // A Jellyfin password hash. Its map key is random, so no plain digest can match it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    jellyfin_hash: Option<String>,
+}
+
+// Jellyfin stores `$PBKDF2-SHA512$iterations=N$SALT$HASH` with hex salt and hash.
+pub struct JellyfinHash {
+    rounds: u32,
+    salt: Vec<u8>,
+    hash: Vec<u8>,
+}
+impl JellyfinHash {
+    pub fn parse(s: &str) -> Option<Self> {
+        let hex = |s: &str| -> Option<Vec<u8>> {
+            s.as_bytes()
+                .chunks(2)
+                .map(|b| match b {
+                    [a, b] => {
+                        let digit = |c: &u8| (*c as char).to_digit(16);
+                        Some((digit(a)? * 16 + digit(b)?) as u8)
+                    }
+                    _ => None,
+                })
+                .collect()
+        };
+        let mut parts = s.strip_prefix("$PBKDF2-SHA512$iterations=")?.split('$');
+        let out = Self {
+            rounds: parts.next()?.parse().ok()?,
+            salt: hex(parts.next()?)?,
+            hash: hex(parts.next()?)?,
+        };
+        // Bound the work one sign-in can cost and refuse truncated hashes.
+        (parts.next().is_none()
+            && (1..=1_000_000).contains(&out.rounds)
+            && !out.salt.is_empty()
+            && (32..=64).contains(&out.hash.len()))
+        .then_some(out)
+    }
+    pub(super) fn verify(&self, pw: &str) -> bool {
+        let mut out = vec![0; self.hash.len()];
+        pbkdf2::pbkdf2_hmac::<sha2::Sha512>(pw.as_bytes(), &self.salt, self.rounds, &mut out);
+        out.ct_eq(&self.hash).into()
+    }
 }
 
 fn password() -> String {
@@ -118,6 +161,7 @@ impl Device {
             client,
             created_at: Some(now),
             last_used_at: Some(now),
+            jellyfin_hash: None,
         }
     }
     fn web(&self) -> bool {
@@ -276,6 +320,37 @@ impl Db {
             return Err(NO);
         }
         Ok(digest)
+    }
+
+    // Store a Jellyfin password as the user's revocable app password. A repeat replaces the hash.
+    #[cfg(any(test, feature = "jellyfin-import"))]
+    pub fn set_jellyfin_password(&mut self, uid: &str, raw: String) {
+        if let Some(d) = self
+            .devices
+            .values_mut()
+            .find(|d| d.uid == uid && d.jellyfin_hash.is_some())
+        {
+            d.jellyfin_hash = Some(raw);
+            return;
+        }
+        let client = Client::default().defaults("Jellyfin", "Jellyfin password");
+        let mut d = Device::new(uid, id(), Kind::AppPassword, client);
+        d.app = true;
+        d.last_used_at = None;
+        d.jellyfin_hash = Some(raw);
+        self.devices.insert(hash(&(id() + &id())), d);
+    }
+
+    // The key and hash to verify outside the state lock.
+    pub(super) fn jellyfin_password(&self, name: &str) -> Option<(String, JellyfinHash)> {
+        self.devices.iter().find_map(|(key, d)| {
+            let raw = d.jellyfin_hash.as_deref().filter(|_| d.app)?;
+            let user = self.users.get(&d.uid)?;
+            user.name
+                .eq_ignore_ascii_case(name)
+                .then(|| JellyfinHash::parse(raw))?
+                .map(|h| (key.clone(), h))
+        })
     }
 
     pub(super) fn app_login(&mut self, a: &App, r: &Call, digest: &str) -> Result {

@@ -104,7 +104,8 @@ fn snapshot(path: &str) -> Result<Connection> {
     readable(&conn).map_err(|_| BAD)?;
     Ok(conn)
 }
-// Match files by their exact local path. Never copy authentication data.
+// Match files by their exact local path. Never copy authentication data;
+// `passwords` does that on request.
 pub fn run(a: &App, path: &str, metadata_dir: Option<&Path>) -> Result<Report> {
     let conn = snapshot(path)?;
     let limits = limits(&conn)?;
@@ -225,6 +226,63 @@ pub fn run(a: &App, path: &str, metadata_dir: Option<&Path>) -> Result<Report> {
         report.artwork_copied = meta.artwork_copied;
         report.artwork_missing = meta.artwork_missing;
         report
+    })
+}
+#[derive(Serialize, Debug, PartialEq, Default)]
+pub struct PasswordReport {
+    pub imported: usize,
+    pub skipped_disabled: usize,
+    // Jellyfin users with no Corrosion user of the same name.
+    pub no_user: usize,
+    // Jellyfin allows an empty password. Corrosion does not.
+    pub no_password: usize,
+    pub unsupported: usize,
+}
+// Repeatable. Give each Corrosion user the password of the Jellyfin user with the same
+// name, as an app password. Run it with the server stopped, which never rereads state.
+pub fn passwords(a: &App, path: &str) -> Result<PasswordReport> {
+    let conn = snapshot(path)?;
+    let limits = limits(&conn)?;
+    let mut users = conn
+        .prepare("SELECT hex(Id), Username, Password FROM Users")
+        .map_err(|_| BAD)?;
+    let rows = users
+        .query_map([], |r| {
+            Ok((
+                r.get::<_, String>(0)?,
+                r.get::<_, String>(1)?,
+                r.get::<_, Option<String>>(2)?,
+            ))
+        })
+        .map_err(|_| BAD)?
+        .collect::<rusqlite::Result<Vec<_>>>()
+        .map_err(|_| BAD)?;
+    auth::change(a, |db| {
+        let mut report = PasswordReport::default();
+        for (src, name, password) in rows {
+            if limits.get(&src).is_some_and(|l| l.disabled) {
+                report.skipped_disabled += 1;
+                continue;
+            }
+            let Some(uid) = db
+                .users
+                .iter()
+                .find(|(_, u)| u.name.eq_ignore_ascii_case(&name))
+                .map(|(k, _)| k.clone())
+            else {
+                report.no_user += 1;
+                continue;
+            };
+            match password.filter(|p| !p.is_empty()) {
+                None => report.no_password += 1,
+                Some(p) if auth::JellyfinHash::parse(&p).is_none() => report.unsupported += 1,
+                Some(p) => {
+                    db.set_jellyfin_password(&uid, p);
+                    report.imported += 1;
+                }
+            }
+        }
+        Ok(report)
     })
 }
 // Repeatable metadata and artwork import. Never touches users, devices or watch state.

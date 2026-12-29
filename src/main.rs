@@ -476,7 +476,7 @@ impl Server {
 fn main() {
     let mut args = std::env::args().skip(1);
     let raw = fs::read(args.next().expect(
-        "usage: corrosion CONFIG [setup-code|import|import-metadata jellyfin.db [METADATA_DIR]]",
+        "usage: corrosion CONFIG [setup-code|import|import-metadata jellyfin.db [METADATA_DIR]|import-passwords jellyfin.db]",
     ))
     .expect("read config");
     let cfg = parse_config(&raw).unwrap_or_else(|e| panic!("{e}"));
@@ -498,6 +498,11 @@ fn main() {
         // The Jellyfin metadata folder, when the database is a copy elsewhere.
         let metadata = args.next().map(PathBuf::from);
         let metadata = metadata.as_deref();
+        if cmd == "import-passwords" {
+            let report = import::passwords(&app, &db).expect("import failed");
+            println!("{}", json!(report));
+            return;
+        }
         let report = match cmd.as_str() {
             // Scan first so watch state matches current files and the next start is warm.
             "import" => {
@@ -508,7 +513,7 @@ fn main() {
             // is safe beside a running server, which applies it on its next scan.
             "import-metadata" => import::metadata(&app, &db, metadata),
             _ => panic!(
-                "usage: corrosion CONFIG [import|import-metadata jellyfin.db [METADATA_DIR]]"
+                "usage: corrosion CONFIG [import|import-metadata jellyfin.db [METADATA_DIR]|import-passwords jellyfin.db]"
             ),
         }
         .expect("import failed");

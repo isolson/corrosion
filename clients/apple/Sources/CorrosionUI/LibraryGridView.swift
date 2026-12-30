@@ -113,12 +113,7 @@ struct LibraryGridView: View {
                         let prefetchId = model.items.indices.contains(prefetchIndex) ? model.items[prefetchIndex].id : nil
                         ForEach(model.items) { item in
                             NavigationLink(value: Route.item(item)) {
-                                VStack(alignment: .leading, spacing: 8) {
-                                    ArtworkImage(url: account.client.posterURL(item), blurHash: item.blurHash(kind: .primary), fallbackTitle: item.name, aspect: 2 / 3)
-                                        .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
-                                    Text(item.name).themeFont(Theme.caption, weight: .semibold, relativeTo: .caption).foregroundStyle(Theme.text).lineLimit(1)
-                                        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-                                }
+                                LibraryGridTile(item: item, client: account.client)
                             }
                             .cardStyle()
                             .itemContextMenu(item)
@@ -178,5 +173,42 @@ struct LibraryGridView: View {
         .focusSectionIfAvailable()
         .haptic(.selection, trigger: model.letter)
         .accessibilityLabel("Jump to letter")
+    }
+}
+
+struct LibraryGridTile: View {
+    var item: Item
+    var client: CorrosionClient
+
+    #if os(tvOS)
+    /// Insets the single-line caption inside tvOS `.card` buttons so the card's
+    /// rounded bottom corners never clip the first letter or trailing ellipsis.
+    static let captionInsets = EdgeInsets(top: 8, leading: 14, bottom: 12, trailing: 14)
+    #endif
+
+    var body: some View {
+        #if os(tvOS)
+        VStack(alignment: .leading, spacing: 0) {
+            ArtworkImage(url: client.posterURL(item), blurHash: item.blurHash(kind: .primary), fallbackTitle: item.name, aspect: 2 / 3)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+            Text(item.name)
+                .themeFont(Theme.caption, weight: .semibold, relativeTo: .caption)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .padding(Self.captionInsets)
+        }
+        #else
+        VStack(alignment: .leading, spacing: 8) {
+            ArtworkImage(url: client.posterURL(item), blurHash: item.blurHash(kind: .primary), fallbackTitle: item.name, aspect: 2 / 3)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+            Text(item.name)
+                .themeFont(Theme.caption, weight: .semibold, relativeTo: .caption)
+                .foregroundStyle(Theme.text)
+                .lineLimit(1)
+                .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        }
+        #endif
     }
 }

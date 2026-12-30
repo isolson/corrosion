@@ -1,3 +1,4 @@
+import CorrosionKit
 import SwiftUI
 import Testing
 @testable import CorrosionUI
@@ -31,6 +32,43 @@ import AppKit
         #expect(host.window === window)
         #endif
     }
+
+    #if os(tvOS)
+    @Test func searchFieldAndLongResultsShareTheVerticalScrollView() async throws {
+        let transport = ScriptedTransport()
+        let (session, _, _) = makeSession(transport)
+        let auth = try JSONDecoder().decode(AuthResult.self, from: Data(#"{"AccessToken":"x","User":\#(me)}"#.utf8))
+        session.complete(auth, server: server)
+        let episodes = (1...12).map { #"{"Id":"e\#($0)","Name":"Match \#($0)","Type":"Episode"}"# }
+        transport.respond("GET", "/Search/Hints", body: #"{"Items":[\#(episodes.joined(separator: ","))]}"#)
+        transport.respond("GET", "/LiveTv/Channels", body: #"{"Items":[]}"#)
+        let router = NavigationRouter()
+        router.pendingSearchQuery = "Match"
+        let account = try #require(session.account)
+        let host = UIHostingController(rootView: SearchView(account: account)
+            .environment(session).environment(router).environment(PlaybackCoordinator()))
+        let window = (HostWindow() as any WindowFactory).make()
+        window.frame = CGRect(x: 0, y: 0, width: 1920, height: 1080)
+        window.rootViewController = host
+        window.makeKeyAndVisible()
+        defer { window.isHidden = true }
+
+        func containsField(_ view: UIView) -> Bool {
+            view is UITextField || view.subviews.contains(where: containsField)
+        }
+        func hasScrollableResults(_ view: UIView) -> Bool {
+            if let scroll = view as? UIScrollView, scroll.contentSize.height > window.bounds.height {
+                return containsField(scroll)
+            }
+            return view.subviews.contains(where: hasScrollableResults)
+        }
+        for _ in 0..<100 where !hasScrollableResults(host.view) {
+            host.view.layoutIfNeeded()
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        #expect(hasScrollableResults(host.view))
+    }
+    #endif
 
     @Test func foregroundRefreshTracksBackgroundAcrossInactiveTransition() {
         var wasBackgrounded = false

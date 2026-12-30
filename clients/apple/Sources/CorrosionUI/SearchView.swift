@@ -66,7 +66,12 @@ struct SearchView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.sectionGap) {
-                    #if os(macOS)
+                    #if os(tvOS)
+                    // A native field in the results scroll view lets Down leave the field after dictation.
+                    TextField("Movies, shows, genres, channels", text: $model.query)
+                        .submitLabel(.search)
+                        .padding(.horizontal, Theme.safeInset)
+                    #elseif os(macOS)
                     RemoteField(text: $model.query, prompt: "Movies, shows, genres, channels")
                         .padding(.horizontal, Theme.safeInset)
                     #endif
@@ -78,7 +83,11 @@ struct SearchView: View {
                             .padding(.horizontal, Theme.safeInset).padding(.top, 40)
                     }
                     ForEach(model.groups) { group in
+                        #if os(tvOS)
+                        section(group).focusSection()
+                        #else
                         section(group).remotePriority(group.title == "Top Result" ? 2 : 0)
+                        #endif
                     }
                 }
                 .padding(.vertical, 24)
@@ -111,7 +120,7 @@ struct SearchView: View {
             guard path.isEmpty, remote?.keyboard == false else { return }
             Task { @MainActor in remote?.focusDefault() }
         }
-        #else
+        #elseif os(iOS)
         .searchable(text: $model.query, prompt: "Movies, shows, genres, channels")
         #endif
         .task(id: model.query) { [term = model.query] in

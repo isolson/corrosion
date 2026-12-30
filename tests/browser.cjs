@@ -1576,7 +1576,7 @@ async function liveGuide({ browser, origin, state }) {
   const real = (await seed.request.get(origin + "/LiveTv/Channels").then((r) => r.json())).Items;
   await seed.close();
   const mock = guideMock(["Sports Net", "News", "Movie Channel"].map((n) => real.find((c) => c.Name === n)), { hostile: true });
-  const open = async (viewport, { query = "", touch = false, init, tab = true, clock = false } = {}) => {
+  const open = async (viewport, { query = "", touch = false, init, tab = true, clock = false, oldPlayer = false } = {}) => {
     const context = await browser.newContext({ viewport, storageState: state, hasTouch: touch });
     const page = await context.newPage();
     page.setDefaultTimeout(8000);
@@ -1587,6 +1587,14 @@ async function liveGuide({ browser, origin, state }) {
     page.on("request", (r) => /\/LiveTv\/Programs\?/.test(r.url()) && !r.url().includes("IsAiring") && guides.push(new URL(r.url()).searchParams));
     await page.route("**/*", (route) => (route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort()));
     await routeGuide(page, mock);
+    if (oldPlayer) {
+      await page.route("**/player.js", (route) =>
+        route.fulfill({
+          contentType: "text/javascript",
+          body: 'export { play, playSeries, setLineup, stop } from "./player.js?previous";',
+        }),
+      );
+    }
     if (init) await page.addInitScript(init);
     if (clock) await page.clock.install();
     await page.goto(origin + "/" + query);
@@ -1657,6 +1665,21 @@ async function liveGuide({ browser, origin, state }) {
     assert.equal(await viewers(context), n, "tuner leases");
   };
 
+  // The guide loads on demand and may be newer than the player in an open tab.
+  {
+    const { page, context, errors } = await open({ width: 1920, height: 1080 }, { oldPlayer: true });
+    const channel = page.locator('[data-ui="guide-row"]').first().locator(".blk.on");
+    await channel.hover();
+    await page.waitForTimeout(2200);
+    assert.equal(await viewers(context), 0);
+    assert.equal(await page.locator('[data-ui="guide-preview"]').getAttribute("data-state"), "idle");
+    await channel.click();
+    await playing(page);
+    await stop(page);
+    await leasesSettle(context, 0);
+    assert.deepEqual(errors, []);
+    await context.close();
+  }
   // ---- 1920 x 1080: Guide grid, search, groups, paging ----
   {
     const { page, context, errors, guides } = await open({ width: 1920, height: 1080 });

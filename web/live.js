@@ -1,6 +1,6 @@
 import { $, api, message, on, session } from "./api.js";
 import { channelLogo, channelText, elapsed, errorState, h, icon, timeLeft } from "./ui.js";
-import { attachLive, closeLease, openLease, play, setLineup } from "./player.js";
+import * as player from "./player.js";
 import { SLOT, cellAt, displayName, gridRows, isAiring, slotStart } from "./compose.js";
 
 // The Guide grid shows four or six half-hour slots and pages up to 6 h ahead of now. The guide behind it
@@ -98,7 +98,7 @@ export async function liveData(signal) {
   return { channels: chan.Items, programs: airing.Items, guide };
 }
 // The player zaps through, and its Guide drawer lists, the same channels and programmes.
-const share = () => setLineup(channels, nowOn, nextOn);
+const share = () => player.setLineup(channels, nowOn, nextOn);
 
 // ---- rows ----
 const tag = (c) => c.Tags?.[0] || "";
@@ -110,7 +110,7 @@ const place = (el, left, width) => Object.assign(el.style, { left: left.toFixed(
 // One channel is one button: a click or Enter tunes it, whatever the view. A preview of the same channel
 // hands its open stream to the player; any other preview stops first.
 function open(c) {
-  return async () => play({ ...c, __program: nowOn(c.Id)?.Name }, await takePreview(c));
+  return async () => player.play({ ...c, __program: nowOn(c.Id)?.Name }, await takePreview(c));
 }
 // A faint play glyph that shows on hover or focus only: it takes no room and the row stays one target.
 const tune = () => h("span", { class: "tune", "aria-hidden": "true" }, icon("play"));
@@ -256,8 +256,10 @@ const pv = {
   chain: Promise.resolve(),
 };
 pv.video.disablePictureInPicture = true;
+// A tab opened before an update can load this guide with a player that predates previews.
+const canPreview = [player.attachLive, player.openLease, player.closeLease].every((fn) => typeof fn === "function");
 const previewOn = () =>
-  big.matches && mode() === "timeline" && !!els.body?.isConnected && !$("live").hidden && !document.hidden && !document.body.dataset.player;
+  canPreview && big.matches && mode() === "timeline" && !!els.body?.isConnected && !$("live").hidden && !document.hidden && !document.body.dataset.player;
 function clearDwell() {
   clearTimeout(pv.timer);
   pv.timer = 0;
@@ -301,12 +303,12 @@ function tunePreview(c) {
     if (mine !== pv.gen) return;
     let s;
     try {
-      s = await openLease(c);
+      s = await player.openLease(c);
     } catch {
       if (mine === pv.gen) setPreview("failed");
       return;
     }
-    if (mine !== pv.gen) return closeLease(s.lease);
+    if (mine !== pv.gen) return player.closeLease(s.lease);
     Object.assign(pv, { id: c.Id, lease: s.lease, path: s.path });
     // The video joins the page only while it carries a stream.
     els.body?.querySelector("[data-ui=guide-preview]")?.prepend(pv.video);
@@ -317,7 +319,7 @@ function tunePreview(c) {
         setPreview("failed");
       };
     v.onplaying = () => mine === pv.gen && setPreview("playing");
-    const x = attachLive(v, s.path, failed);
+    const x = player.attachLive(v, s.path, failed);
     if (x === false) return failed();
     pv.hls = x;
     v.play().catch(() => {});
@@ -336,7 +338,7 @@ function releasePreview() {
   v.load();
   v.remove();
   pv.lease = pv.path = pv.id = null;
-  return lease ? closeLease(lease) : Promise.resolve();
+  return lease ? player.closeLease(lease) : Promise.resolve();
 }
 function stopPreview() {
   clearDwell();

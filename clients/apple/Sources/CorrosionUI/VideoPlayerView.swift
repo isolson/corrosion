@@ -658,6 +658,9 @@ struct VideoPlayerView: View {
     @Environment(\.couch) private var remote
     @State private var hud = true
     @State private var hideID = UUID()
+    #elseif os(iOS)
+    @State private var hud = true
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     #endif
     @State private var countdown: Int?
     @State private var clamshell: Clamshell?
@@ -680,6 +683,7 @@ struct VideoPlayerView: View {
             VStack(spacing: 0) {
                 IOSVideoPlayerController(model: model, showsControls: clamshell == nil)
                     .frame(height: clamshell?.band.minY)
+                    .simultaneousGesture(TapGesture().onEnded { hud.toggle() }, isEnabled: clamshell == nil)
                 if let clamshell {
                     Color.black.frame(height: clamshell.band.height)
                     VideoDeck(model: model, subtitleLanguage: session.settings.preferredSubtitleLanguage, client: account.client) { episode in
@@ -690,7 +694,23 @@ struct VideoPlayerView: View {
                 }
             }
             .ignoresSafeArea()
+            // AVKit owns the top row (including AirPlay). Keep our actions below it.
+            let visible = clamshell != nil || voiceOver || hud
+            let autoHide = visible && clamshell == nil && !voiceOver && model.playing
             controls
+                .padding(.top, clamshell == nil ? 60 : 0)
+                .opacity(visible ? 1 : 0)
+                .allowsHitTesting(visible)
+                .accessibilityHidden(!visible)
+                .animation(.easeOut(duration: 0.2), value: visible)
+                .task(id: autoHide) {
+                    guard autoHide else { return }
+                    try? await Task.sleep(for: .seconds(3))
+                    if !Task.isCancelled { hud = false }
+                }
+                .onChange(of: model.playing) { _, playing in
+                    if !playing { hud = true }
+                }
             #else
             if remote?.active == true {
                 PlayerLayerView(player: model.player).ignoresSafeArea()
@@ -872,7 +892,7 @@ struct VideoPlayerView: View {
     private var controls: some View {
         VStack {
             HStack {
-                Button { close() } label: { Image(systemName: "xmark") }.glassPillStyle().accessibilityLabel("Close")
+                Button { close() } label: { Image(systemName: "xmark") }.accessibilityLabel("Close")
                 Spacer()
                 if model.presentation.variants.count > 1 {
                     Menu {
@@ -882,7 +902,8 @@ struct VideoPlayerView: View {
                     } label: {
                         Label(model.activeVariant?.label ?? "Quality", systemImage: "square.stack.3d.up")
                     }
-                    .glassPillStyle()
+                    .accessibilityLabel("Quality")
+                    .accessibilityValue(model.activeVariant?.label ?? "")
                 }
                 // In a clamshell the deck carries the captions and AirPlay controls.
                 if clamshell == nil {
@@ -895,16 +916,16 @@ struct VideoPlayerView: View {
                         } label: {
                             Label(model.selectedSubtitle?.label ?? "Subtitles", systemImage: "captions.bubble")
                         }
-                        .glassPillStyle()
+                        .accessibilityLabel("Subtitles")
+                        .accessibilityValue(model.selectedSubtitle?.label ?? "Off")
                     }
-                    #if os(iOS)
-                    AirPlayButton()
-                        .frame(width: 44, height: 44)
-                        .glass(Circle())
-                        .accessibilityLabel("AirPlay")
-                    #endif
                 }
             }
+            #if os(iOS)
+            .glassIconStyle()
+            #else
+            .glassPillStyle()
+            #endif
             .padding(Theme.safeInset / 2)
             Spacer()
         }

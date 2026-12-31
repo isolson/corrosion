@@ -1051,8 +1051,8 @@ struct UpNextCountdown: Equatable {
     var seconds: Double?
 }
 
-/// The next episode over the credits, video still full screen: its still with a round Play whose
-/// ring closes as autoplay counts down, then its code and title. Menu hides it to watch the credits.
+/// The next episode over the credits, video still full screen: its still, code and title, and a
+/// round Play whose ring closes as autoplay counts down. Menu hides it to watch the credits.
 struct UpNextCard: View {
     var next: Item
     var client: CorrosionClient
@@ -1065,16 +1065,10 @@ struct UpNextCard: View {
 
     var body: some View {
         HStack(spacing: 24) {
-            ZStack {
-                ArtworkImage(url: client.posterURL(next, width: 640) ?? client.backdropURL(next, width: 640),
-                             blurHash: next.blurHash(kind: .primary), fallbackTitle: next.name, aspect: 16 / 9)
-                Color.black.opacity(0.25)
-                Button(action: onPlay) { Label("Play", systemImage: "play.fill") }
-                    .buttonStyle(CountdownRingStyle(fill: countdown == nil ? nil : fill))
-                    .focused($playFocused)
-            }
-            .frame(width: 320, height: 180)
-            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+            ArtworkImage(url: client.posterURL(next, width: 640) ?? client.backdropURL(next, width: 640),
+                         blurHash: next.blurHash(kind: .primary), fallbackTitle: next.name, aspect: 16 / 9)
+                .frame(width: 320, height: 180)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
             VStack(alignment: .leading, spacing: 6) {
                 Text("Up Next")
                     .font(.system(size: Theme.caption, weight: .semibold))
@@ -1084,9 +1078,13 @@ struct UpNextCard: View {
                     .foregroundStyle(Theme.text)
                     .lineLimit(3)
             }
-            .frame(width: 300, alignment: .leading)
+            .frame(width: 280, alignment: .leading)
+            Button(action: onPlay) { Label("Play", systemImage: "play.fill") }
+                .buttonStyle(CountdownRingStyle(fill: countdown == nil ? nil : fill))
+                .focused($playFocused)
         }
         .padding(20)
+        .padding(.trailing, 8)
         .glass(RoundedRectangle(cornerRadius: 32))
         .focusSection()
         .onExitCommand(perform: onCredits)
@@ -1097,7 +1095,7 @@ struct UpNextCard: View {
     }
 }
 
-/// Round Play with the autoplay countdown as a hairline ring that closes around it.
+/// Round translucent Play with the autoplay countdown as a hairline ring that closes around it.
 struct CountdownRingStyle: ButtonStyle {
     /// The ring's progress; nil draws no ring.
     var fill: CGFloat?
@@ -1117,13 +1115,12 @@ struct CountdownRingStyle: ButtonStyle {
             let gap: CGFloat = 5
             ZStack {
                 Circle()
-                    .fill(focused ? Color.white : Color.black.opacity(0.35))
-                    .background(.ultraThinMaterial, in: Circle())
+                    .fill(focused ? Theme.glassStrong : Theme.glass)
                     .frame(width: size, height: size)
                 configuration.label
                     .labelStyle(.iconOnly)
                     .font(.system(size: 28, weight: .bold))
-                    .foregroundStyle(focused ? Color(red: 10 / 255, green: 10 / 255, blue: 12 / 255) : .white)
+                    .foregroundStyle(focused ? Color.white : Theme.text2)
                     // Optical center: the triangle's weight sits left of its box.
                     .offset(x: 2)
                 if let fill {
@@ -1134,7 +1131,7 @@ struct CountdownRingStyle: ButtonStyle {
                 }
             }
             .frame(width: size + (ring + gap) * 2, height: size + (ring + gap) * 2)
-            .shadow(color: .black.opacity(focused ? 0.45 : 0.25), radius: focused ? 16 : 8, y: focused ? 8 : 4)
+            .shadow(color: .black.opacity(focused ? 0.4 : 0), radius: 14, y: 8)
             .scaleEffect(configuration.isPressed ? 0.94 : focused ? PillButtonStyle.Styled.lift : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: focused)
         }

@@ -73,6 +73,10 @@ import AppKit
         #expect(bar.text == "Match")
         #expect(!bar.isDescendant(of: scroll))
         #expect(scroll.contentSize.height > scroll.bounds.height)
+        // Scrolling matches carries the field and keyboard away instead of sliding the matches under them.
+        scroll.setContentOffset(CGPoint(x: 0, y: 500), animated: false)
+        host.view.layoutIfNeeded()
+        #expect(bar.convert(bar.bounds, to: window).maxY <= 0)
     }
     #endif
 

@@ -92,6 +92,8 @@ struct SearchView: View {
             // Keep a full-width focus destination below the inline keyboard, even for short rows.
             .frame(maxWidth: .infinity)
             .focusSection()
+            // Inside the stack, the search container tracks these results and scrolls the keyboard away with them.
+            .searchable(text: $model.query, prompt: "Movies, shows, genres, channels")
             #endif
             .background(Theme.canvas.ignoresSafeArea())
             .navigationDestination(for: Route.self) { route in
@@ -120,7 +122,7 @@ struct SearchView: View {
             guard path.isEmpty, remote?.keyboard == false else { return }
             Task { @MainActor in remote?.focusDefault() }
         }
-        #else
+        #elseif os(iOS)
         .searchable(text: $model.query, prompt: "Movies, shows, genres, channels")
         #endif
         .task(id: model.query) { [term = model.query] in

@@ -144,6 +144,7 @@ Order: Hero → Up Next (omit if empty) → Shelves.
 - Live mode: hide scrubber; show "LIVE" pill + channel pill.
 - Errors: `NoCompatibleStream` or `<video>` error → centered glass card "Can't play this title on this browser. It needs HEVC/DTS support. Try the Apple TV app." with a Close button. The player must not hang with a spinner. A `<video>` error after playback starts reopens the stream at the same position once per 10 s; only a repeat shows the card. A network error before the first frame says "The stream stopped loading."
 - Report `/Sessions/Playing`, `/Progress` (15 s), `/Stopped`, `pagehide` beacon; resume from `UserData.PlaybackPositionTicks`.
+- Episode autoplay `[data-ui=up-next-card]`: when an episode ends with autoplay on, show an "Up next in 5" card (`[data-ui=up-next-title]`) naming the next episode in series order (season, then episode number) with **Play now** (`[data-ui=up-next-play]`) and **Cancel** (`[data-ui=up-next-stop]`, closes the player); the next episode starts from the beginning. With autoplay off, the player stays on the ended episode. When "Ask if I'm still watching" is on and 3 episodes have ended or 90 minutes have passed without viewer interaction (starting a title themselves, pausing, resuming, seeking, pressing a key or clicking), the card instead asks "Are you still watching?" with **Continue watching** (plays it and resets the count and clock) and **Stop** (closes the player), and never times out.
 
 ### 4.6 Sign-in `[data-ui=sign-in]` (`id=login`)
 
@@ -164,7 +165,7 @@ Order: Hero → Up Next (omit if empty) → Shelves.
 ### 4.8 Account `[data-ui=account]` (`id=account`)
 
 - Header: initial avatar, username (`id=username`), `[data-ui=add-passkey]` (`id=register`) "Add passkey".
-- Glass cards (16 px radius, 20 px padding): Quick Connect (§ 4.7); Devices & app passwords (ids `password`, `owner`, `label`, `generated`, `devices`, `.row` + "Remove"); Admin portal (`#/admin`, admin-only `id=operator`): Users (ids `user`, `newname`, `cap`, `users`), Server (ids `scan`, `refresh`, `check`, `status`, `sessions`). `[data-ui=server-status]` renders slot meter, guide health dots, session rows.
+- Glass cards (16 px radius, 20 px padding): Quick Connect (§ 4.7); Playback (`[data-ui=playback-settings]`: per-browser `localStorage` switches **Play next episode automatically** `[data-ui=pref-autoplay]`, default on, and **Ask if I'm still watching** `[data-ui=pref-still-watching]`, default off and disabled while autoplay is off); Devices & app passwords (ids `password`, `owner`, `label`, `generated`, `devices`, `.row` + "Remove"); Admin portal (`#/admin`, admin-only `id=operator`): Users (ids `user`, `newname`, `cap`, `users`), Server (ids `scan`, `refresh`, `check`, `status`, `sessions`). `[data-ui=server-status]` renders slot meter, guide health dots, session rows.
 
 ### 4.9 Connect a TV `[data-ui=connect]` (`#/connect`)
 
@@ -292,11 +293,11 @@ Mirror table in `tests/ui-eval/lib/selectors.cjs`. Harness resolves `[data-ui]` 
 | `shelf`, `shelf-title`, `card`, `card-art` | Primary shelf | `grid`, `title` |
 | `detail`, `detail-backdrop`, `detail-title`, `detail-meta`, `detail-play`, `season-select`, `episode`, `back` | Detail | — |
 | `guide`, `channel`, `channel-program`, `program-progress` | Live TV | — |
-| `player`, `player-chrome`, `player-close`, `video` | Player | `player`, `stop`, `<video>` |
+| `player`, `player-chrome`, `player-close`, `video`, `up-next-card`, `up-next-title`, `up-next-play`, `up-next-stop` | Player (§ 4.5) | `player`, `stop`, `<video>`, `upNextTitle` |
 | `toast` | Toast | `message` |
 | `sign-in`, `sign-in-name`, `passkey`, `sso`, `bootstrap-toggle`, `bootstrap-key`, `bootstrap-submit` | Sign-in | `login`, `name`, `signin`, `a[href="/auth/oidc"]`, `bootstrap`, `setup`, summary `"Administrator setup"` |
 | `quick-connect`, `quick-connect-code`, `quick-connect-submit` | Quick Connect | `pair`, `code` |
-| `account`, `add-passkey`, `sign-out`, `server-status`, `check-status` | Account | `account`, `register`, `logout`, `status`, `check` |
+| `account`, `add-passkey`, `sign-out`, `server-status`, `check-status`, `playback-settings`, `pref-autoplay`, `pref-still-watching` | Account (§ 4.8) | `account`, `register`, `logout`, `status`, `check`, `prefAutoplay`, `prefStillWatching` |
 | `nav-indicator`, `card-caption`, `player-error`, `channel-logo`, `channel-next` | v2 additions | `.nav-ind`, `.caption`, `.player-error` |
 | `connect-entry`, `connect`, `connect-back`, `connect-title`, `connect-mode`, `connect-mode-option` (×2, `data-mode="code\|password"`), `connect-rows`, `devices-open`, `devices-count` | Connect hub (§ 4.9) | — |
 | `qc-help`, `connect-host`, `qc-keypad`, `qc-digit` (×6), `quick-connect-submit`, `qc-device`, `qc-profile`, `qc-profile-option`, `qc-confirm`, `qc-done` | TV Code pane (§ 4.10) | `pair`, `code` (hidden mirror) |

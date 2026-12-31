@@ -2610,6 +2610,21 @@ async function test() {
       .getByText(/cannot direct-play/)
       .waitFor();
     await page.click("#stop");
+    // The open movie sits in its set's place in You Might Also Like; selecting it stays on the page.
+    const similar = /\/Items\/([^/]+)\/Similar/;
+    await page.route(similar, (route) => {
+      const id = similar.exec(route.request().url())[1];
+      route.fulfill({ json: { Items: [{ Id: id, Name: "Blue", Type: "Movie" }], TotalRecordCount: 1 } });
+    });
+    await page.click('[data-ui="back"]');
+    await page.locator("#grid").getByText("Blue", { exact: true }).click();
+    const self = page.locator('#detail .rail [data-ui="card"]');
+    await self.waitFor();
+    const depth = await page.evaluate(() => history.length);
+    await self.click();
+    await page.waitForTimeout(300);
+    assert.equal(await page.evaluate(() => history.length), depth, "selecting the open movie navigated");
+    await page.unroute(similar);
     await regressions({
       browser,
       origin,

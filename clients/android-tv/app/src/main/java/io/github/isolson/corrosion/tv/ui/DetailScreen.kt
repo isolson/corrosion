@@ -222,7 +222,12 @@ fun DetailScreen(nav: Nav, id: String) {
                         items(eps, key = { "ep-" + it.id }) { ep -> EpisodeRow(ep, nav) }
                     }
                     if (d.similar.isNotEmpty()) {
-                        item("similar") { Rail("More Like This", d.similar) { PosterCard(it, nav) { nav.open(it) } } }
+                        // The open movie sits in its place within its set; selecting it stays here.
+                        item("similar") {
+                            Rail("You Might Also Like", d.similar) {
+                                PosterCard(it, nav) { if (it.id != d.item.id) nav.open(it) }
+                            }
+                        }
                     }
                 }
             }

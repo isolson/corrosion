@@ -241,7 +241,7 @@ class CorrosionApi(
     suspend fun item(id: String): Item = get("/Items/$id")
     suspend fun seasons(seriesId: String): ItemsPage = get("/Shows/$seriesId/Seasons")
     suspend fun episodes(seriesId: String): ItemsPage = get("/Shows/$seriesId/Episodes", "Fields" to catalogFields)
-    suspend fun similar(id: String): ItemsPage = get("/Items/$id/Similar", "Limit" to "20", "Fields" to catalogFields)
+    suspend fun similar(id: String): ItemsPage = get("/Items/$id/Similar", "Limit" to "12", "Fields" to catalogFields)
     suspend fun search(term: String): List<Item> =
         get<SearchHints>("/Search/Hints", "SearchTerm" to term, "Limit" to "36").hints.mapNotNull { it.toItem() }
 

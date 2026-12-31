@@ -1461,6 +1461,105 @@ async fn latest_orders_by_scanned_mtime_without_stat_per_request() {
     );
 }
 #[tokio::test]
+async fn similar_lists_the_whole_movie_set_in_release_order_first() {
+    let s = Site::new(json!({})).await;
+    let movies = s._dir.path().join("Movies");
+    // Kodi/Radarr <set><name>, the legacy <set> text, and a different set.
+    for (file, title, rating, date, genre, set) in [
+        (
+            "third",
+            "Third",
+            "R",
+            "2003-05-01",
+            "Comedy",
+            "<set>Saga</set>",
+        ),
+        (
+            "second",
+            "Second",
+            "PG",
+            "2002-05-01",
+            "Drama",
+            "<set><name>Saga</name><overview/></set>",
+        ),
+        (
+            "first",
+            "First",
+            "R",
+            "2001-05-01",
+            "Comedy",
+            "<set><name>Saga</name></set>",
+        ),
+        (
+            "spinoff",
+            "Spinoff",
+            "PG",
+            "2004-05-01",
+            "Drama",
+            "<set><name>Other</name></set>",
+        ),
+    ] {
+        fs::copy(
+            "tests/fixtures/blue.webm",
+            movies.join(format!("{file}.webm")),
+        )
+        .unwrap();
+        fs::write(
+            movies.join(format!("{file}.nfo")),
+            format!("<movie><title>{title}</title><mpaa>{rating}</mpaa><premiered>{date}</premiered><genre>{genre}</genre>{set}</movie>"),
+        )
+        .unwrap();
+    }
+    expect(s.req("POST", "/Library/Refresh"), 204).await;
+    let all = s.get("/Items?Recursive=true&IncludeItemTypes=Movie").await;
+    let key = |name: &str| {
+        let items = all["Items"].as_array().unwrap();
+        let found = items.iter().find(|i| i["Name"] == name).unwrap();
+        found["Id"].as_str().unwrap().to_owned()
+    };
+    let names = |v: V| {
+        let items = v["Items"].as_array().unwrap().iter();
+        items
+            .map(|i| i["Name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    let similar = async |name: &str| names(s.get(&format!("/Items/{}/Similar", key(name))).await);
+    // The whole set leads in release order, the item in its place, ahead of genre matches.
+    let second = similar("Second").await;
+    assert_eq!(second[..3], ["First", "Second", "Third"]);
+    assert_eq!(second.len(), 6, "{second:?}");
+    assert_eq!(similar("Third").await[..3], ["First", "Second", "Third"]);
+    // With every other movie of its set hidden by a rating cap, the item leaves the list.
+    let user = s
+        .post(
+            "/account/users",
+            json!({"Username":"viewer","MaxParentalRatingScore":10}),
+        )
+        .await;
+    let pw = s
+        .post("/account/passwords", json!({"UserId":user["Id"]}))
+        .await;
+    let login = value(
+        s.public("POST", "/Users/AuthenticateByName")
+            .json(&json!({"Username":"viewer","Pw":pw["Password"]})),
+    )
+    .await;
+    let capped = names(
+        value(
+            s.public("GET", &format!("/Items/{}/Similar", key("Second")))
+                .header("x-emby-token", login["AccessToken"].as_str().unwrap()),
+        )
+        .await,
+    );
+    let mut sorted = capped.clone();
+    sorted.sort();
+    assert_eq!(sorted, ["Spinoff", "The Film"], "{capped:?}");
+    // A movie alone in its set, or in no set, ranks by genre only.
+    let mut spinoff = similar("Spinoff").await[..3].to_vec();
+    spinoff.sort();
+    assert_eq!(spinoff, ["Restricted", "Second", "The Film"]);
+}
+#[tokio::test]
 async fn large_lists_are_capped_and_show_routes_read_only_their_series() {
     let s = Site::new(json!({})).await;
     let root = s._dir.path();

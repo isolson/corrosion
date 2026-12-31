@@ -672,7 +672,7 @@ struct VideoPlayerView: View {
     #if os(tvOS)
     /// The Up Next card over the credits, and seconds until it plays on its own (nil with autoplay off).
     @State private var upNext: UpNextCountdown?
-    /// Watch Credits: the card stays away and the player closes at the end.
+    /// Menu on the card: it stays away and the player closes at the end.
     @State private var watchingCredits = false
     #endif
     @State private var clamshell: Clamshell?
@@ -1051,8 +1051,8 @@ struct UpNextCountdown: Equatable {
     var seconds: Double?
 }
 
-/// The next episode over the credits, video still full screen: its still, code and title,
-/// Play with the autoplay countdown, and Watch Credits. Menu watches the credits too.
+/// The next episode over the credits, video still full screen: its still with a round Play whose
+/// ring closes as autoplay counts down, then its code and title. Menu hides it to watch the credits.
 struct UpNextCard: View {
     var next: Item
     var client: CorrosionClient
@@ -1065,10 +1065,16 @@ struct UpNextCard: View {
 
     var body: some View {
         HStack(spacing: 24) {
-            ArtworkImage(url: client.posterURL(next, width: 640) ?? client.backdropURL(next, width: 640),
-                         blurHash: next.blurHash(kind: .primary), fallbackTitle: next.name, aspect: 16 / 9)
-                .frame(width: 320, height: 180)
-                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+            ZStack {
+                ArtworkImage(url: client.posterURL(next, width: 640) ?? client.backdropURL(next, width: 640),
+                             blurHash: next.blurHash(kind: .primary), fallbackTitle: next.name, aspect: 16 / 9)
+                Color.black.opacity(0.25)
+                Button(action: onPlay) { Label("Play", systemImage: "play.fill") }
+                    .buttonStyle(CountdownRingStyle(fill: countdown == nil ? nil : fill))
+                    .focused($playFocused)
+            }
+            .frame(width: 320, height: 180)
+            .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
             VStack(alignment: .leading, spacing: 6) {
                 Text("Up Next")
                     .font(.system(size: Theme.caption, weight: .semibold))
@@ -1076,16 +1082,9 @@ struct UpNextCard: View {
                 Text([next.episodeCode, next.name].compactMap { $0 }.joined(separator: " · "))
                     .font(.system(size: Theme.body + 4, weight: .semibold))
                     .foregroundStyle(Theme.text)
-                    .lineLimit(2)
-                HStack(spacing: 20) {
-                    Button(action: onPlay) { Label("Play", systemImage: "play.fill") }
-                        .buttonStyle(CountdownRingStyle(fill: countdown == nil ? nil : fill))
-                        .focused($playFocused)
-                    Button(action: onCredits) { Label("Watch Credits", systemImage: "text.justify") }.glassPillStyle()
-                }
-                .padding(.top, 14)
+                    .lineLimit(3)
             }
-            .frame(width: 420, alignment: .leading)
+            .frame(width: 300, alignment: .leading)
         }
         .padding(20)
         .glass(RoundedRectangle(cornerRadius: 32))
@@ -1098,7 +1097,7 @@ struct UpNextCard: View {
     }
 }
 
-/// Round Play with the autoplay countdown as a ring that closes around it.
+/// Round Play with the autoplay countdown as a hairline ring that closes around it.
 struct CountdownRingStyle: ButtonStyle {
     /// The ring's progress; nil draws no ring.
     var fill: CGFloat?
@@ -1113,30 +1112,29 @@ struct CountdownRingStyle: ButtonStyle {
         @Environment(\.isFocused) private var focused
 
         var body: some View {
-            let size = Theme.pillHeight
-            let ring: CGFloat = 5
+            let size: CGFloat = 76
+            let ring: CGFloat = 3
+            let gap: CGFloat = 5
             ZStack {
-                Group {
-                    if focused {
-                        Circle().fill(Color.white)
-                    } else {
-                        Circle().fill(Theme.glass).glassEffect(.regular, in: Circle())
-                    }
-                }
-                .frame(width: size, height: size)
+                Circle()
+                    .fill(focused ? Color.white : Color.black.opacity(0.35))
+                    .background(.ultraThinMaterial, in: Circle())
+                    .frame(width: size, height: size)
                 configuration.label
                     .labelStyle(.iconOnly)
-                    .font(.system(size: Theme.body + 2, weight: .semibold))
-                    .foregroundStyle(focused ? Color(red: 10 / 255, green: 10 / 255, blue: 12 / 255) : Theme.text)
+                    .font(.system(size: 28, weight: .bold))
+                    .foregroundStyle(focused ? Color(red: 10 / 255, green: 10 / 255, blue: 12 / 255) : .white)
+                    // Optical center: the triangle's weight sits left of its box.
+                    .offset(x: 2)
                 if let fill {
-                    Circle().stroke(Color.white.opacity(0.22), lineWidth: ring)
+                    Circle().stroke(Color.white.opacity(0.2), lineWidth: ring)
                     Circle().trim(from: 0, to: fill)
                         .stroke(Color.white, style: StrokeStyle(lineWidth: ring, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
             }
-            .frame(width: size + ring * 2 + 12, height: size + ring * 2 + 12)
-            .shadow(color: .black.opacity(focused ? 0.5 : 0), radius: 18, y: 10)
+            .frame(width: size + (ring + gap) * 2, height: size + (ring + gap) * 2)
+            .shadow(color: .black.opacity(focused ? 0.45 : 0.25), radius: focused ? 16 : 8, y: focused ? 8 : 4)
             .scaleEffect(configuration.isPressed ? 0.94 : focused ? PillButtonStyle.Styled.lift : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: focused)
         }

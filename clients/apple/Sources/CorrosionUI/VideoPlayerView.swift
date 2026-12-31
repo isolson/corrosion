@@ -15,6 +15,8 @@ final class PlayerModel {
     var statusBanner: String?
     var ended = false
     var nextEpisode: Item?
+    /// Playback is in the credits of an episode with a next one. Flips once, so the player does not redraw each tick.
+    var upNextDue = false
     var error: String?
     /// The clamshell deck's state. Only the deck reads these, so the rest of the player does not redraw each tick.
     var position: Double = 0
@@ -74,6 +76,7 @@ final class PlayerModel {
         dismissed = false
         stopped = false
         ended = false
+        upNextDue = false
         // Only retain the next-episode callback for episodes; cleared on final teardown.
         onRemoteNextEpisode = presentation.item.type == .episode ? onNextEpisode : nil
         position = presentation.startTicks.seconds
@@ -416,6 +419,9 @@ final class PlayerModel {
 
     private func tick(_ time: CMTime) {
         if time.seconds.isFinite, resumeApplied, time.seconds != position { position = time.seconds }
+        let due = resumeApplied && nextEpisode != nil
+            && UpNextCue.start(duration: duration, chapters: presentation.item.chapters).map { position >= $0 } == true
+        if due != upNextDue { upNextDue = due }
         #if os(tvOS)
         clearEmbeddedSubtitlesIfNeeded()
         #endif
@@ -663,6 +669,12 @@ struct VideoPlayerView: View {
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     #endif
     @State private var countdown: Int?
+    #if os(tvOS)
+    /// The Up Next card over the credits, and seconds until it plays on its own (nil with autoplay off).
+    @State private var upNext: UpNextCountdown?
+    /// Watch Credits: the card stays away and the player closes at the end.
+    @State private var watchingCredits = false
+    #endif
     @State private var clamshell: Clamshell?
 
     init(presentation: Presentation, account: SessionModel.Account) {
@@ -721,9 +733,23 @@ struct VideoPlayerView: View {
                 controls
             }
             #endif
+            #if os(tvOS)
+            if let upNext, let next = model.nextEpisode {
+                UpNextCard(next: next, client: account.client, countdown: upNext.seconds) {
+                    play(next)
+                } onCredits: {
+                    watchCredits()
+                }
+                .padding(.trailing, Theme.safeInset)
+                .padding(.bottom, Theme.safeInset * 0.75)
+                .frame(maxWidth: .infinity, alignment: .trailing)
+                .transition(.move(edge: .trailing).combined(with: .opacity))
+            }
+            #else
             if let countdown, let next = model.nextEpisode {
                 upNextCard(countdown: countdown, next: next)
             }
+            #endif
             if let error = model.error {
                 errorCard(error)
             }
@@ -772,6 +798,34 @@ struct VideoPlayerView: View {
             .accessibilityHidden(true)
         }
         #endif
+        #if os(tvOS)
+        .animation(.spring(response: 0.45, dampingFraction: 0.85), value: upNext)
+        .onChange(of: model.upNextDue) { _, due in
+            guard due else {
+                // A seek back out of the credits brings the card back next time.
+                upNext = nil
+                watchingCredits = false
+                return
+            }
+            guard !watchingCredits else { return }
+            let seconds = session.settings.autoplayNextEpisode
+                ? UpNextCue.seconds(position: model.position, duration: model.duration) : nil
+            upNext = UpNextCountdown(seconds: seconds)
+        }
+        .task(id: upNext) {
+            guard let seconds = upNext?.seconds else { return }
+            try? await Task.sleep(for: .seconds(seconds))
+            if !Task.isCancelled, let next = model.nextEpisode { play(next) }
+        }
+        .onChange(of: model.ended) { _, ended in
+            guard ended else { return }
+            if session.settings.autoplayNextEpisode, !watchingCredits, let next = model.nextEpisode {
+                play(next)
+            } else {
+                close()
+            }
+        }
+        #else
         .onChange(of: model.ended) { _, ended in
             guard ended else { return }
             if session.settings.autoplayNextEpisode, model.nextEpisode != nil {
@@ -780,6 +834,7 @@ struct VideoPlayerView: View {
                 close()
             }
         }
+        #endif
         .task(id: countdown) {
             guard let value = countdown else { return }
             if value == 0 {
@@ -885,8 +940,19 @@ struct VideoPlayerView: View {
 
     private func play(_ episode: Item) {
         countdown = nil
+        #if os(tvOS)
+        upNext = nil
+        watchingCredits = false
+        #endif
         Task { await advance(to: episode) }
     }
+
+    #if os(tvOS)
+    private func watchCredits() {
+        upNext = nil
+        watchingCredits = true
+    }
+    #endif
 
     /// Close and subtitle controls above the system player, pointer and touch platforms only.
     private var controls: some View {
@@ -931,6 +997,7 @@ struct VideoPlayerView: View {
         }
     }
 
+    #if !os(tvOS)
     private func upNextCard(countdown: Int, next: Item) -> some View {
         let info = VStack(alignment: .leading, spacing: 2) {
             Text("Up next in \(countdown)")
@@ -943,7 +1010,6 @@ struct VideoPlayerView: View {
                 .lineLimit(2)
         }
         return Group {
-            #if !os(tvOS)
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) {
                     info.fixedSize(horizontal: true, vertical: false)
@@ -958,17 +1024,12 @@ struct VideoPlayerView: View {
                     }
                 }
             }
-            #else
-            HStack(spacing: 16) {
-                info
-                Text("Press Menu to stop").font(.system(size: Theme.caption)).foregroundStyle(Theme.text3)
-            }
-            #endif
         }
         .padding(20)
         .glass(RoundedRectangle(cornerRadius: 20))
         .padding(Theme.safeInset)
     }
+    #endif
 
     private func errorCard(_ text: String) -> some View {
         VStack(spacing: 16) {
@@ -983,6 +1044,97 @@ struct VideoPlayerView: View {
         .background(Color.black.opacity(0.6))
     }
 }
+
+#if os(tvOS)
+struct UpNextCountdown: Equatable {
+    var id = UUID()
+    var seconds: Double?
+}
+
+/// The next episode over the credits, video still full screen: its still, code and title,
+/// Play with the autoplay countdown, and Watch Credits. Menu watches the credits too.
+struct UpNextCard: View {
+    var next: Item
+    var client: CorrosionClient
+    /// Seconds until Play fires on its own; nil when autoplay is off.
+    var countdown: Double?
+    var onPlay: () -> Void
+    var onCredits: () -> Void
+    @State private var fill: CGFloat = 0
+    @FocusState private var playFocused: Bool
+
+    var body: some View {
+        HStack(spacing: 24) {
+            ArtworkImage(url: client.posterURL(next, width: 640) ?? client.backdropURL(next, width: 640),
+                         blurHash: next.blurHash(kind: .primary), fallbackTitle: next.name, aspect: 16 / 9)
+                .frame(width: 320, height: 180)
+                .clipShape(RoundedRectangle(cornerRadius: Theme.cardRadius))
+            VStack(alignment: .leading, spacing: 6) {
+                Text("Up Next")
+                    .font(.system(size: Theme.caption, weight: .semibold))
+                    .foregroundStyle(Theme.text2)
+                Text([next.episodeCode, next.name].compactMap { $0 }.joined(separator: " · "))
+                    .font(.system(size: Theme.body + 4, weight: .semibold))
+                    .foregroundStyle(Theme.text)
+                    .lineLimit(2)
+                HStack(spacing: 20) {
+                    Button(action: onPlay) { Label("Play", systemImage: "play.fill") }
+                        .buttonStyle(CountdownPillStyle(fill: countdown == nil ? 1 : fill))
+                        .focused($playFocused)
+                    Button(action: onCredits) { Text("Watch Credits") }.glassPillStyle()
+                }
+                .padding(.top, 14)
+            }
+            .frame(width: 420, alignment: .leading)
+        }
+        .padding(20)
+        .glass(RoundedRectangle(cornerRadius: 32))
+        .focusSection()
+        .onExitCommand(perform: onCredits)
+        .onAppear {
+            playFocused = true
+            if let countdown { withAnimation(.linear(duration: countdown)) { fill = 1 } }
+        }
+    }
+}
+
+/// Play with the autoplay countdown: white sweeps across the pill as it runs out.
+struct CountdownPillStyle: ButtonStyle {
+    var fill: CGFloat
+
+    func makeBody(configuration: Configuration) -> some View {
+        Styled(configuration: configuration, fill: fill)
+    }
+
+    struct Styled: View {
+        let configuration: Configuration
+        let fill: CGFloat
+        @Environment(\.isFocused) private var focused
+
+        var body: some View {
+            let label = configuration.label
+                .font(.system(size: Theme.body + 2, weight: .semibold))
+                .lineLimit(1)
+                .fixedSize()
+                .padding(.horizontal, 28)
+                .frame(minHeight: Theme.pillHeight)
+            label.foregroundStyle(Theme.text)
+                .overlay {
+                    label.foregroundStyle(Color(red: 10 / 255, green: 10 / 255, blue: 12 / 255))
+                        .background(Color.white)
+                        .mask(alignment: .leading) {
+                            GeometryReader { geo in Rectangle().frame(width: geo.size.width * fill) }
+                        }
+                }
+                .glass(strong: focused)
+                .clipShape(Capsule())
+                .shadow(color: .black.opacity(focused ? 0.5 : 0), radius: 18, y: 10)
+                .scaleEffect(configuration.isPressed ? 0.94 : focused ? PillButtonStyle.Styled.lift : 1)
+                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: focused)
+        }
+    }
+}
+#endif
 
 /// Shown instead of a player when the server answers `NoCompatibleStream`.
 struct UnplayableView: View {

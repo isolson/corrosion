@@ -254,6 +254,31 @@ svg text {
 .btn.glass[aria-pressed="true"] {
   background: var(--glass-strong);
 }
+/* A settings switch: its label on the left, On or Off on the right; long labels wrap on phones. */
+.btn[role="switch"] {
+  justify-content: space-between;
+  height: auto;
+  min-height: var(--btn);
+  padding: 10px 24px;
+  text-align: left;
+  white-space: normal;
+}
+.btn[role="switch"] > span:first-child {
+  min-width: 0;
+}
+.btn[role="switch"][aria-checked="true"] .pref-state {
+  color: var(--text);
+}
+.btn[role="switch"]:disabled {
+  opacity: 0.5;
+}
+.pref-state {
+  flex: none;
+  color: var(--text-2);
+}
+.btn[role="switch"] + .btn[role="switch"] {
+  margin-top: 12px;
+}
 .icon-btn {
   display: grid;
   place-items: center;
@@ -1894,6 +1919,40 @@ select:focus {
 .player-error p {
   color: var(--text-2);
   font-size: 17px;
+}
+/* Autoplay countdown and "Are you still watching?", over the last frame like the Apple TV card. */
+.up-next {
+  position: absolute;
+  right: max(24px, env(safe-area-inset-right));
+  bottom: max(28px, calc(env(safe-area-inset-bottom) + 16px));
+  display: grid;
+  gap: 16px;
+  width: min(calc(100vw - 48px), 480px);
+  padding: 22px;
+  border-radius: 24px;
+  background: rgba(40, 40, 46, 0.7);
+  z-index: 3;
+}
+.up-next[hidden] {
+  display: none;
+}
+.up-next h2 {
+  font-size: 22px;
+  font-weight: 700;
+  letter-spacing: -0.02em;
+}
+.up-next p {
+  margin-top: 4px;
+  color: var(--text-2);
+  font-size: 17px;
+}
+.up-next-acts {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 12px;
+}
+#player[data-posture="clamshell"] .up-next {
+  bottom: calc(100% - var(--seg-top-h, 50%) + 16px);
 }
 
 /* ---- shared bits ---- */

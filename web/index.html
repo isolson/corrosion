@@ -307,6 +307,16 @@
                   Connect a TV
                 </button>
               </article>
+              <article class="panel more" data-ui="playback-settings">
+                <h2>Playback</h2>
+                <p class="hint">Saved in this browser.</p>
+                <button type="button" id="prefAutoplay" data-ui="pref-autoplay" role="switch" class="btn glass fx wide">
+                  <span>Play next episode automatically</span><span class="pref-state"></span>
+                </button>
+                <button type="button" id="prefStillWatching" data-ui="pref-still-watching" role="switch" class="btn glass fx wide">
+                  <span>Ask if I'm still watching</span><span class="pref-state"></span>
+                </button>
+              </article>
               <article id="adminEntry" class="panel more" data-ui="admin-entry-card" hidden>
                 <div class="picker-head">
                   <h2>Admin</h2>
@@ -781,6 +791,7 @@
         </div>
       </div>
       <div class="zap" data-ui="zap-banner" role="status" hidden></div>
+      <div class="up-next glass" data-ui="up-next-card" role="dialog" aria-labelledby="upNextTitle" hidden></div>
       <div class="surf" data-ui="surf-picker" role="status" aria-label="Channel picker" hidden></div>
       <div class="drawer-scrim" data-ui="drawer-scrim"></div>
       <aside

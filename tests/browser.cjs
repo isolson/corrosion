@@ -671,6 +671,111 @@ async function subtitleTracks({ browser, origin, state }) {
   await context.close();
 }
 
+// ---- Autoplay: an ended episode rolls into the next one; "Ask if I'm still watching" asks first ----
+async function autoplay({ browser, origin, state }) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, storageState: state });
+  const page = await context.newPage();
+  page.setDefaultTimeout(8000);
+  await page.route("**/*", (route) => (route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort()));
+  await page.goto(origin);
+  const blue = await page.evaluate(() =>
+    import("/api.js").then(({ api }) => api("/Items/Latest?Limit=20&IncludeItemTypes=Movie")).then((r) => r.find((i) => i.Name === "Blue").Id),
+  );
+  // Three episodes of one show out of order: each plays the 3 s fixture.
+  const ep = (n) => ({ Id: "ep" + n, Name: "Part " + n, Type: "Episode", SeriesId: "show1", SeriesName: "Show", ParentIndexNumber: 1, IndexNumber: n, UserData: { PlaybackPositionTicks: 0 } });
+  const episodes = [ep(3), ep(1), ep(2)];
+  let listed = 0;
+  await page.route("**/Shows/show1/Episodes*", (route) => (listed++, route.fulfill({ json: { Items: episodes, TotalRecordCount: 3 } })));
+  await page.route(/\/Items\/ep\d\/PlaybackInfo/, (route) => route.continue({ url: route.request().url().replace(/ep\d/, blue) }));
+  await page.route("**/Sessions/Playing*", (route) => route.fulfill({ status: 204 }));
+  const card = page.locator('[data-ui="up-next-card"]');
+  const title = () => page.locator("#player .now-title").textContent();
+  const toEnd = () => page.evaluate(() => {
+    const v = document.querySelector("#player video");
+    v.currentTime = Math.max(0, v.duration - 0.2);
+    return v.play().catch(() => {});
+  });
+
+  // Settings: autoplay on and still-watching off by default; the second switch follows the first.
+  await page.click('[data-tab="Account"]');
+  const auto = page.locator('[data-ui="pref-autoplay"]'),
+    ask = page.locator('[data-ui="pref-still-watching"]');
+  await auto.waitFor();
+  assert.equal(await auto.getAttribute("aria-checked"), "true");
+  assert.equal(await ask.getAttribute("aria-checked"), "false");
+  await auto.click();
+  assert.equal(await auto.getAttribute("aria-checked"), "false");
+  assert.ok(await ask.isDisabled(), "still watching needs autoplay");
+  await auto.click();
+  assert.ok(await ask.isEnabled());
+
+  // Autoplay off: the episode ends and the player stays put with no card.
+  await page.evaluate(() => localStorage.setItem("corrosion.autoplay", "0"));
+  await page.evaluate((e) => import("/player.js").then((m) => m.play(e)), ep(1));
+  await page.waitForFunction(() => document.querySelector("#player video").readyState >= 2);
+  await toEnd();
+  await page.waitForFunction(() => document.querySelector("#player video").ended);
+  await page.waitForTimeout(300);
+  assert.ok(await card.isHidden(), "no up-next card with autoplay off");
+  assert.equal(listed, 0);
+  await page.click("#stop");
+  await page.evaluate(() => localStorage.removeItem("corrosion.autoplay"));
+
+  // Autoplay on: the countdown names the next episode in series order and starts it on its own.
+  await page.evaluate((e) => import("/player.js").then((m) => m.play(e)), ep(1));
+  await page.waitForFunction(() => document.querySelector("#player video").readyState >= 2);
+  await toEnd();
+  await card.waitFor();
+  assert.match(await card.locator('[data-ui="up-next-title"]').textContent(), /^Up next in [1-5]$/);
+  assert.match(await card.textContent(), /S1 E2 · Part 2/);
+  assert.equal(await page.evaluate(() => document.activeElement.dataset.ui), "up-next-play");
+  await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Part 2", null, { timeout: 8000 });
+  assert.ok(await card.isHidden());
+  assert.match(page.url(), /#\/play\/ep2$/);
+  // Cancel closes the player.
+  await page.waitForFunction(() => document.querySelector("#player video").readyState >= 2);
+  await toEnd();
+  await card.waitFor();
+  await card.locator('[data-ui="up-next-stop"]').click();
+  await page.waitForFunction(() => !document.body.dataset.player);
+
+  // Still watching on: after 3 episodes without input the card asks and waits; Continue plays on.
+  await page.evaluate(() => localStorage.setItem("corrosion.stillWatching", "1"));
+  episodes.push(ep(4), ep(5));
+  await page.evaluate((e) => import("/player.js").then((m) => m.play(e)), ep(1));
+  for (const next of ["Part 2", "Part 3"]) {
+    await page.waitForFunction(() => document.querySelector("#player video").readyState >= 2);
+    await toEnd();
+    await card.waitFor();
+    assert.match(await card.textContent(), /Up next in/);
+    await page.waitForFunction((n) => document.querySelector("#player .now-title").textContent === n, next, { timeout: 8000 });
+  }
+  await page.waitForFunction(() => document.querySelector("#player video").readyState >= 2);
+  await toEnd();
+  await card.waitFor();
+  assert.equal(await card.locator('[data-ui="up-next-title"]').textContent(), "Are you still watching?");
+  assert.match(await card.textContent(), /S1 E4 · Part 4/);
+  await page.waitForTimeout(6000);
+  assert.equal(await title(), "Part 3", "the question never times out into the next episode");
+  await page.keyboard.press("Enter");
+  await page.waitForFunction(() => document.querySelector("#player .now-title").textContent === "Part 4");
+  // Answering resets the count: the next episode counts down again.
+  await page.waitForFunction(() => document.querySelector("#player video").readyState >= 2);
+  await toEnd();
+  await card.waitFor();
+  assert.match(await card.textContent(), /Up next in/);
+  await card.locator('[data-ui="up-next-stop"]').click();
+  await page.waitForFunction(() => !document.body.dataset.player);
+  // The rule itself, shared with the apps: 3 episodes or 90 minutes without input, only when enabled.
+  assert.deepEqual(
+    await page.evaluate(() =>
+      import("/compose.js").then(({ askStillWatching: a }) => [a(false, 9, 1e9), a(true, 2, 89 * 60e3), a(true, 3, 0), a(true, 0, 90 * 60e3)]),
+    ),
+    [false, false, true, true],
+  );
+  await context.close();
+}
+
 // ---- Phones: every screen fits iPhone and iPhone Duo viewports ----
 // Same sizes as the media-server cross-viewport gate. `keyboard` is the soft keyboard height.
 const PHONES = [
@@ -2633,6 +2738,7 @@ async function test() {
     });
     await composeRules({ browser, origin, state: await page.context().storageState() });
     await subtitleTracks({ browser, origin, state: await page.context().storageState() });
+    await autoplay({ browser, origin, state: await page.context().storageState() });
     await crowdedPickers({ browser, origin, state: await page.context().storageState() });
     await appLink({ browser, origin, state: await page.context().storageState() });
     await phones({

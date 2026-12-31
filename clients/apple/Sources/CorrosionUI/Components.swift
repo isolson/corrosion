@@ -264,6 +264,10 @@ struct HeroView: View {
     var client: CorrosionClient
     var onPlay: (Item) -> Void
     var onInfo: (Item) -> Void
+    /// The page's scroller. Focus only scrolls Play into view, so entering the hero scrolls it fully in.
+    var scrollProxy: ScrollViewProxy?
+
+    static let scrollID = "hero"
 
     private enum Action: Hashable { case play, info }
 
@@ -334,6 +338,10 @@ struct HeroView: View {
         #if os(tvOS)
         .defaultFocus($focusedAction, .play, priority: .userInitiated)
         #endif
+        .id(Self.scrollID)
+        .onChange(of: focusedAction != nil) { _, focused in
+            if focused, let scrollProxy { withAnimation { scrollProxy.scrollTo(Self.scrollID, anchor: .top) } }
+        }
         .onChange(of: slides.map(\.id)) { _, _ in
             index = 0
         }

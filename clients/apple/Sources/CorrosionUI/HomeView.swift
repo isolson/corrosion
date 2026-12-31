@@ -129,8 +129,10 @@ struct HomeView: View {
 
     var body: some View {
         NavigationStack(path: $path) {
-            ScrollView {
-                content
+            ScrollViewReader { proxy in
+                ScrollView {
+                    content(proxy)
+                }
             }
             .refreshable { await reload() }
             .scrollIndicators(.hidden)
@@ -188,7 +190,7 @@ struct HomeView: View {
     }
 
     @ViewBuilder
-    private var content: some View {
+    private func content(_ proxy: ScrollViewProxy) -> some View {
         switch model.phase {
         case .loading:
             VStack(alignment: .leading, spacing: Theme.sectionGap) {
@@ -207,7 +209,8 @@ struct HomeView: View {
                 if !model.hero.isEmpty {
                     HeroView(slides: model.hero, client: account.client,
                              onPlay: { item in Task { await Navigation.play(item, account: account, session: session, playback: playback) } },
-                             onInfo: { item in path.append(Route.item(item)) })
+                             onInfo: { item in path.append(Route.item(item)) },
+                             scrollProxy: proxy)
                 }
                 if !model.upNext.isEmpty {
                     ShelfView(title: "Up Next", items: model.upNext) { item in

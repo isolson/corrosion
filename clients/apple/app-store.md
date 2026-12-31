@@ -17,8 +17,8 @@ The command prints the character count of each `text` block in order. The last c
 | Subtitle | 30 | 26 |
 | Promotional text | 170 | 139 |
 | Keywords | 100 | 93 |
-| Description | 4000 | 2726 |
-| What's New | 4000 | 1019 |
+| Description | 4000 | 2809 |
+| What's New | 4000 | 1286 |
 | Review notes | 4000 | 2703 |
 
 Name:
@@ -73,7 +73,7 @@ BROWSE
 PLAY
 • The system player plays each file as the server stores it.
 • Subtitles, with a preferred subtitle language in Settings.
-• The next episode can start automatically.
+• The next episode can start automatically; on Apple TV, an Up Next card appears over the credits without leaving full screen.
 • Picture in Picture and AirPlay on iPhone and iPad.
 • Playback controls on the Lock Screen and in Control Center.
 • Recently Added and Up Next widgets for your iPhone and iPad Home Screen.
@@ -108,6 +108,7 @@ What's New (1.0.1):
 • Better Picture on Apple TV Live TV switches to a sharper stream when your server offers one, without stopping the channel, and falls back to the standard picture if it is unavailable.
 • Live TV now reconnects automatically after a dropped stream. On Apple TV, Retry is focused if reconnection fails.
 • On narrower iPhone screens, Play or Resume keeps its label while the other title actions become icons so they fit on one row.
+• On Apple TV, an Up Next card now appears in the corner over episode credits without leaving full screen. Press Select to start the next episode right away, let the ring count down when autoplay is on, or press Menu to hide the card and finish watching the credits.
 • Playback and navigation improvements: Resume starts at your saved position more reliably, Up Next shows at most one episode per show, going back after playing an episode returns to that show's season, and Apple TV focuses Play first on the Home screen highlight.
 ```
 

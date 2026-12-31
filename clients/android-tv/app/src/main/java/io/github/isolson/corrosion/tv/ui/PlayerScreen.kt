@@ -85,6 +85,7 @@ import io.github.isolson.corrosion.tv.domain.PlaybackPlan
 import io.github.isolson.corrosion.tv.domain.PlayerInfo
 import io.github.isolson.corrosion.tv.domain.PlaybackReporter
 import io.github.isolson.corrosion.tv.domain.PlaybackReporter.Companion.TICKS_PER_MS
+import io.github.isolson.corrosion.tv.domain.StillWatching
 import io.github.isolson.corrosion.tv.domain.StreamVariant
 import io.github.isolson.corrosion.tv.domain.hasUnsupportedRequiredTrack
 import io.github.isolson.corrosion.tv.domain.isIncompatibleError
@@ -105,9 +106,11 @@ private sealed interface PlayerState {
 
 /** Media3 PlayerView with default TV controls, foldable/duo posture decks, progress reporting and next-episode autoplay. */
 @Composable
-fun PlayerScreen(nav: Nav, item: Item, startOver: Boolean = false, ticks: Long? = null) {
+fun PlayerScreen(nav: Nav, item: Item, startOver: Boolean = false, ticks: Long? = null, autoAdvanced: Boolean = false) {
     var state by remember(item.id) { mutableStateOf<PlayerState>(PlayerState.Loading) }
     var attempt by remember(item.id) { mutableIntStateOf(0) }
+    // Opening a player from the UI counts as an interaction; an autoplay advance does not.
+    LaunchedEffect(item.id) { if (!autoAdvanced) nav.graph.stillWatching.interacted() }
     ExitOnStop { nav.back() }
     LaunchedEffect(item.id, attempt) {
         state = PlayerState.Loading
@@ -215,6 +218,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     var tentActivity by remember { mutableLongStateOf(System.currentTimeMillis()) }
     var isScrubbing by remember { mutableStateOf(false) }
     var controlsVisible by remember { mutableStateOf(false) }
+    var stillWatchingNext by remember(player) { mutableStateOf<Item?>(null) }
 
     fun ticks() = player.currentPosition * TICKS_PER_MS
     // Reports run on the app scope so `/Stopped` still sends after this screen is gone.
@@ -270,7 +274,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                     Player.STATE_ENDED -> {
                         val end = ticks()
                         report { stop(end) }
-                        playNext(nav, item, context.hostActivity())
+                        playNext(nav, item, context.hostActivity()) { stillWatchingNext = it }
                     }
                 }
             }
@@ -282,6 +286,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 isPlaying = playWhenReady
+                if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) graph.stillWatching.interacted()
                 val t = ticks()
                 report { pauseChanged(t, !playWhenReady) }
             }
@@ -297,6 +302,7 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
             override fun onPositionDiscontinuity(old: Player.PositionInfo, new: Player.PositionInfo, reason: Int) {
                 positionMs.longValue = new.positionMs.coerceAtLeast(0L)
                 if (reason == Player.DISCONTINUITY_REASON_SEEK) {
+                    graph.stillWatching.interacted()
                     val t = new.positionMs * TICKS_PER_MS
                     val paused = !player.playWhenReady
                     report { seeked(t, paused) }
@@ -428,7 +434,8 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
         videoSurface(Modifier.fillMaxSize(), false)
         return
     }
-    if (options) {
+    val asking = stillWatchingNext != null
+    if (options && !asking) {
         PlaybackOptions(
             player, item, plan, activeVariantId, failedVariantIds, nav,
             episodes = episodes, onLoaded = { episodes = it },
@@ -439,19 +446,21 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
         )
     }
     PlayerKeys(
-        enabled = !options, playPause = togglePlayPause, mute = toggleMute,
+        enabled = !options && !asking, playPause = togglePlayPause, mute = toggleMute,
         close = { nav.back() }, skip = seekBy, captions = toggleSubtitles.takeIf { hasSubtitles },
     )
     val openOptions = { options = true }
     when (posture) {
         DevicePosture.Normal -> Box(Modifier.fillMaxSize().onPreviewKeyEvent {
             val key = it.nativeKeyEvent
-            if (key.keyCode == KeyEvent.KEYCODE_MENU || (key.keyCode == KeyEvent.KEYCODE_DPAD_UP && !controlsVisible)) {
+            if (key.action == KeyEvent.ACTION_DOWN) graph.stillWatching.interacted()
+            if (asking) false
+            else if (key.keyCode == KeyEvent.KEYCODE_MENU || (key.keyCode == KeyEvent.KEYCODE_DPAD_UP && !controlsVisible)) {
                 if (key.action == KeyEvent.ACTION_DOWN && key.repeatCount == 0) options = true
                 true
             } else false
         }) {
-            videoSurface(Modifier.fillMaxSize(), true)
+            videoSurface(Modifier.fillMaxSize(), !asking)
             // The title line shows with the system controls, whose subtitle button lists every text track.
             AnimatedVisibility(controlsVisible, enter = fadeIn(), exit = fadeOut(), modifier = Modifier.align(Alignment.TopStart)) {
                 PlayerInfoBar(remember(item) { PlayerInfo.of(item) })
@@ -526,6 +535,39 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
                         onToggleMute = toggleMute,
                     )
                 }
+            }
+        }
+    }
+    stillWatchingNext?.let { next ->
+        StillWatchingCard(
+            next,
+            onContinue = {
+                graph.stillWatching.interacted()
+                nav.replace(Route.Player(next, startOver = true, autoAdvanced = true))
+            },
+            onStop = { nav.back() },
+        )
+    }
+}
+
+/** Shown instead of autoplay after several unattended episodes; waits for an answer with no timeout. */
+@Composable
+private fun StillWatchingCard(next: Item, onContinue: () -> Unit, onStop: () -> Unit) {
+    val focus = initialFocus()
+    val label = remember(next) { StillWatching.label(next) }
+    Box(Modifier.fillMaxSize().background(Color.Black.copy(alpha = 0.6f)), contentAlignment = Alignment.Center) {
+        Column(
+            Modifier.background(Tokens.Glass, RoundedCornerShape(20.dp)).padding(28.dp),
+            horizontalAlignment = Alignment.CenterHorizontally,
+            verticalArrangement = Arrangement.spacedBy(16.dp),
+        ) {
+            Text("Are you still watching?", style = Tokens.ShelfTitle, color = Tokens.Text)
+            if (label.isNotEmpty()) {
+                Text(label, style = Tokens.Body, color = Tokens.Text2, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.widthIn(max = 620.dp))
+            }
+            Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Pill("Continue watching", Icons.Filled.PlayArrow, onContinue, Modifier.focusRequester(focus), primary = true)
+                Pill("Stop", Icons.Filled.Close, onStop)
             }
         }
     }
@@ -749,15 +791,16 @@ private fun TouchScrubBar(
     }
 }
 
-/** Episodes auto-advance in series order unless the setting is off. */
-private fun playNext(nav: Nav, item: Item, activity: android.app.Activity) {
+/** Episodes auto-advance in series order unless the setting is off, or the still-watching check asks first. */
+private fun playNext(nav: Nav, item: Item, activity: android.app.Activity, askStillWatching: (next: Item) -> Unit) {
     val route = nav.top
     val graph = nav.graph
     graph.appScope.launch {
         val next = runCatching { nextToPlay(item, graph.autoplayNext) { graph.api.episodes(it).items } }.getOrNull()
         if (nav.top !== route || activity.isDestroyed) return@launch
         when {
-            next != null -> nav.replace(Route.Player(next, startOver = true))
+            next != null && graph.stillWatching.episodeEnded(graph.askStillWatching) -> askStillWatching(next)
+            next != null -> nav.replace(Route.Player(next, startOver = true, autoAdvanced = true))
             activity.isInPictureInPictureMode -> activity.finish()
             else -> nav.back()
         }

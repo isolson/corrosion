@@ -1200,7 +1200,7 @@ fn build(
         .or(premiered.map(|d| d.year() as u32))
         // A Radarr-style file name, "Little Fockers (2010) Bluray-1080p", is the last resort for a movie.
         .or(file_year.filter(|_| kind == Kind::Movie));
-    let premiere = premiered.or(year.and_then(|y| chrono::NaiveDate::from_ymd_opt(y as i32, 1, 1)));
+    let premiere = release_date(premiered, year);
     let overview = text_or(
         nfo.plot.as_deref().unwrap_or_default(),
         found.and_then(|m| m.overview.as_ref()),
@@ -1440,6 +1440,13 @@ impl Intern {
         }
     }
 }
+fn release_date(
+    premiere: Option<chrono::NaiveDate>,
+    year: Option<u32>,
+) -> Option<chrono::NaiveDate> {
+    premiere.or_else(|| chrono::NaiveDate::from_ymd_opt(year? as i32, 1, 1))
+}
+
 // The scanned items with lookups built once per scan, so a request touches
 // only the items it can return.
 #[derive(Default)]
@@ -1521,7 +1528,10 @@ impl Catalog {
         }
         items.shrink_to_fit();
         for v in c.sets.values_mut() {
-            v.sort_by_key(|&i| (items[i].premiere, items[i].year, i));
+            v.sort_by_key(|&i| {
+                let movie = &items[i];
+                (release_date(movie.premiere, movie.year), movie.year, i)
+            });
         }
         for v in c
             .kinds
@@ -5062,6 +5072,14 @@ impl Art {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn year_only_release_sorts_between_dated_movies() {
+        let dated = |year| chrono::NaiveDate::from_ymd_opt(year, 5, 1);
+        let middle = release_date(None, Some(2002));
+        assert!(release_date(dated(2001), None) < middle);
+        assert!(middle < release_date(dated(2003), Some(2000)));
+    }
+
     #[test]
     fn relative_state_keeps_artwork_in_the_working_directory() {
         assert_eq!(art_dir(Path::new("state.json")), Path::new("./artwork"));

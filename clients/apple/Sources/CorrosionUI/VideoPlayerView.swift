@@ -1079,9 +1079,9 @@ struct UpNextCard: View {
                     .lineLimit(2)
                 HStack(spacing: 20) {
                     Button(action: onPlay) { Label("Play", systemImage: "play.fill") }
-                        .buttonStyle(CountdownPillStyle(fill: countdown == nil ? 1 : fill))
+                        .buttonStyle(CountdownRingStyle(fill: countdown == nil ? nil : fill))
                         .focused($playFocused)
-                    Button(action: onCredits) { Text("Watch Credits") }.glassPillStyle()
+                    Button(action: onCredits) { Label("Watch Credits", systemImage: "text.justify") }.glassPillStyle()
                 }
                 .padding(.top, 14)
             }
@@ -1098,9 +1098,10 @@ struct UpNextCard: View {
     }
 }
 
-/// Play with the autoplay countdown: white sweeps across the pill as it runs out.
-struct CountdownPillStyle: ButtonStyle {
-    var fill: CGFloat
+/// Round Play with the autoplay countdown as a ring that closes around it.
+struct CountdownRingStyle: ButtonStyle {
+    /// The ring's progress; nil draws no ring.
+    var fill: CGFloat?
 
     func makeBody(configuration: Configuration) -> some View {
         Styled(configuration: configuration, fill: fill)
@@ -1108,29 +1109,36 @@ struct CountdownPillStyle: ButtonStyle {
 
     struct Styled: View {
         let configuration: Configuration
-        let fill: CGFloat
+        let fill: CGFloat?
         @Environment(\.isFocused) private var focused
 
         var body: some View {
-            let label = configuration.label
-                .font(.system(size: Theme.body + 2, weight: .semibold))
-                .lineLimit(1)
-                .fixedSize()
-                .padding(.horizontal, 28)
-                .frame(minHeight: Theme.pillHeight)
-            label.foregroundStyle(Theme.text)
-                .overlay {
-                    label.foregroundStyle(Color(red: 10 / 255, green: 10 / 255, blue: 12 / 255))
-                        .background(Color.white)
-                        .mask(alignment: .leading) {
-                            GeometryReader { geo in Rectangle().frame(width: geo.size.width * fill) }
-                        }
+            let size = Theme.pillHeight
+            let ring: CGFloat = 5
+            ZStack {
+                Group {
+                    if focused {
+                        Circle().fill(Color.white)
+                    } else {
+                        Circle().fill(Theme.glass).glassEffect(.regular, in: Circle())
+                    }
                 }
-                .glass(strong: focused)
-                .clipShape(Capsule())
-                .shadow(color: .black.opacity(focused ? 0.5 : 0), radius: 18, y: 10)
-                .scaleEffect(configuration.isPressed ? 0.94 : focused ? PillButtonStyle.Styled.lift : 1)
-                .animation(.spring(response: 0.25, dampingFraction: 0.8), value: focused)
+                .frame(width: size, height: size)
+                configuration.label
+                    .labelStyle(.iconOnly)
+                    .font(.system(size: Theme.body + 2, weight: .semibold))
+                    .foregroundStyle(focused ? Color(red: 10 / 255, green: 10 / 255, blue: 12 / 255) : Theme.text)
+                if let fill {
+                    Circle().stroke(Color.white.opacity(0.22), lineWidth: ring)
+                    Circle().trim(from: 0, to: fill)
+                        .stroke(Color.white, style: StrokeStyle(lineWidth: ring, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                }
+            }
+            .frame(width: size + ring * 2 + 12, height: size + ring * 2 + 12)
+            .shadow(color: .black.opacity(focused ? 0.5 : 0), radius: 18, y: 10)
+            .scaleEffect(configuration.isPressed ? 0.94 : focused ? PillButtonStyle.Styled.lift : 1)
+            .animation(.spring(response: 0.25, dampingFraction: 0.8), value: focused)
         }
     }
 }

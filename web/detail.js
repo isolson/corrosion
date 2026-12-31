@@ -230,7 +230,8 @@ export function renderDetail({ item, seasons, episodes, similar }, shared) {
         h(
           "div",
           { class: "rail", data: { group: "h" } },
-          similar.map((i) => card(i)),
+          // The open movie sits in its place within its set; selecting it stays here.
+          similar.map((i) => card(i, i.Id === item.Id ? { onclick() {} } : {})),
         ),
       ),
     );

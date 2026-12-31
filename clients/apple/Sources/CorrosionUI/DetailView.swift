@@ -153,7 +153,8 @@ struct DetailView: View {
                 }
                 if !model.similar.isEmpty {
                     ShelfView(title: "You Might Also Like", items: model.similar) { item in
-                        PosterCard(item: item, client: account.client)
+                        // The open movie sits in its place within its set; selecting it stays here.
+                        PosterCard(item: item, client: account.client, action: item.id == model.item.id ? {} : nil)
                     }
                 }
                 Spacer(minLength: Theme.sectionGap)

@@ -2,6 +2,9 @@
   "info" : { "author" : "xcode", "version" : 1 },
   "layers" : [
     { "filename" : "Front.imagestacklayer" },
+    { "filename" : "Paint Edge.imagestacklayer" },
+    { "filename" : "Steel.imagestacklayer" },
+    { "filename" : "Steel Edge.imagestacklayer" },
     { "filename" : "Back.imagestacklayer" }
   ]
 }

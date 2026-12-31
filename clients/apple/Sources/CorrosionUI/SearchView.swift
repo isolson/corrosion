@@ -66,12 +66,7 @@ struct SearchView: View {
         NavigationStack(path: $path) {
             ScrollView {
                 VStack(alignment: .leading, spacing: Theme.sectionGap) {
-                    #if os(tvOS)
-                    // A native field in the results scroll view lets Down leave the field after dictation.
-                    TextField("Movies, shows, genres, channels", text: $model.query)
-                        .submitLabel(.search)
-                        .padding(.horizontal, Theme.safeInset)
-                    #elseif os(macOS)
+                    #if os(macOS)
                     RemoteField(text: $model.query, prompt: "Movies, shows, genres, channels")
                         .padding(.horizontal, Theme.safeInset)
                     #endif
@@ -93,6 +88,11 @@ struct SearchView: View {
                 .padding(.vertical, 24)
             }
             .scrollIndicators(.hidden)
+            #if os(tvOS)
+            // Keep a full-width focus destination below the inline keyboard, even for short rows.
+            .frame(maxWidth: .infinity)
+            .focusSection()
+            #endif
             .background(Theme.canvas.ignoresSafeArea())
             .navigationDestination(for: Route.self) { route in
                 switch route {
@@ -120,7 +120,7 @@ struct SearchView: View {
             guard path.isEmpty, remote?.keyboard == false else { return }
             Task { @MainActor in remote?.focusDefault() }
         }
-        #elseif os(iOS)
+        #else
         .searchable(text: $model.query, prompt: "Movies, shows, genres, channels")
         #endif
         .task(id: model.query) { [term = model.query] in

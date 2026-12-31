@@ -34,7 +34,7 @@ import AppKit
     }
 
     #if os(tvOS)
-    @Test func searchFieldAndLongResultsShareTheVerticalScrollView() async throws {
+    @Test func searchKeepsScrollableMatchesBelowTheInlineKeyboard() async throws {
         let transport = ScriptedTransport()
         let (session, _, _) = makeSession(transport)
         let auth = try JSONDecoder().decode(AuthResult.self, from: Data(#"{"AccessToken":"x","User":\#(me)}"#.utf8))
@@ -53,20 +53,26 @@ import AppKit
         window.makeKeyAndVisible()
         defer { window.isHidden = true }
 
-        func containsField(_ view: UIView) -> Bool {
-            view is UITextField || view.subviews.contains(where: containsField)
+        // A standalone TextField opens a full-screen editor and hides the results on tvOS.
+        func searchBar(in view: UIView) -> UISearchBar? {
+            if let bar = view as? UISearchBar { return bar }
+            return view.subviews.lazy.compactMap { searchBar(in: $0) }.first
         }
-        func hasScrollableResults(_ view: UIView) -> Bool {
+        func results(in view: UIView) -> UIScrollView? {
             if let scroll = view as? UIScrollView, scroll.contentSize.height > window.bounds.height {
-                return containsField(scroll)
+                return scroll
             }
-            return view.subviews.contains(where: hasScrollableResults)
+            return view.subviews.lazy.compactMap { results(in: $0) }.first
         }
-        for _ in 0..<100 where !hasScrollableResults(host.view) {
+        for _ in 0..<100 where results(in: host.view) == nil {
             host.view.layoutIfNeeded()
             try await Task.sleep(for: .milliseconds(20))
         }
-        #expect(hasScrollableResults(host.view))
+        let bar = try #require(searchBar(in: host.view))
+        let scroll = try #require(results(in: host.view))
+        #expect(bar.text == "Match")
+        #expect(!bar.isDescendant(of: scroll))
+        #expect(scroll.contentSize.height > scroll.bounds.height)
     }
     #endif
 

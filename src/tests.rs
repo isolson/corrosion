@@ -1461,15 +1461,23 @@ async fn latest_orders_by_scanned_mtime_without_stat_per_request() {
     );
 }
 #[tokio::test]
-async fn similar_lists_the_movie_set_in_release_order_first() {
+async fn similar_lists_the_whole_movie_set_in_release_order_first() {
     let s = Site::new(json!({})).await;
     let movies = s._dir.path().join("Movies");
     // Kodi/Radarr <set><name>, the legacy <set> text, and a different set.
-    for (file, title, date, genre, set) in [
-        ("third", "Third", "2003-05-01", "Comedy", "<set>Saga</set>"),
+    for (file, title, rating, date, genre, set) in [
+        (
+            "third",
+            "Third",
+            "R",
+            "2003-05-01",
+            "Comedy",
+            "<set>Saga</set>",
+        ),
         (
             "second",
             "Second",
+            "PG",
             "2002-05-01",
             "Drama",
             "<set><name>Saga</name><overview/></set>",
@@ -1477,6 +1485,7 @@ async fn similar_lists_the_movie_set_in_release_order_first() {
         (
             "first",
             "First",
+            "R",
             "2001-05-01",
             "Comedy",
             "<set><name>Saga</name></set>",
@@ -1484,6 +1493,7 @@ async fn similar_lists_the_movie_set_in_release_order_first() {
         (
             "spinoff",
             "Spinoff",
+            "PG",
             "2004-05-01",
             "Drama",
             "<set><name>Other</name></set>",
@@ -1496,7 +1506,7 @@ async fn similar_lists_the_movie_set_in_release_order_first() {
         .unwrap();
         fs::write(
             movies.join(format!("{file}.nfo")),
-            format!("<movie><title>{title}</title><mpaa>PG</mpaa><premiered>{date}</premiered><genre>{genre}</genre>{set}</movie>"),
+            format!("<movie><title>{title}</title><mpaa>{rating}</mpaa><premiered>{date}</premiered><genre>{genre}</genre>{set}</movie>"),
         )
         .unwrap();
     }
@@ -1507,18 +1517,43 @@ async fn similar_lists_the_movie_set_in_release_order_first() {
         let found = items.iter().find(|i| i["Name"] == name).unwrap();
         found["Id"].as_str().unwrap().to_owned()
     };
-    let similar = async |name: &str| {
-        let v = s.get(&format!("/Items/{}/Similar", key(name))).await;
+    let names = |v: V| {
         let items = v["Items"].as_array().unwrap().iter();
         items
             .map(|i| i["Name"].as_str().unwrap().to_owned())
             .collect::<Vec<_>>()
     };
-    // Set siblings lead in release order, ahead of movies that share genres.
+    let similar = async |name: &str| names(s.get(&format!("/Items/{}/Similar", key(name))).await);
+    // The whole set leads in release order, the item in its place, ahead of genre matches.
     let second = similar("Second").await;
-    assert_eq!(second[..2], ["First", "Third"]);
-    assert_eq!(second.len(), 5, "{second:?}");
-    assert_eq!(similar("Third").await[..2], ["First", "Second"]);
+    assert_eq!(second[..3], ["First", "Second", "Third"]);
+    assert_eq!(second.len(), 6, "{second:?}");
+    assert_eq!(similar("Third").await[..3], ["First", "Second", "Third"]);
+    // With every other movie of its set hidden by a rating cap, the item leaves the list.
+    let user = s
+        .post(
+            "/account/users",
+            json!({"Username":"viewer","MaxParentalRatingScore":10}),
+        )
+        .await;
+    let pw = s
+        .post("/account/passwords", json!({"UserId":user["Id"]}))
+        .await;
+    let login = value(
+        s.public("POST", "/Users/AuthenticateByName")
+            .json(&json!({"Username":"viewer","Pw":pw["Password"]})),
+    )
+    .await;
+    let capped = names(
+        value(
+            s.public("GET", &format!("/Items/{}/Similar", key("Second")))
+                .header("x-emby-token", login["AccessToken"].as_str().unwrap()),
+        )
+        .await,
+    );
+    let mut sorted = capped.clone();
+    sorted.sort();
+    assert_eq!(sorted, ["Spinoff", "The Film"], "{capped:?}");
     // A movie alone in its set, or in no set, ranks by genre only.
     let mut spinoff = similar("Spinoff").await[..3].to_vec();
     spinoff.sort();

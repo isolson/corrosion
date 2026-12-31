@@ -1550,7 +1550,7 @@ impl Catalog {
             .map(|&i| &self.items[i])
             .collect()
     }
-    // The item, then the other movies of its NFO set in release order, then
+    // The item, then every movie of its NFO set (itself included) in release order, then
     // items of its kind that share the most genres with it, then the rest of
     // its kind. Empty for an unknown key.
     fn similar<'a>(&'a self, k: &str) -> Box<dyn Iterator<Item = &'a Item> + 'a> {
@@ -1561,11 +1561,9 @@ impl Catalog {
         let kind = item.kind();
         let set: Vec<usize> = (item.set.as_ref())
             .and_then(|s| self.sets.get(s))
-            .into_iter()
-            .flatten()
-            .copied()
-            .filter(|&i| i != at)
-            .collect();
+            .filter(|v| v.len() > 1)
+            .cloned()
+            .unwrap_or_default();
         let mut shared = Map::<usize, usize>::new();
         for g in item.genres.iter().map(|g| search::fold(g)) {
             for &i in self.genres.get(&g).into_iter().flatten() {
@@ -4776,8 +4774,12 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 .filter(|i| keep(i))
                 .take(limit + 1)
                 .collect();
-            let ty = matched.iter().find(|i| i.key == *k).ok_or(MISS)?.kind;
-            matched.retain(|i| i.kind == ty && i.key != *k);
+            let lead = matched.iter().position(|i| i.key == *k).ok_or(MISS)?;
+            let item = matched.remove(lead);
+            // The item keeps its place in its set only beside another visible movie of that set.
+            let in_set =
+                item.set.is_some() && (matched.iter()).any(|i| i.key != *k && i.set == item.set);
+            matched.retain(|i| i.kind == item.kind && (i.key != *k || in_set));
             matched.truncate(limit);
             matched
         }

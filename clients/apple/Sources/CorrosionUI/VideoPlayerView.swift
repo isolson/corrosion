@@ -60,6 +60,10 @@ final class PlayerModel {
     private let nowPlaying = NowPlayingController()
     private let audio = AudioSessionMonitor()
     private var onRemoteNextEpisode: (@MainActor (Item) -> Void)?
+    /// Survives `advance(to:)`; a new player starts a new one.
+    @ObservationIgnored private var stillWatching = StillWatchingTracker()
+    @ObservationIgnored private var pausedByPerson = false
+    @ObservationIgnored private var loadedAt = Date.distantPast
 
     init(presentation: Presentation, account: SessionModel.Account) {
         self.presentation = presentation
@@ -77,6 +81,7 @@ final class PlayerModel {
         stopped = false
         ended = false
         upNextDue = false
+        pausedByPerson = false
         // Only retain the next-episode callback for episodes; cleared on final teardown.
         onRemoteNextEpisode = presentation.item.type == .episode ? onNextEpisode : nil
         position = presentation.startTicks.seconds
@@ -153,6 +158,7 @@ final class PlayerModel {
         presentation.mediaSourceId = mediaSourceId
         presentation.subtitles = subtitles
         pendingResumeTicks = resumeTicks
+        loadedAt = Date()
         resumeApplied = resumeTicks == 0
         resumeSeeking = false
         resumeAttempts = 0
@@ -234,6 +240,8 @@ final class PlayerModel {
             // A seek by the person: report at once so resume follows them.
             for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.timeJumpedNotification, object: item) {
                 guard let self, !self.stopped, self.resumeApplied else { continue }
+                // The first moments of an item are the player settling, not a seek.
+                if Date().timeIntervalSince(self.loadedAt) > 2 { self.interacted() }
                 self.refreshNowPlaying()
                 await self.report(.progress, force: true)
             }
@@ -250,6 +258,16 @@ final class PlayerModel {
                 self.clearEmbeddedSubtitlesIfNeeded()
                 #endif
                 self.refreshNowPlaying()
+                // A pause short of the end is the person's; so is the resume after it.
+                if self.resumeApplied, !self.ended, wasPlaying != nowPlaying {
+                    if !nowPlaying, !self.atEnd {
+                        self.pausedByPerson = true
+                        self.interacted()
+                    } else if nowPlaying, self.pausedByPerson {
+                        self.pausedByPerson = false
+                        self.interacted()
+                    }
+                }
                 if wasPlaying, !nowPlaying, self.resumeApplied {
                     Task { @MainActor [weak self] in
                         guard let self, !self.stopped, self.resumeApplied else { return }
@@ -314,7 +332,7 @@ final class PlayerModel {
             nextHandler = nil
         }
         nowPlaying.bindVOD(
-            onPlay: { [weak self] in self?.player.play() },
+            onPlay: { [weak self] in self?.interacted(); self?.player.play() },
             onPause: { [weak self] in self?.pauseByUser() },
             onToggle: { [weak self] in self?.togglePlay() },
             onSkip: { [weak self] delta in self?.skip(by: delta) },
@@ -506,13 +524,32 @@ final class PlayerModel {
         }
     }
 
+    /// The person touched the player: the still-watching count starts over.
+    func interacted() {
+        stillWatching.interacted()
+    }
+
+    /// Autoplay is about to roll on from this episode. True: ask first.
+    func askStillWatching(enabled: Bool) -> Bool {
+        stillWatching.episodeEnded(enabled: enabled)
+    }
+
+    /// Within a second of the end, where AVPlayer pauses on its own.
+    private var atEnd: Bool {
+        guard let item = player.currentItem else { return true }
+        let end = item.duration.seconds
+        return end.isFinite && item.currentTime().seconds >= end - 1
+    }
+
     func pauseByUser() {
+        interacted()
         audio.cancelPendingResume()
         playAfterResume = false
         player.pause()
     }
 
     func togglePlay() {
+        interacted()
         if !resumeApplied {
             playAfterResume.toggle()
             if !playAfterResume { player.pause() }
@@ -530,6 +567,7 @@ final class PlayerModel {
     }
 
     func seek(to seconds: Double) {
+        interacted()
         let target = min(max(0, seconds), duration > 0 ? duration : seconds)
         position = target
         resumeApplied = true
@@ -675,6 +713,8 @@ struct VideoPlayerView: View {
     /// Menu on the card: it stays away and the player closes at the end.
     @State private var watchingCredits = false
     #endif
+    /// "Are you still watching?" holds autoplay before this episode.
+    @State private var stillWatchingNext: Item?
     @State private var clamshell: Clamshell?
 
     init(presentation: Presentation, account: SessionModel.Account) {
@@ -727,7 +767,7 @@ struct VideoPlayerView: View {
             if remote?.active == true {
                 PlayerLayerView(player: model.player).ignoresSafeArea()
                 SubtitleLayer(model: model)
-                if hud && countdown == nil && model.error == nil { couchHUD }
+                if hud && countdown == nil && stillWatchingNext == nil && model.error == nil { couchHUD }
             } else {
                 VideoPlayer(player: model.player) { SubtitleLayer(model: model) }.ignoresSafeArea()
                 controls
@@ -750,6 +790,9 @@ struct VideoPlayerView: View {
                 upNextCard(countdown: countdown, next: next)
             }
             #endif
+            if let next = stillWatchingNext {
+                StillWatchingCard(next: next) { play(next) } onStop: { close() }
+            }
             if let error = model.error {
                 errorCard(error)
             }
@@ -766,6 +809,7 @@ struct VideoPlayerView: View {
                 session.toast = Toast(notice)
             }
             #endif
+            model.interacted()
             model.start(settings: session.settings) { next in play(next) }
         }
         .userActivity(Handoff.playItemActivityType, element: model.presentation.item) { item, activity in
@@ -815,21 +859,25 @@ struct VideoPlayerView: View {
         .task(id: upNext) {
             guard let seconds = upNext?.seconds else { return }
             try? await Task.sleep(for: .seconds(seconds))
-            if !Task.isCancelled, let next = model.nextEpisode { play(next) }
+            if !Task.isCancelled, let next = model.nextEpisode { autoplay(next) }
         }
         .onChange(of: model.ended) { _, ended in
-            guard ended else { return }
+            guard ended, stillWatchingNext == nil else { return }
             if session.settings.autoplayNextEpisode, !watchingCredits, let next = model.nextEpisode {
-                play(next)
+                autoplay(next)
             } else {
                 close()
             }
         }
         #else
         .onChange(of: model.ended) { _, ended in
-            guard ended else { return }
-            if session.settings.autoplayNextEpisode, model.nextEpisode != nil {
-                countdown = 5
+            guard ended, stillWatchingNext == nil else { return }
+            if session.settings.autoplayNextEpisode, let next = model.nextEpisode {
+                if model.askStillWatching(enabled: session.settings.askStillWatching) {
+                    stillWatchingNext = next
+                } else {
+                    countdown = 5
+                }
             } else {
                 close()
             }
@@ -841,7 +889,7 @@ struct VideoPlayerView: View {
                 if let next = model.nextEpisode {
                     // Launch advancement outside `.task(id: countdown)` so clearing `countdown`
                     // never cancels the in-flight `PlaybackInfo` request.
-                    play(next)
+                    play(next, byPerson: false)
                 }
                 return
             }
@@ -861,7 +909,7 @@ struct VideoPlayerView: View {
         .frame(minWidth: 960, minHeight: 540)
         .modifier(MacPlayback(player: model.player))
         .onAppear {
-            remote?.unobstructed = { !hud && countdown == nil && model.error == nil }
+            remote?.unobstructed = { !hud && countdown == nil && stillWatchingNext == nil && model.error == nil }
             remote?.player = handleRemote
         }
         .task(id: hideID) {
@@ -879,15 +927,17 @@ struct VideoPlayerView: View {
     }
 
     private func handleRemote(_ action: RemoteAction) -> Bool {
+        model.interacted()
         switch action {
         case .back, .home, .voiceSearch, .keyboard, .search:
             countdown = nil
+            stillWatchingNext = nil
             remote?.leave(action, playback: playback) { await model.stop() }
         case .louder, .quieter: model.player.adjustVolume(action)
         case .playPause: model.togglePlay(); showHUD()
-        case .select where !hud && countdown == nil && model.error == nil: model.togglePlay(); showHUD()
+        case .select where !hud && countdown == nil && stillWatchingNext == nil && model.error == nil: model.togglePlay(); showHUD()
         case .left, .right:
-            guard countdown == nil && model.error == nil else { return false }
+            guard countdown == nil && stillWatchingNext == nil && model.error == nil else { return false }
             let interval: Double = remote?.scrubberFocused == true ? 1 : 10
             model.skip(by: action == .left ? -interval : interval)
             showHUD()
@@ -938,19 +988,33 @@ struct VideoPlayerView: View {
         do { try await model.advance(to: episode, settings: session.settings) } catch { session.report(error); close() }
     }
 
-    private func play(_ episode: Item) {
+    /// `byPerson: false` for autoplay, which must not reset the still-watching count.
+    private func play(_ episode: Item, byPerson: Bool = true) {
+        if byPerson { model.interacted() }
         countdown = nil
         #if os(tvOS)
         upNext = nil
         watchingCredits = false
         #endif
+        stillWatchingNext = nil
         Task { await advance(to: episode) }
     }
 
     #if os(tvOS)
     private func watchCredits() {
+        model.interacted()
         upNext = nil
         watchingCredits = true
+    }
+
+    /// The countdown ran out or the episode ended: ask first after a long untouched run.
+    private func autoplay(_ next: Item) {
+        upNext = nil
+        if model.askStillWatching(enabled: session.settings.askStillWatching) {
+            stillWatchingNext = next
+        } else {
+            play(next, byPerson: false)
+        }
     }
     #endif
 
@@ -1013,13 +1077,13 @@ struct VideoPlayerView: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 16) {
                     info.fixedSize(horizontal: true, vertical: false)
-                    Button { self.countdown = 0 } label: { Label("Play now", systemImage: "play.fill") }.playPillStyle()
+                    Button { play(next) } label: { Label("Play now", systemImage: "play.fill") }.playPillStyle()
                     Button { self.countdown = nil; close() } label: { Label("Cancel", systemImage: "xmark") }.glassPillStyle()
                 }
                 VStack(alignment: .leading, spacing: 12) {
                     info
                     HStack(spacing: 12) {
-                        Button { self.countdown = 0 } label: { Label("Play now", systemImage: "play.fill") }.playPillStyle()
+                        Button { play(next) } label: { Label("Play now", systemImage: "play.fill") }.playPillStyle()
                         Button { self.countdown = nil; close() } label: { Label("Cancel", systemImage: "xmark") }.glassPillStyle()
                     }
                 }

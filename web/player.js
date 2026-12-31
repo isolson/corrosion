@@ -1,5 +1,6 @@
 import { $, api, message } from "./api.js";
-import { airingByChannel } from "./compose.js";
+import { airingByChannel, askStillWatching, nextEpisode } from "./compose.js";
+import { pref } from "./prefs.js";
 import { channelLogo, channelText, elapsed, h, icon, timeLeft } from "./ui.js";
 
 const player = $("player"),
@@ -27,7 +28,9 @@ let hls,
   zapTimer,
   swipe = null,
   started = false,
-  reopened = 0;
+  reopened = 0,
+  playing = null;
+
 
 // The player owns one history entry (#/play/{id}) while it is open, so the hardware Back button and
 // the browser Back button close the player and leave the screen underneath alone.
@@ -200,6 +203,8 @@ function teardown({ pop = false, keep = false, zap = false } = {}) {
   }
   if (!keep) tuned = lastId = null;
   clearInterval(timer);
+  hideUpNext();
+  playing = null;
   // Stop fetching before the lease closes, or a segment still in flight answers 404.
   const position = Math.floor(video.currentTime * 1e7);
   hls?.destroy();
@@ -275,8 +280,9 @@ export function attachLive(el, path, failed) {
 
 // `handoff`: a lease the Live guide preview already opened on this channel ({ lease, path }). The player
 // takes it over instead of tuning a second time.
-export async function play(item, handoff = null) {
+export async function play(item, handoff = null, { auto = false } = {}) {
   const isLive = item.Type === "TvChannel";
+  if (!auto) interacted();
   const zapping = isLive && live && "open" in player.dataset;
   // Claim the generation and the tuned channel before any await, so rapid zaps each build on the last.
   const mine = ++token;
@@ -323,6 +329,7 @@ export async function play(item, handoff = null) {
       hls = x;
     } else {
       current = item.Id;
+      playing = item;
       // Every subtitle the server can deliver as WebVTT: sidecar files and embedded text tracks
       // (`IsExternal: false`) alike. Image subtitles carry no DeliveryUrl and stay out.
       for (const s of (source.MediaStreams || []).filter((s) => s.Type === "Subtitle" && s.DeliveryUrl)) {
@@ -464,7 +471,53 @@ video.addEventListener("ended", () => {
   clearInterval(timer);
   report("/Stopped")?.catch(() => {});
   reporting = false;
+  if (!live) upNextAfter(playing);
 });
+
+// ---- autoplay ----
+// An episode that ends rolls into the next one after a 5 s countdown. With "Ask if I'm still watching" on,
+// enough episodes or time without input asks first and waits for an answer.
+const UP_NEXT_SECONDS = 5;
+const upNextBox = q("[data-ui=up-next-card]");
+let handsOff = 0,
+  touched = Date.now(),
+  upNextTimer;
+function interacted() {
+  handsOff = 0;
+  touched = Date.now();
+}
+async function upNextAfter(item) {
+  if (item?.Type !== "Episode" || !item.SeriesId || !pref("autoplay")) return;
+  const mine = token;
+  handsOff++;
+  const list = await api("/Shows/" + item.SeriesId + "/Episodes?EnableChapters=false").catch(() => null);
+  const next = list && nextEpisode(list.Items, item);
+  if (mine !== token || !next || !video.ended) return;
+  const fresh = { ...next, UserData: { ...next.UserData, PlaybackPositionTicks: 0 } };
+  showUpNext(fresh, askStillWatching(pref("stillWatching"), handsOff, Date.now() - touched));
+}
+function showUpNext(next, ask) {
+  const label = h("h2", { id: "upNextTitle", data: { ui: "up-next-title" } });
+  const go = (auto) => play(next, null, { auto });
+  const primary = h("button", { class: "btn primary fx", data: { ui: "up-next-play" }, onclick: () => go(false) }, icon("play"), ask ? "Continue watching" : "Play now");
+  upNextBox.replaceChildren(
+    h("div", {}, label, h("p", { text: context(next) + " · " + next.Name })),
+    h("div", { class: "up-next-acts" }, primary, h("button", { class: "btn glass fx", data: { ui: "up-next-stop" }, onclick: () => stop() }, icon("x"), ask ? "Stop" : "Cancel")),
+  );
+  upNextBox.dataset.ask = ask ? "true" : "false";
+  upNextBox.hidden = false;
+  primary.focus({ preventScroll: true });
+  if (ask) return (label.textContent = "Are you still watching?");
+  let left = UP_NEXT_SECONDS;
+  const tick = () => (label.textContent = "Up next in " + left);
+  tick();
+  upNextTimer = setInterval(() => (--left > 0 ? tick() : go(true)), 1000);
+}
+function hideUpNext() {
+  clearInterval(upNextTimer);
+  upNextBox.hidden = true;
+  upNextBox.replaceChildren();
+}
 video.addEventListener("play", () => {
   if (current && !reporting)
     report("")
@@ -911,12 +964,17 @@ for (const scrub of player.querySelectorAll(".scrub")) {
   });
 }
 player.addEventListener("pointermove", wake);
-player.addEventListener("pointerdown", wake);
+player.addEventListener("pointerdown", (e) => {
+  wake();
+  // Answering the up-next card is its own decision: Play now counts, Cancel closes.
+  if (!e.target.closest("[data-ui=up-next-card]")) interacted();
+});
 document.addEventListener(
   "keydown",
   (e) => {
     if (!document.body.dataset.player) return;
     wake();
+    if (!e.target.closest?.("[data-ui=up-next-card]")) interacted();
     const onControl = e.target.closest?.("button, [role=slider]");
     const key = e.key;
     const plain = !e.metaKey && !e.ctrlKey && !e.altKey;

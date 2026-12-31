@@ -332,14 +332,15 @@ Mirror table in `tests/ui-eval/lib/selectors.cjs`. Harness resolves `[data-ui]` 
 
 ## 10. Brand assets (Corrosion Icon 1)
 
-Sources: `assets/icons/corrosion-icon-1.svg` (1254×1254) and `assets/icons/corrosion-icon-1.png`. Outputs in `web/`:
+App icons and favicons in `web/` are rendered from the layered app-icon art (torch-cut rusted steel play mark riveted to a dark brushed-steel back plate), not `assets/icons/corrosion-icon-1.svg`. `web/mark.svg` stays the vector in-app nav and sign-in mark. Outputs in `web/`:
 
 | File | Spec |
 |---|---|
-| `web/icon.svg` | Square SVG for `<link rel="icon" type="image/svg+xml">` + brand mark |
+| `web/icon.svg` | 512×512 SVG embedding a JPEG render for `<link rel="icon" type="image/svg+xml">` and manifest |
+| `web/mark.svg` | Vector in-app brand mark (nav, sign-in) |
 | `web/favicon-32.png` / `favicon.png` | 32×32 (served at `/favicon.ico`) and 48×48 PNG raster |
-| `web/apple-touch-icon.png` | 180×180 opaque obsidian PNG, 10% padding |
-| `web/icon-192.png`, `web/icon-512.png` | Manifest icons, `purpose: "any maskable"`, 12% safe padding |
+| `web/apple-touch-icon.png` | 180×180 opaque PNG, full-bleed steel plate, mark ~62% of height |
+| `web/icon-192.png`, `web/icon-512.png` | Manifest icons, `purpose: "any maskable"`, mark within the 80% safe circle |
 | `web/manifest.webmanifest` | `name`/`short_name`: `"Corrosion"`, `start_url`: `"/"`, `display`: `"standalone"`, `background_color`/`theme_color`: `"#050506"` |
 | `web/index.html` | `<link>` for icon, apple-touch-icon, manifest; `<meta>` for `theme-color #050506`, `apple-mobile-web-app-capable yes`, `viewport-fit=cover` |
 

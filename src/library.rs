@@ -3934,13 +3934,30 @@ impl serde::Serialize for UserDataOut<'_> {
                 map.end()
             }
             Some(s) => {
-                let len = 5 + usize::from(s.last_played.is_some());
+                let is_fixed = |k: &str| {
+                    matches!(
+                        k,
+                        "Played"
+                            | "PlaybackPositionTicks"
+                            | "IsFavorite"
+                            | "LastPlayedDate"
+                            | "PlayCount"
+                            | "Key"
+                    )
+                };
+                let extra_count = s.extra.keys().filter(|k| !is_fixed(k)).count();
+                let len = 5 + usize::from(s.last_played.is_some()) + extra_count;
                 let mut map = serializer.serialize_map(Some(len))?;
                 map.serialize_entry("Played", &s.played)?;
                 map.serialize_entry("PlaybackPositionTicks", &s.position_ticks)?;
                 map.serialize_entry("IsFavorite", &s.is_favorite)?;
                 if let Some(date) = &s.last_played {
                     map.serialize_entry("LastPlayedDate", &**date)?;
+                }
+                for (k, v) in &s.extra {
+                    if !is_fixed(k) {
+                        map.serialize_entry(k, v)?;
+                    }
                 }
                 map.serialize_entry("PlayCount", &u32::from(s.played))?;
                 map.serialize_entry("Key", self.key)?;

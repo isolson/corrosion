@@ -1076,14 +1076,16 @@ async fn progress_updates_session_lazily_and_respects_stopped_cap_and_removal() 
     assert_eq!(db.users[ADMIN].watch[&k].position_ticks, 777);
 }
 
-#[test]
-fn watch_state_preserves_legacy_extra_fields_on_roundtrip() {
+#[tokio::test]
+async fn watch_state_preserves_legacy_extra_fields_on_roundtrip() {
     let raw = json!({
         "Played": true,
         "PlaybackPositionTicks": 1234,
         "IsFavorite": false,
         "LastPlayedDate": "2026-01-01T00:00:00Z",
-        "CustomLegacyField": "keep-me"
+        "CustomLegacyField": "keep-me",
+        "PlayCount": 99,
+        "Key": "old-key"
     });
     let parsed: auth::WatchState = serde_json::from_value(raw).unwrap();
     assert!(parsed.played);
@@ -1095,6 +1097,25 @@ fn watch_state_preserves_legacy_extra_fields_on_roundtrip() {
     let roundtrip = serde_json::to_value(&parsed).unwrap();
     assert_eq!(roundtrip["CustomLegacyField"], "keep-me");
     assert_eq!(roundtrip["LastPlayedDate"], "2026-01-01T00:00:00Z");
+
+    // Verify UserData in item API responses also preserves custom extra fields without
+    // overriding or duplicating PlayCount/Key.
+    let s = Site::new(json!({})).await;
+    let movie = s.movie().await;
+    let k = movie["Id"].as_str().unwrap().to_owned();
+    auth::change(&s.app, |db| {
+        db.users
+            .get_mut(ADMIN)
+            .unwrap()
+            .watch
+            .insert(k.clone(), parsed.clone());
+        Ok(())
+    })
+    .unwrap();
+    let item = s.get(&format!("/Items/{k}")).await;
+    assert_eq!(item["UserData"]["CustomLegacyField"], "keep-me");
+    assert_eq!(item["UserData"]["PlayCount"], 1);
+    assert_eq!(item["UserData"]["Key"], k);
 }
 
 #[tokio::test]

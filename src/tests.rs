@@ -401,9 +401,8 @@ async fn persistent_user_state_and_parental_cap() {
             .await;
     }
     let db = auth::Db::load(&s.app.cfg.state);
-    for field in ["Played", "IsFavorite"] {
-        assert_eq!(db.users[ADMIN].watch[k][field], true)
-    }
+    assert!(db.users[ADMIN].watch[k].played);
+    assert!(db.users[ADMIN].watch[k].is_favorite);
     let child = s
         .post(
             "/account/users",
@@ -467,7 +466,13 @@ async fn readonly_one_shot_import() {
         let user = store.users.values().find(|u| u.name == "Viewer").unwrap();
         assert_eq!(
             user.watch[f["Id"].as_str().unwrap()],
-            json!({"Played":true,"IsFavorite":true,"PlaybackPositionTicks":42})
+            auth::WatchState {
+                played: true,
+                is_favorite: true,
+                position_ticks: 42,
+                last_played: None,
+                ..Default::default()
+            }
         );
     }
 
@@ -1066,10 +1071,10 @@ async fn import_preserves_series_and_season_favorites_and_counts_unmatched_entit
     let viewer = db.users.values().find(|u| u.name == "Viewer").unwrap();
     for field in ["SeriesId", "SeasonId"] {
         let state = &viewer.watch[pilot[field].as_str().unwrap()];
-        assert_eq!(state["IsFavorite"], true);
-        assert_eq!(state["Played"], field == "SeasonId");
+        assert!(state.is_favorite);
+        assert_eq!(state.played, field == "SeasonId");
         assert_eq!(
-            state["PlaybackPositionTicks"],
+            state.position_ticks,
             if field == "SeasonId" { 42 } else { 0 }
         );
     }
@@ -1770,10 +1775,7 @@ async fn graceful_shutdown_flushes_buffered_progress() {
     assert_eq!(report(1_000).send().await.unwrap().status(), 204);
     assert_eq!(report(987_654).send().await.unwrap().status(), 204);
     let before = auth::Db::load(&state);
-    assert_eq!(
-        before.users[ADMIN].watch[&item_id]["PlaybackPositionTicks"],
-        1_000
-    );
+    assert_eq!(before.users[ADMIN].watch[&item_id].position_ticks, 1_000);
 
     let _ = stop_tx.send(());
     tokio::time::timeout(Duration::from_secs(2), server)
@@ -1782,10 +1784,7 @@ async fn graceful_shutdown_flushes_buffered_progress() {
         .unwrap();
 
     let after = auth::Db::load(&state);
-    assert_eq!(
-        after.users[ADMIN].watch[&item_id]["PlaybackPositionTicks"],
-        987_654
-    );
+    assert_eq!(after.users[ADMIN].watch[&item_id].position_ticks, 987_654);
 }
 
 #[test]

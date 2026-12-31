@@ -473,8 +473,8 @@ async fn playable_items_carry_jellyfin_dto_fields() {
     assert_eq!(film["UserData"]["PlayCount"], 1);
     assert_eq!(film["UserData"]["Played"], true);
     // Stored state keeps no derived fields.
-    let db = auth::Db::load(&s.app.cfg.state);
-    assert!(db.users[ADMIN].watch[k].get("PlayCount").is_none());
+    let raw: V = serde_json::from_slice(&fs::read(&s.app.cfg.state).unwrap()).unwrap();
+    assert!(raw["users"][ADMIN]["watch"][k].get("PlayCount").is_none());
 }
 
 #[tokio::test]

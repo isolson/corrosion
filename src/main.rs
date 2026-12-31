@@ -273,18 +273,26 @@ fn disabled_feature(raw: &[u8]) -> Option<&'static str> {
     }
     None
 }
+pub(crate) struct PlaybackSession {
+    pub(crate) updated: Instant,
+    pub(crate) uid: String,
+    pub(crate) session: V,
+    pub(crate) item_key: String,
+    pub(crate) state: auth::WatchState,
+}
 struct Server {
     cfg: Config,
     db: Mutex<auth::Db>,
     auth: auth::Auth,
     tag_key: String,
+    api_key_hash: String,
     // Requests take a cheap snapshot and borrow from it.
     items: RwLock<Arc<library::Catalog>>,
     // Canonical directory of imported artwork.
     artwork: PathBuf,
     #[cfg(feature = "live-tv")]
     live: live::Live,
-    sessions: Mutex<Map<String, (Instant, V)>>,
+    sessions: Mutex<Map<String, PlaybackSession>>,
     // Held for the whole of each scan. Scans never overlap.
     refresh: Arc<tokio::sync::Mutex<()>>,
     art: library::Art,
@@ -325,10 +333,12 @@ impl Server {
         if let Some(rules) = &cfg.genre_rules {
             rules.apply(&mut items);
         }
+        let api_key_hash = hash(&cfg.api_key);
         let extra_origins = cfg.android_origins();
         Arc::new(Self {
             auth: auth::Auth::new(&cfg.origin, &extra_origins),
             tag_key,
+            api_key_hash,
             items: RwLock::new(Arc::new(library::Catalog::new(items))),
             artwork: library::artwork_root(&cfg.state),
             art: library::Art::new(&cfg.state),
@@ -452,14 +462,41 @@ impl Server {
         #[cfg(not(feature = "oidc"))]
         false
     }
-    fn playback(&self) -> Vec<V> {
-        let mut s = self.sessions.lock().unwrap();
-        s.retain(|_, (t, _)| t.elapsed().as_secs() < 120);
+    fn playback(&self, db: &auth::Db) -> Vec<V> {
+        let active: Vec<(V, String, String, auth::WatchState)> = {
+            let mut s = self.sessions.lock().unwrap();
+            s.retain(|_, ps| ps.updated.elapsed().as_secs() < 120);
+            s.values()
+                .map(|ps| {
+                    (
+                        ps.session.clone(),
+                        ps.uid.clone(),
+                        ps.item_key.clone(),
+                        ps.state.clone(),
+                    )
+                })
+                .collect()
+        };
         #[cfg(feature = "live-tv")]
         let mut sessions = self.live.sessions();
         #[cfg(not(feature = "live-tv"))]
         let mut sessions = Vec::new();
-        sessions.extend(s.values().map(|(_, v)| v.clone()));
+        if !active.is_empty() {
+            let all = self.items.read().unwrap().clone();
+            for (mut session, uid, item_key, state) in active {
+                let Some(user) = db.users.get(&uid) else {
+                    continue;
+                };
+                let Some(item) = all.at(&item_key).map(|i| &all[i]) else {
+                    continue;
+                };
+                if !item.allowed(user.cap) {
+                    continue;
+                }
+                session["NowPlayingItem"] = item.to_value_with_user_data(&all, &state);
+                sessions.push(session);
+            }
+        }
         sessions
     }
     fn listen_addr(&self) -> &str {
@@ -687,7 +724,7 @@ async fn serve(
     if let Some(task) = live_refresh {
         task.abort();
     }
-    if auth::flush(&app).is_err() {
+    if auth::shutdown_flush(&app).await.is_err() {
         eprintln!("cannot flush state on shutdown");
     }
 }
@@ -1266,11 +1303,23 @@ async fn dispatch(a: &App, r: &Call) -> Result {
     }
     let (uid, touched) = {
         let mut db = a.db.lock().unwrap();
-        (db.identify(a, r), std::mem::take(&mut db.touched))
+        let uid = db.identify(a, r);
+        (uid, db.has_pending_touch())
     };
-    // Persist the hourly web session refresh. After a failed write, the next change writes it.
-    if touched {
-        let _ = auth::change(a, |_| Ok(()));
+    let playback_mutation = matches!(method, "POST" | "DELETE")
+        && matches!(
+            p,
+            ["Sessions", "Playing", ..]
+                | [
+                    "PlayedItems" | "FavoriteItems" | "UserFavoriteItems" | "UserPlayedItems",
+                    _
+                ]
+                | ["Users", _, "PlayedItems" | "FavoriteItems", _]
+        );
+    // Persist the hourly web session refresh. Playback mutations persist it inside
+    // their own serialized write so they never yield ahead of a later Stopped report.
+    if touched && !playback_mutation {
+        let _ = auth::flush_touched_async(a).await;
     }
     if let Some(res) = auth::route(a, r, p, uid.as_deref()).await {
         return res;

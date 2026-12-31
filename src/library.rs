@@ -280,6 +280,8 @@ pub struct Item {
     premiere: Option<chrono::NaiveDate>,
     #[serde(default, skip_serializing_if = "is_empty_slice")]
     genres: Box<[SharedStr]>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set: Option<SharedStr>,
     #[serde(skip)]
     original_genres: Option<Box<[SharedStr]>>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -469,6 +471,9 @@ pub struct Nfo {
     aired: Option<Box<str>>,
     #[serde(skip_serializing_if = "is_empty_slice")]
     genres: Box<[Box<str>]>,
+    // Movie set (Kodi <set><name>, or legacy <set> text).
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    set: Option<Box<str>>,
     // Video and audio stream details in document order.
     #[serde(skip_serializing_if = "is_empty_slice")]
     streams: Box<[MediaStream]>,
@@ -507,7 +512,7 @@ impl Nfo {
 }
 pub type Nfos = Map<PathBuf, Nfo>;
 // Bump when NFO_TAGS or parsing changes.
-const NFO_VERSION: u32 = 3;
+const NFO_VERSION: u32 = 4;
 const NFO_TAGS: [&str; 10] = [
     "title",
     "mpaa",
@@ -601,6 +606,18 @@ fn parse_nfo(xml: &str, size: u64, mtime: (i64, i64)) -> Nfo {
         .filter_map(|n| n.text())
         .map(Box::<str>::from)
         .collect();
+    nfo.set = first
+        .children()
+        .find(|n| n.has_tag_name("set"))
+        .and_then(
+            |set| match set.children().find(|n| n.has_tag_name("name")) {
+                Some(name) => name.text(),
+                None => set.text(),
+            },
+        )
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(Box::<str>::from);
     let mut streams = vec![];
     for node in first
         .descendants()
@@ -1278,6 +1295,7 @@ fn build(
         year,
         premiere,
         genres,
+        set: nfo.set.as_deref().map(SharedStr::from),
         original_genres: None,
         genre_hint: None,
         official_rating,
@@ -1436,6 +1454,8 @@ pub struct Catalog {
     episodes: Map<SharedStr, Vec<usize>>,
     // Positions of the items with each folded genre.
     genres: Map<String, Vec<usize>>,
+    // Positions of the movies in each NFO set, in release order.
+    sets: Map<SharedStr, Vec<usize>>,
     // Precomputed Jellyfin genre IDs (first 32 hex chars of SHA-256).
     genre_ids: Map<SharedStr, Box<str>>,
 }
@@ -1453,6 +1473,7 @@ impl Catalog {
             intern.opt(&mut it.series_id);
             intern.opt(&mut it.series_name);
             intern.opt(&mut it.season_id);
+            intern.opt(&mut it.set);
             if let Some(pb) = it.parent_backdrop.as_deref_mut() {
                 pb.0 = intern.get(&pb.0);
                 pb.1 = intern.get(&pb.1);
@@ -1486,6 +1507,9 @@ impl Catalog {
                     list.push(i)
                 }
             }
+            if let Some(set) = it.set.as_ref().filter(|_| it.kind == Kind::Movie) {
+                c.sets.entry(set.clone()).or_default().push(i)
+            }
             let index = match it.kind {
                 Kind::Season => &mut c.seasons,
                 Kind::Episode => &mut c.episodes,
@@ -1496,12 +1520,16 @@ impl Catalog {
             }
         }
         items.shrink_to_fit();
+        for v in c.sets.values_mut() {
+            v.sort_by_key(|&i| (items[i].premiere, items[i].year, i));
+        }
         for v in c
             .kinds
             .values_mut()
             .chain(c.seasons.values_mut())
             .chain(c.episodes.values_mut())
             .chain(c.genres.values_mut())
+            .chain(c.sets.values_mut())
         {
             v.shrink_to_fit();
         }
@@ -1522,14 +1550,22 @@ impl Catalog {
             .map(|&i| &self.items[i])
             .collect()
     }
-    // The item, then items of its kind that share the most genres with it,
-    // then the rest of its kind. Empty for an unknown key.
+    // The item, then the other movies of its NFO set in release order, then
+    // items of its kind that share the most genres with it, then the rest of
+    // its kind. Empty for an unknown key.
     fn similar<'a>(&'a self, k: &str) -> Box<dyn Iterator<Item = &'a Item> + 'a> {
         let Some(at) = self.at(k) else {
             return Box::new(std::iter::empty());
         };
         let item = &self.items[at];
         let kind = item.kind();
+        let set: Vec<usize> = (item.set.as_ref())
+            .and_then(|s| self.sets.get(s))
+            .into_iter()
+            .flatten()
+            .copied()
+            .filter(|&i| i != at)
+            .collect();
         let mut shared = Map::<usize, usize>::new();
         for g in item.genres.iter().map(|g| search::fold(g)) {
             for &i in self.genres.get(&g).into_iter().flatten() {
@@ -1539,11 +1575,15 @@ impl Catalog {
             }
         }
         shared.remove(&at);
+        for i in &set {
+            shared.remove(i);
+        }
         let mut ranked = shared.into_iter().collect::<Vec<_>>();
         ranked.sort_unstable_by_key(|&(i, n)| (std::cmp::Reverse(n), i));
         let picked = ranked
             .iter()
             .map(|&(i, _)| i)
+            .chain(set.iter().copied())
             .collect::<std::collections::HashSet<_>>();
         let rest = self
             .of_kind(kind)
@@ -1552,6 +1592,7 @@ impl Catalog {
             .filter(move |i| *i != at && !picked.contains(i));
         Box::new(
             std::iter::once(at)
+                .chain(set)
                 .chain(ranked.into_iter().map(|(i, _)| i))
                 .chain(rest)
                 .map(|i| &self.items[i]),
@@ -2023,6 +2064,7 @@ impl Item {
             year: u32_of("ProductionYear"),
             premiere,
             genres,
+            set: None,
             original_genres: None,
             genre_hint: v.genre_hint,
             official_rating: arc_of("OfficialRating").unwrap_or_else(empty_str),

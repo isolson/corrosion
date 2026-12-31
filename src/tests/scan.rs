@@ -1514,7 +1514,7 @@ async fn version_1_library_cache_serves_immediately_and_reuses_probes_and_nfos()
                 },
                 "genres": ["Drama"],
                 "streams": [],
-                "version": 3
+                "version": 4
             }
         }
     });

@@ -1461,6 +1461,70 @@ async fn latest_orders_by_scanned_mtime_without_stat_per_request() {
     );
 }
 #[tokio::test]
+async fn similar_lists_the_movie_set_in_release_order_first() {
+    let s = Site::new(json!({})).await;
+    let movies = s._dir.path().join("Movies");
+    // Kodi/Radarr <set><name>, the legacy <set> text, and a different set.
+    for (file, title, date, genre, set) in [
+        ("third", "Third", "2003-05-01", "Comedy", "<set>Saga</set>"),
+        (
+            "second",
+            "Second",
+            "2002-05-01",
+            "Drama",
+            "<set><name>Saga</name><overview/></set>",
+        ),
+        (
+            "first",
+            "First",
+            "2001-05-01",
+            "Comedy",
+            "<set><name>Saga</name></set>",
+        ),
+        (
+            "spinoff",
+            "Spinoff",
+            "2004-05-01",
+            "Drama",
+            "<set><name>Other</name></set>",
+        ),
+    ] {
+        fs::copy(
+            "tests/fixtures/blue.webm",
+            movies.join(format!("{file}.webm")),
+        )
+        .unwrap();
+        fs::write(
+            movies.join(format!("{file}.nfo")),
+            format!("<movie><title>{title}</title><mpaa>PG</mpaa><premiered>{date}</premiered><genre>{genre}</genre>{set}</movie>"),
+        )
+        .unwrap();
+    }
+    expect(s.req("POST", "/Library/Refresh"), 204).await;
+    let all = s.get("/Items?Recursive=true&IncludeItemTypes=Movie").await;
+    let key = |name: &str| {
+        let items = all["Items"].as_array().unwrap();
+        let found = items.iter().find(|i| i["Name"] == name).unwrap();
+        found["Id"].as_str().unwrap().to_owned()
+    };
+    let similar = async |name: &str| {
+        let v = s.get(&format!("/Items/{}/Similar", key(name))).await;
+        let items = v["Items"].as_array().unwrap().iter();
+        items
+            .map(|i| i["Name"].as_str().unwrap().to_owned())
+            .collect::<Vec<_>>()
+    };
+    // Set siblings lead in release order, ahead of movies that share genres.
+    let second = similar("Second").await;
+    assert_eq!(second[..2], ["First", "Third"]);
+    assert_eq!(second.len(), 5, "{second:?}");
+    assert_eq!(similar("Third").await[..2], ["First", "Second"]);
+    // A movie alone in its set, or in no set, ranks by genre only.
+    let mut spinoff = similar("Spinoff").await[..3].to_vec();
+    spinoff.sort();
+    assert_eq!(spinoff, ["Restricted", "Second", "The Film"]);
+}
+#[tokio::test]
 async fn large_lists_are_capped_and_show_routes_read_only_their_series() {
     let s = Site::new(json!({})).await;
     let root = s._dir.path();

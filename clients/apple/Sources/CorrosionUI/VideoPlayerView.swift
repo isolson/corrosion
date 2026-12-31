@@ -1095,7 +1095,7 @@ struct UpNextCard: View {
     }
 }
 
-/// Round translucent Play with the autoplay countdown as a hairline ring that closes around it.
+/// A bare Play glyph with the autoplay countdown as a hairline ring that closes around it.
 struct CountdownRingStyle: ButtonStyle {
     /// The ring's progress; nil draws no ring.
     var fill: CGFloat?
@@ -1110,27 +1110,23 @@ struct CountdownRingStyle: ButtonStyle {
         @Environment(\.isFocused) private var focused
 
         var body: some View {
-            let size: CGFloat = 76
-            let ring: CGFloat = 3
-            let gap: CGFloat = 5
+            let size: CGFloat = 56
+            let ring: CGFloat = 2.5
             ZStack {
-                Circle()
-                    .fill(focused ? Theme.glassStrong : Theme.glass)
-                    .frame(width: size, height: size)
                 configuration.label
                     .labelStyle(.iconOnly)
-                    .font(.system(size: 28, weight: .bold))
+                    .font(.system(size: 24, weight: .bold))
                     .foregroundStyle(focused ? Color.white : Theme.text2)
                     // Optical center: the triangle's weight sits left of its box.
                     .offset(x: 2)
                 if let fill {
-                    Circle().stroke(Color.white.opacity(0.2), lineWidth: ring)
                     Circle().trim(from: 0, to: fill)
-                        .stroke(Color.white, style: StrokeStyle(lineWidth: ring, lineCap: .round))
+                        .stroke(focused ? Color.white : Theme.text2, style: StrokeStyle(lineWidth: ring, lineCap: .round))
                         .rotationEffect(.degrees(-90))
                 }
             }
-            .frame(width: size + (ring + gap) * 2, height: size + (ring + gap) * 2)
+            .frame(width: size, height: size)
+            .contentShape(Circle())
             .shadow(color: .black.opacity(focused ? 0.4 : 0), radius: 14, y: 8)
             .scaleEffect(configuration.isPressed ? 0.94 : focused ? PillButtonStyle.Styled.lift : 1)
             .animation(.spring(response: 0.25, dampingFraction: 0.8), value: focused)

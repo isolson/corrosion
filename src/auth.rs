@@ -15,12 +15,26 @@ pub struct Oidc {
     client_secret: Option<String>,
     subjects: Map<String, String>,
 }
+#[derive(Default, Serialize, Deserialize, Clone, Debug, PartialEq, Eq)]
+#[serde(default)]
+pub struct WatchState {
+    #[serde(rename = "Played")]
+    pub played: bool,
+    #[serde(rename = "PlaybackPositionTicks")]
+    pub position_ticks: u64,
+    #[serde(rename = "IsFavorite")]
+    pub is_favorite: bool,
+    #[serde(rename = "LastPlayedDate", skip_serializing_if = "Option::is_none")]
+    pub last_played: Option<Arc<str>>,
+    #[serde(flatten, default, skip_serializing_if = "Map::is_empty")]
+    pub extra: Map<String, V>,
+}
 #[derive(Default, Serialize, Deserialize, Clone)]
 pub struct User {
     pub name: String,
     pub cap: Option<u32>,
     keys: Vec<Passkey>,
-    pub watch: Map<String, V>,
+    pub watch: Map<String, WatchState>,
     // Set by import for Jellyfin users without full Live TV or library access.
     #[serde(default)]
     pub deny_live_tv: bool,
@@ -94,14 +108,19 @@ pub struct Db {
     // Per-installation secret keying artwork capability tags.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tag_key: String,
-    // A web session refresh waits to be written.
+    // Web session refresh generation and last persisted generation.
     #[serde(skip)]
-    pub touched: bool,
+    pub touched: u64,
+    #[serde(skip)]
+    persisted_touched: u64,
     // Buffered watch progress waits to be written.
     #[serde(skip)]
     dirty: bool,
 }
 impl Db {
+    pub fn has_pending_touch(&self) -> bool {
+        self.touched != self.persisted_touched
+    }
     pub fn load(path: &PathBuf) -> Self {
         match fs::read(path) {
             Ok(data) => {
@@ -166,7 +185,7 @@ impl Db {
     }
     fn trusted_session(&self, a: &Server, r: &Call) -> bool {
         let owner = hash(r.token());
-        if owner == hash(&a.cfg.api_key) {
+        if owner == a.api_key_hash {
             return true;
         }
         self.devices.get(&owner).is_some_and(|d| {
@@ -193,21 +212,133 @@ impl Db {
         Ok(())
     }
 }
+pub(crate) enum SessionAction {
+    None,
+    Insert {
+        owner: String,
+        uid: String,
+        session: V,
+        item_key: String,
+    },
+    Remove(String),
+}
+fn session_owner_valid(db: &Db, api: &str, owner: &str) -> bool {
+    owner == api
+        || db
+            .devices
+            .get(owner)
+            .is_some_and(|d| !d.app && db.users.contains_key(&d.uid))
+}
+fn apply_session_action(a: &App, db: &Db, action: SessionAction, state: Option<&WatchState>) {
+    match action {
+        SessionAction::None => {}
+        SessionAction::Remove(owner) => {
+            a.sessions.lock().unwrap().remove(&owner);
+        }
+        SessionAction::Insert {
+            owner,
+            uid,
+            session,
+            item_key,
+        } => {
+            if let Some(state) = state
+                && session_owner_valid(db, a.api_key_hash.as_str(), &owner)
+            {
+                a.sessions.lock().unwrap().insert(
+                    owner,
+                    PlaybackSession {
+                        updated: Instant::now(),
+                        uid,
+                        session,
+                        item_key,
+                        state: state.clone(),
+                    },
+                );
+            }
+        }
+    }
+}
 pub fn change<T>(a: &App, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
-    commit(a, true, f)
+    commit_inner(a, f, SessionAction::None, |_| None)
+}
+pub async fn flush_touched_async(a: &App) -> Result<()> {
+    let queue_guard = a.auth.write_queue.clone().lock_owned().await;
+    if a.auth.closing.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(ERR);
+    }
+    if !a.db.lock().unwrap().has_pending_touch() {
+        return Ok(());
+    }
+    let app = a.clone();
+    tokio::task::spawn_blocking(move || {
+        let _queue_guard = queue_guard;
+        commit_inner(&app, |_| Ok(()), SessionAction::None, |_| None)
+    })
+    .await
+    .map_err(|_| ERR)?
 }
 // Players report progress every few seconds. Keep it in memory and write it at
-// most every 30 seconds. Any other change writes it too.
-pub fn progress<T>(a: &App, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
-    let due = {
-        let mut last = a.auth.flushed.lock().unwrap();
-        let due = last.is_none_or(|t| t.elapsed().as_secs() >= 30);
-        if due {
-            *last = Some(Instant::now())
+// most every 30 seconds. Any other change writes it too. All reports are
+// serialized in submission order and publish session updates inside the lock.
+pub(crate) async fn report_playback(
+    a: &App,
+    force_persist: bool,
+    f: impl FnOnce(&mut Db) -> Result<WatchState> + Send + 'static,
+    session: SessionAction,
+) -> Result<WatchState> {
+    let queue_guard = a.auth.write_queue.clone().lock_owned().await;
+    if a.auth.closing.load(std::sync::atomic::Ordering::SeqCst) {
+        return Err(ERR);
+    }
+    let due = force_persist
+        || a.db.lock().unwrap().has_pending_touch()
+        || a.auth
+            .flushed
+            .lock()
+            .unwrap()
+            .is_none_or(|t| t.elapsed().as_secs() >= 30);
+    if !due {
+        if let Ok(_write_guard) = a.auth.write_lock.try_lock() {
+            let mut guard = a.db.lock().unwrap();
+            let state = f(&mut guard)?;
+            guard.dirty = true;
+            apply_session_action(a, &guard, session, Some(&state));
+            return Ok(state);
         }
-        due
-    };
-    commit(a, due, f)
+        let app = a.clone();
+        return tokio::task::spawn_blocking(move || {
+            let _queue_guard = queue_guard;
+            let _write_guard = app.auth.write_lock.lock().unwrap();
+            let mut guard = app.db.lock().unwrap();
+            let state = f(&mut guard)?;
+            guard.dirty = true;
+            apply_session_action(&app, &guard, session, Some(&state));
+            Ok(state)
+        })
+        .await
+        .map_err(|_| ERR)?;
+    }
+    let app = a.clone();
+    tokio::task::spawn_blocking(move || {
+        let _queue_guard = queue_guard;
+        commit_inner(&app, f, session, |s| Some(s))
+    })
+    .await
+    .map_err(|_| ERR)?
+}
+// Stop admitting async state writes, drain accepted writes, and flush dirty state.
+pub async fn shutdown_flush(a: &App) -> Result<()> {
+    a.auth
+        .closing
+        .store(true, std::sync::atomic::Ordering::SeqCst);
+    let queue_guard = a.auth.write_queue.clone().lock_owned().await;
+    let app = a.clone();
+    tokio::task::spawn_blocking(move || {
+        let _queue_guard = queue_guard;
+        flush(&app)
+    })
+    .await
+    .map_err(|_| ERR)?
 }
 fn write_state(path: &std::path::Path, db: &Db) -> Result<()> {
     use std::{io::Write, os::unix::fs::OpenOptionsExt};
@@ -218,7 +349,8 @@ fn write_state(path: &std::path::Path, db: &Db) -> Result<()> {
         .mode(0o600)
         .open(&tmp)
         .map_err(|_| ERR)?;
-    file.write_all(&serde_json::to_vec(db).map_err(|_| ERR)?)
+    let bytes = serde_json::to_vec(db).map_err(|_| ERR)?;
+    file.write_all(&bytes)
         .and_then(|_| file.sync_all())
         .and_then(|_| fs::rename(&tmp, path))
         .map_err(|_| {
@@ -227,35 +359,58 @@ fn write_state(path: &std::path::Path, db: &Db) -> Result<()> {
         })
 }
 pub fn flush(a: &App) -> Result<()> {
+    let _write_guard = a.auth.write_lock.lock().unwrap();
+    let (db, snapshot_touched) = {
+        let guard = a.db.lock().unwrap();
+        if !guard.dirty && !guard.has_pending_touch() {
+            return Ok(());
+        }
+        (guard.clone(), guard.touched)
+    };
+    write_state(&a.cfg.state, &db)?;
     let mut guard = a.db.lock().unwrap();
-    if !guard.dirty && !guard.touched {
-        return Ok(());
-    }
-    write_state(&a.cfg.state, &guard)?;
     guard.dirty = false;
-    guard.touched = false;
+    guard.persisted_touched = snapshot_touched;
+    *a.auth.flushed.lock().unwrap() = Some(Instant::now());
     Ok(())
 }
-fn commit<T>(a: &App, persist: bool, f: impl FnOnce(&mut Db) -> Result<T>) -> Result<T> {
-    let mut guard = a.db.lock().unwrap();
-    let mut db = guard.clone();
+fn commit_inner<T>(
+    a: &App,
+    f: impl FnOnce(&mut Db) -> Result<T>,
+    session: SessionAction,
+    watch_state: impl FnOnce(&T) -> Option<&WatchState>,
+) -> Result<T> {
+    let _write_guard = a.auth.write_lock.lock().unwrap();
+    let (mut db, snapshot_touched) = {
+        let guard = a.db.lock().unwrap();
+        (guard.clone(), guard.touched)
+    };
     let res = f(&mut db)?;
-    if persist {
-        write_state(&a.cfg.state, &db)?;
-        db.dirty = false;
-        db.touched = false;
-    } else {
-        db.dirty = true;
+    write_state(&a.cfg.state, &db)?;
+    db.dirty = false;
+    db.persisted_touched = snapshot_touched;
+    let mut guard = a.db.lock().unwrap();
+    // Preserve concurrent identify() metadata updates that ran while a.db was unlocked.
+    if let Some(ref cur_api) = guard.api {
+        let keep = db
+            .api
+            .as_ref()
+            .is_none_or(|d| cur_api.last_used_at > d.last_used_at);
+        if keep {
+            db.api = Some(cur_api.clone());
+        }
     }
+    for (k, cur_d) in &guard.devices {
+        if let Some(next_d) = db.devices.get_mut(k)
+            && cur_d.last_used_at > next_d.last_used_at
+        {
+            next_d.last_used_at = cur_d.last_used_at;
+        }
+    }
+    db.touched = guard.touched;
     if guard.devices.len() > db.devices.len() || guard.users.len() > db.users.len() {
-        let api = hash(&a.cfg.api_key);
-        let valid = |owner: &str| {
-            owner == api
-                || db
-                    .devices
-                    .get(owner)
-                    .is_some_and(|d| !d.app && db.users.contains_key(&d.uid))
-        };
+        let api = a.api_key_hash.as_str();
+        let valid = |owner: &str| session_owner_valid(&db, api, owner);
         #[cfg(feature = "live-tv")]
         a.live.retain_sessions(valid);
         a.sessions.lock().unwrap().retain(|owner, _| valid(owner));
@@ -269,7 +424,9 @@ fn commit<T>(a: &App, persist: bool, f: impl FnOnce(&mut Db) -> Result<T>) -> Re
         a.live
             .retain_users(|k| db.users.get(k).is_some_and(User::live_access));
     }
+    apply_session_action(a, &db, session, watch_state(&res));
     *guard = db;
+    *a.auth.flushed.lock().unwrap() = Some(Instant::now());
     Ok(res)
 }
 const CLIENTS: usize = 4096;
@@ -474,6 +631,12 @@ pub struct Auth {
     #[cfg(feature = "oidc")]
     oidc_http: reqwest::Client,
     flushed: Mutex<Option<Instant>>,
+    // Serializes state persistence without holding `Server::db` across disk fsync.
+    write_lock: Mutex<()>,
+    // FIFO queue ordering async state writes and playback session updates.
+    write_queue: Arc<tokio::sync::Mutex<()>>,
+    // Set during shutdown to reject new async writes before the final flush.
+    closing: std::sync::atomic::AtomicBool,
 }
 impl Auth {
     pub fn new(origin: &str, extra_origins: &[String]) -> Self {
@@ -514,6 +677,9 @@ impl Auth {
             #[cfg(feature = "oidc")]
             oidc_http,
             flushed: Default::default(),
+            write_lock: Default::default(),
+            write_queue: Default::default(),
+            closing: Default::default(),
         }
     }
 }

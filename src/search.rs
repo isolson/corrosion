@@ -134,8 +134,20 @@ fn floor(s: &str, max: usize) -> usize {
 pub struct Query {
     folded: String,
     compact: String,
-    // Each token and the same token after a space, for word-start matches.
-    tokens: Vec<(String, String)>,
+    // Each token, the same token after a space (for word-start matches), and its ASCII char mask.
+    tokens: Vec<(String, String, u64)>,
+}
+// Bitmask of ASCII lowercase letters (0..26) and digits (26..36). Returns None for non-ASCII.
+fn ascii_mask(bytes: &[u8]) -> Option<u64> {
+    let mut mask = 0u64;
+    for &b in bytes {
+        match b {
+            b'a'..=b'z' => mask |= 1u64 << (b - b'a'),
+            b'0'..=b'9' => mask |= 1u64 << (26 + (b - b'0')),
+            _ => return None,
+        }
+    }
+    Some(mask)
 }
 impl Query {
     // Bounded work for any input: at most QUERY_BYTES of folded text and
@@ -143,13 +155,14 @@ impl Query {
     pub fn new(raw: &str) -> Option<Self> {
         let mut folded = fold(&raw[..floor(raw, 4 * QUERY_BYTES)]);
         folded.truncate(floor(&folded, QUERY_BYTES));
-        let mut tokens = Vec::<(String, String)>::new();
+        let mut tokens = Vec::<(String, String, u64)>::new();
         for t in folded.split(' ').filter(|t| !t.is_empty()) {
             if tokens.len() == QUERY_TOKENS {
                 break;
             }
-            if !tokens.iter().any(|(seen, _)| seen == t) {
-                tokens.push((t.to_owned(), format!(" {t}")))
+            if !tokens.iter().any(|(seen, _, _)| seen == t) {
+                let mask = ascii_mask(t.as_bytes()).unwrap_or(0);
+                tokens.push((t.to_owned(), format!(" {t}"), mask))
             }
         }
         (!tokens.is_empty()).then(|| Self {
@@ -165,8 +178,8 @@ pub fn score(e: &Entry, q: &Query) -> Option<u32> {
         return None;
     }
     let mut total = 0;
-    for (t, spaced) in &q.tokens {
-        total += token(e, t, spaced)?;
+    for (t, spaced, mask) in &q.tokens {
+        total += token(e, t, spaced, *mask)?;
     }
     let whole = if *e.name == q.folded {
         5000
@@ -186,7 +199,7 @@ fn starts_word(hay: &str, t: &str, spaced: &str) -> bool {
 }
 // Title word > title word prefix > compact title > typo in a title word >
 // year, genre or series name > overview word.
-fn token(e: &Entry, t: &str, spaced: &str) -> Option<u32> {
+fn token(e: &Entry, t: &str, spaced: &str, t_mask: u64) -> Option<u32> {
     let mut prefix = false;
     for w in e.name.split(' ') {
         if w == t {
@@ -207,48 +220,62 @@ fn token(e: &Entry, t: &str, spaced: &str) -> Option<u32> {
         4..=6 => 1,
         _ => 2,
     };
-    let typo = e
-        .name
-        .split(' ')
-        .filter_map(|w| edits(w.as_bytes(), t.as_bytes(), max))
-        .min();
-    if let Some(d) = typo {
-        return Some(500 - 100 * d as u32);
+    if max > 0 {
+        let typo = e
+            .name
+            .split(' ')
+            .filter_map(|w| edits_masked(w.as_bytes(), t.as_bytes(), max, t_mask))
+            .min();
+        if let Some(d) = typo {
+            return Some(500 - 100 * d as u32);
+        }
     }
     if starts_word(&e.extra, t, spaced) {
         return Some(250);
     }
     (t.len() >= 3 && starts_word(&e.overview, t, spaced)).then_some(100)
 }
+#[cfg(test)]
+fn edits(a: &[u8], b: &[u8], max: usize) -> Option<usize> {
+    edits_masked(a, b, max, ascii_mask(b).unwrap_or(0))
+}
 // Optimal string alignment distance (Damerau-Levenshtein with adjacent
 // transpositions), or None once it must exceed `max`.
-fn edits(a: &[u8], b: &[u8], max: usize) -> Option<usize> {
+fn edits_masked(a: &[u8], b: &[u8], max: usize, b_mask: u64) -> Option<usize> {
     const N: usize = 32;
     if max == 0 || a.len().abs_diff(b.len()) > max || a.len() >= N || b.len() >= N {
         return None;
     }
-    let (mut before, mut prev, mut row) = ([0; N], [0; N], [0; N]);
+    // Each edit operation changes at most 2 distinct characters in the presence set.
+    if b_mask != 0
+        && let Some(a_mask) = ascii_mask(a)
+        && (a_mask ^ b_mask).count_ones() > (max * 2) as u32
+    {
+        return None;
+    }
+    let max_u8 = max as u8;
+    let (mut before, mut prev, mut row) = ([0u8; N], [0u8; N], [0u8; N]);
     for (j, cell) in prev.iter_mut().enumerate().take(b.len() + 1) {
-        *cell = j
+        *cell = j as u8
     }
     for i in 1..=a.len() {
-        row[0] = i;
-        let mut low = i;
+        row[0] = i as u8;
+        let mut low = i as u8;
         for j in 1..=b.len() {
-            let cost = usize::from(a[i - 1] != b[j - 1]);
+            let cost = u8::from(a[i - 1] != b[j - 1]);
             row[j] = (prev[j] + 1).min(row[j - 1] + 1).min(prev[j - 1] + cost);
             if i > 1 && j > 1 && a[i - 1] == b[j - 2] && a[i - 2] == b[j - 1] {
                 row[j] = row[j].min(before[j - 2] + 1)
             }
             low = low.min(row[j]);
         }
-        if low > max {
+        if low > max_u8 {
             return None;
         }
         before = prev;
         prev = row;
     }
-    Some(prev[b.len()]).filter(|d| *d <= max)
+    Some(usize::from(prev[b.len()])).filter(|d| *d <= max)
 }
 
 #[cfg(test)]

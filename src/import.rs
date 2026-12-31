@@ -199,17 +199,17 @@ pub fn run(a: &App, path: &str, metadata_dir: Option<&Path>) -> Result<Report> {
                 && let Some(path) = path.as_deref()
                 && let Some(key) = paths.get(&(kind, std::path::Path::new(path)))
             {
-                let state = u.watch.entry((*key).clone()).or_insert_with(|| json!({}));
-                state["Played"] = json!(played || state["Played"] == true);
-                state["IsFavorite"] = json!(favorite || state["IsFavorite"] == true);
-                state["PlaybackPositionTicks"] =
-                    json!(ticks.max(state["PlaybackPositionTicks"].as_u64().unwrap_or_default()));
+                let state = u.watch.entry((*key).clone()).or_default();
+                state.played |= played;
+                state.is_favorite |= favorite;
+                state.position_ticks = state.position_ticks.max(ticks);
                 if let Some(last) = last
-                    && state["LastPlayedDate"]
-                        .as_str()
+                    && state
+                        .last_played
+                        .as_deref()
                         .is_none_or(|date| date < last.as_str())
                 {
-                    state["LastPlayedDate"] = json!(last)
+                    state.last_played = Some(Arc::from(last));
                 }
                 report.matched += 1;
             } else {

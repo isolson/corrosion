@@ -90,7 +90,7 @@ pub(super) struct Device {
     #[serde(default)]
     created_at: Option<DateTime<Utc>>,
     #[serde(default)]
-    last_used_at: Option<DateTime<Utc>>,
+    pub(super) last_used_at: Option<DateTime<Utc>>,
     // A Jellyfin password hash. Its map key is random, so no plain digest can match it.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     jellyfin_hash: Option<String>,
@@ -218,7 +218,7 @@ impl Device {
 }
 impl Db {
     pub fn session_user(&self, a: &App, owner: &str) -> Option<&str> {
-        if owner == hash(&a.cfg.api_key) {
+        if owner == a.api_key_hash {
             Some(ADMIN)
         } else {
             self.devices
@@ -234,7 +234,7 @@ impl Db {
         let owner = hash(token);
         let uid = self.session_user(a, &owner)?.to_owned();
         let cookie = r.session_cookie() == token;
-        if owner == hash(&a.cfg.api_key) {
+        if owner == a.api_key_hash {
             // The master key serves loopback automation only, never proxied public traffic.
             if cookie || r.public() || !r.ip.is_loopback() {
                 return None;
@@ -266,7 +266,7 @@ impl Db {
             {
                 // Refresh browser sessions at most hourly, so browsing does not rewrite state.
                 d.last_used_at = Some(now);
-                self.touched = true;
+                self.touched = self.touched.wrapping_add(1);
             }
         }
         Some(uid)
@@ -441,7 +441,7 @@ impl Db {
     }
 
     pub(super) fn devices_for(&self, a: &App, uid: &str, all: bool, legacy: bool) -> Vec<V> {
-        let playing = a.playback();
+        let playing = a.playback(self);
         let active: std::collections::HashSet<_> = self
             .devices
             .values()
@@ -471,7 +471,7 @@ impl Db {
     }
 
     pub fn sessions(&self, a: &App) -> Vec<V> {
-        let mut sessions = a.playback();
+        let mut sessions = a.playback(self);
         for session in &mut sessions {
             if let Some(d) = self
                 .devices

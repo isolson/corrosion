@@ -378,12 +378,16 @@ async fn perf_baseline_suite() {
             let k = hash(&format!("movie-{n}"))[..32].to_owned();
             watch.insert(
                 k,
-                json!({
-                    "Played": true,
-                    "PlaybackPositionTicks": 0,
-                    "IsFavorite": n % 10 == 0,
-                    "LastPlayedDate": format!("2026-11-{:02}T12:00:00.000000000Z", (n % 28) + 1)
-                }),
+                auth::WatchState {
+                    played: true,
+                    position_ticks: 0,
+                    is_favorite: n % 10 == 0,
+                    last_played: Some(Arc::from(format!(
+                        "2026-11-{:02}T12:00:00.000000000Z",
+                        (n % 28) + 1
+                    ))),
+                    ..Default::default()
+                },
             );
             count += 1;
         }
@@ -393,12 +397,18 @@ async fn perf_baseline_suite() {
                 let ek = hash(&format!("ep-{s_idx}-1-{e}"))[..32].to_owned();
                 watch.insert(
                     ek,
-                    json!({
-                        "Played": true,
-                        "PlaybackPositionTicks": 0,
-                        "IsFavorite": false,
-                        "LastPlayedDate": format!("2026-12-{:02}T{:02}:{:02}:00.000000000Z", (s_idx % 19) + 1, e % 24, s_idx % 60)
-                    }),
+                    auth::WatchState {
+                        played: true,
+                        position_ticks: 0,
+                        is_favorite: false,
+                        last_played: Some(Arc::from(format!(
+                            "2026-12-{:02}T{:02}:{:02}:00.000000000Z",
+                            (s_idx % 19) + 1,
+                            e % 24,
+                            s_idx % 60
+                        ))),
+                        ..Default::default()
+                    },
                 );
                 count += 1;
             }
@@ -407,12 +417,13 @@ async fn perf_baseline_suite() {
             let k = hash(&format!("movie-{n}"))[..32].to_owned();
             watch.insert(
                 k,
-                json!({
-                    "Played": false,
-                    "PlaybackPositionTicks": 12_000_000_000u64,
-                    "IsFavorite": false,
-                    "LastPlayedDate": "2026-12-19T10:00:00.000000000Z"
-                }),
+                auth::WatchState {
+                    played: false,
+                    position_ticks: 12_000_000_000,
+                    is_favorite: false,
+                    last_played: Some(Arc::from("2026-12-19T10:00:00.000000000Z")),
+                    ..Default::default()
+                },
             );
             count += 1;
         }
@@ -485,6 +496,57 @@ async fn perf_baseline_suite() {
         }
         let avg_ms = start.elapsed().as_secs_f64() * 1000.0 / runs as f64;
         eprintln!("  {label:<44} {avg_ms:7.2} ms");
+    }
+
+    // Full 10k catalog stream (Channels-style /Users/{id}/Items without Limit)
+    {
+        let path = format!("/Users/{ADMIN}/Items?Recursive=true");
+        let _ = expect(s.req("GET", &path), 200)
+            .await
+            .bytes()
+            .await
+            .unwrap();
+        let runs = 5u32;
+        let start = Instant::now();
+        let mut bytes = 0usize;
+        for _ in 0..runs {
+            bytes = expect(s.req("GET", &path), 200)
+                .await
+                .bytes()
+                .await
+                .unwrap()
+                .len();
+        }
+        let avg_ms = start.elapsed().as_secs_f64() * 1000.0 / runs as f64;
+        eprintln!(
+            "  {:<44} {avg_ms:7.2} ms ({:.1} MB)",
+            "Users/{id}/Items All 10k (streamed)",
+            bytes as f64 / 1048576.0
+        );
+    }
+
+    // Playback progress ticks (1 persisted + 20 buffered with 1,408 watch entries)
+    {
+        let body = json!({"ItemId": movie_id, "PositionTicks": 1_000_000});
+        let p0 = Instant::now();
+        expect(s.req("POST", "/Sessions/Playing/Progress").json(&body), 204).await;
+        let persisted_ms = p0.elapsed().as_secs_f64() * 1000.0;
+        let runs = 20u32;
+        let p1 = Instant::now();
+        for n in 1..=runs {
+            let tick =
+                json!({"ItemId": movie_id, "PositionTicks": 1_000_000 + u64::from(n) * 1000});
+            expect(s.req("POST", "/Sessions/Playing/Progress").json(&tick), 204).await;
+        }
+        let buffered_ms = p1.elapsed().as_secs_f64() * 1000.0 / runs as f64;
+        eprintln!(
+            "  {:<44} {persisted_ms:7.2} ms (persisted)",
+            "POST /Sessions/Playing/Progress"
+        );
+        eprintln!(
+            "  {:<44} {buffered_ms:7.2} ms (buffered)",
+            "POST /Sessions/Playing/Progress"
+        );
     }
 
     // Warm image request with 1,500 watch entries on user
@@ -799,4 +861,437 @@ async fn paginated_listings_and_limit_zero_preserve_counts_and_sort_order() {
         .map(|i| i["Name"].as_str().unwrap().to_owned())
         .collect();
     assert_eq!(slice, full[2..5]);
+}
+
+#[tokio::test]
+async fn checked_artwork_cache_rejects_deleted_and_symlinked_sources() {
+    let s = Site::new(json!({})).await;
+    let movie = s.movie().await;
+    let k = movie["Id"].as_str().unwrap().to_owned();
+    let tag = movie["ImageTags"]["Primary"].as_str().unwrap().to_owned();
+    let poster = s._dir.path().join("Movies/poster.png");
+
+    // Populate both RAM and disk thumb-cache for maxWidth=8 with the current tag.
+    let tagged_url = format!("/Items/{k}/Images/Primary?maxWidth=8&format=jpg&tag={tag}");
+    let res = expect(s.req("GET", &tagged_url), 200).await;
+    assert_eq!(
+        res.headers()["cache-control"],
+        "private, max-age=86400, immutable"
+    );
+    let cached_bytes = res.bytes().await.unwrap();
+    assert_eq!(
+        s.app.art.decodes.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+
+    // Warm RAM and disk thumb-cache hits reuse the cached render with zero extra decodes.
+    let ram_hit = expect(s.req("GET", &tagged_url), 200).await;
+    assert_eq!(ram_hit.bytes().await.unwrap(), cached_bytes);
+    s.app.art.forget();
+    let disk_hit = expect(s.req("GET", &tagged_url), 200).await;
+    assert_eq!(disk_hit.bytes().await.unwrap(), cached_bytes);
+    assert_eq!(
+        s.app.art.decodes.load(std::sync::atomic::Ordering::SeqCst),
+        1
+    );
+
+    // Replacing the source file with a symlink is immediately rejected even for tagged hits.
+    let outside = tempfile::tempdir().unwrap();
+    let decoy = outside.path().join("decoy.png");
+    image::RgbImage::new(8, 8).save(&decoy).unwrap();
+    fs::remove_file(&poster).unwrap();
+    std::os::unix::fs::symlink(&decoy, &poster).unwrap();
+    expect(s.req("GET", &tagged_url), 404).await;
+
+    // Deleting the source file is also immediately rejected even for tagged hits.
+    fs::remove_file(&poster).unwrap();
+    expect(s.req("GET", &tagged_url), 404).await;
+}
+
+#[test]
+fn warm_scan_reuses_primary_aspect_and_refreshes_after_restart_change() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    let film_dir = movies.join("Film");
+    fs::create_dir_all(&film_dir).unwrap();
+    fs::write(
+        film_dir.join("Film.mkv"),
+        include_bytes!("../../tests/fixtures/dual.mkv"),
+    )
+    .unwrap();
+    let poster = film_dir.join("poster.png");
+    image::RgbImage::new(4, 8).save(&poster).unwrap();
+
+    let cold = library::scan(
+        std::slice::from_ref(&movies),
+        &[],
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+        "tag-key",
+    );
+    let movie = cold.items.iter().find(|i| i.kind() == "Movie").unwrap();
+    assert!((movie.data()["PrimaryImageAspectRatio"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+
+    // Warm scan with previous catalog preserves exact aspect ratio with zero reprobes.
+    let warm = library::scan(
+        std::slice::from_ref(&movies),
+        &[],
+        &cold.probes,
+        &cold.nfos,
+        &cold.items,
+        &Default::default(),
+        "tag-key",
+    );
+    assert_eq!(warm.probed, 0);
+    let movie = warm.items.iter().find(|i| i.kind() == "Movie").unwrap();
+    assert!((movie.data()["PrimaryImageAspectRatio"].as_f64().unwrap() - 0.5).abs() < 1e-6);
+
+    // Persist catalog, change artwork while stopped, reload via load_items (rebuilding tags),
+    // and confirm the next warm scan does not preserve the stale aspect ratio.
+    let state = dir.path().join("state.json");
+    let cfg = Config {
+        state: state.clone(),
+        movies: vec![movies.clone()],
+        ..Default::default()
+    };
+    library::save(&cfg, &warm).unwrap();
+    image::RgbImage::new(16, 8).save(&poster).unwrap();
+    let loaded = library::load_items(&cfg, "tag-key");
+    let after_restart = library::scan(
+        std::slice::from_ref(&movies),
+        &[],
+        &warm.probes,
+        &warm.nfos,
+        &loaded,
+        &Default::default(),
+        "tag-key",
+    );
+    let movie = after_restart
+        .items
+        .iter()
+        .find(|i| i.kind() == "Movie")
+        .unwrap();
+    assert!((movie.data()["PrimaryImageAspectRatio"].as_f64().unwrap() - 2.0).abs() < 1e-6);
+}
+
+#[test]
+fn parallel_walk_preserves_deterministic_dfs_order() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    let raw = include_bytes!("../../tests/fixtures/dual.mkv");
+    for rel in [
+        "B/c.mkv",
+        "A.mkv",
+        "A 2/b.mkv",
+        "A/z.mkv",
+        "A/a.mkv",
+        ".hidden/skip.mkv",
+    ] {
+        let p = movies.join(rel);
+        fs::create_dir_all(p.parent().unwrap()).unwrap();
+        fs::write(&p, raw).unwrap();
+    }
+    let scan = library::scan(
+        std::slice::from_ref(&movies),
+        &[],
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+        "",
+    );
+    let root = movies.canonicalize().unwrap();
+    let paths: Vec<String> = scan
+        .items
+        .iter()
+        .filter(|i| i.kind() == "Movie")
+        .map(|i| {
+            i.path
+                .strip_prefix(&root)
+                .unwrap()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect();
+    assert_eq!(
+        paths,
+        vec!["A/a.mkv", "A/z.mkv", "A 2/b.mkv", "A.mkv", "B/c.mkv"]
+    );
+}
+
+#[tokio::test]
+async fn progress_updates_session_lazily_and_respects_stopped_cap_and_removal() {
+    let s = Site::new(json!({})).await;
+    let movie = s.movie().await;
+    let k = movie["Id"].as_str().unwrap().to_owned();
+
+    expect(
+        s.req("POST", "/Sessions/Playing/Progress")
+            .json(&json!({"ItemId": k, "PositionTicks": 555})),
+        204,
+    )
+    .await;
+    let sessions = s.get("/Sessions").await;
+    let arr = sessions.as_array().unwrap();
+    assert_eq!(arr.len(), 1);
+    assert_eq!(arr[0]["NowPlayingItem"]["Id"], k);
+    assert_eq!(
+        arr[0]["NowPlayingItem"]["UserData"]["PlaybackPositionTicks"],
+        555
+    );
+    assert_eq!(arr[0]["PlayState"]["PositionTicks"], 555);
+
+    // Lowering the user's parental cap below PG hides the newly restricted title from Sessions.
+    auth::change(&s.app, |db| {
+        db.users.get_mut(ADMIN).unwrap().cap = Some(0);
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.get("/Sessions").await.as_array().unwrap().len(), 0);
+
+    // Restoring the cap makes the session visible again.
+    auth::change(&s.app, |db| {
+        db.users.get_mut(ADMIN).unwrap().cap = None;
+        Ok(())
+    })
+    .unwrap();
+    assert_eq!(s.get("/Sessions").await.as_array().unwrap().len(), 1);
+
+    // Removing the item from the catalog suppresses stale NowPlayingItem: null entries.
+    let saved_catalog = s.app.items.read().unwrap().clone();
+    *s.app.items.write().unwrap() = Arc::new(library::Catalog::new(vec![]));
+    assert_eq!(s.get("/Sessions").await.as_array().unwrap().len(), 0);
+    *s.app.items.write().unwrap() = saved_catalog;
+
+    expect(
+        s.req("POST", "/Sessions/Playing/Stopped")
+            .json(&json!({"ItemId": k, "PositionTicks": 777})),
+        204,
+    )
+    .await;
+    assert_eq!(s.get("/Sessions").await.as_array().unwrap().len(), 0);
+    let db = auth::Db::load(&s.app.cfg.state);
+    assert_eq!(db.users[ADMIN].watch[&k].position_ticks, 777);
+}
+
+#[tokio::test]
+async fn watch_state_preserves_legacy_extra_fields_on_roundtrip() {
+    let raw = json!({
+        "Played": true,
+        "PlaybackPositionTicks": 1234,
+        "IsFavorite": false,
+        "LastPlayedDate": "2026-01-01T00:00:00Z",
+        "CustomLegacyField": "keep-me",
+        "PlayCount": 99,
+        "Key": "old-key"
+    });
+    let parsed: auth::WatchState = serde_json::from_value(raw).unwrap();
+    assert!(parsed.played);
+    assert_eq!(parsed.position_ticks, 1234);
+    assert_eq!(
+        parsed.extra.get("CustomLegacyField"),
+        Some(&json!("keep-me"))
+    );
+    let roundtrip = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(roundtrip["CustomLegacyField"], "keep-me");
+    assert_eq!(roundtrip["LastPlayedDate"], "2026-01-01T00:00:00Z");
+
+    // Verify UserData in item API responses also preserves custom extra fields without
+    // overriding or duplicating PlayCount/Key.
+    let s = Site::new(json!({})).await;
+    let movie = s.movie().await;
+    let k = movie["Id"].as_str().unwrap().to_owned();
+    auth::change(&s.app, |db| {
+        db.users
+            .get_mut(ADMIN)
+            .unwrap()
+            .watch
+            .insert(k.clone(), parsed.clone());
+        Ok(())
+    })
+    .unwrap();
+    let item = s.get(&format!("/Items/{k}")).await;
+    assert_eq!(item["UserData"]["CustomLegacyField"], "keep-me");
+    assert_eq!(item["UserData"]["PlayCount"], 1);
+    assert_eq!(item["UserData"]["Key"], k);
+}
+
+#[tokio::test]
+async fn failed_state_write_preserves_flush_retry_and_touched_refresh() {
+    let dir = tempfile::tempdir().unwrap();
+    // Point state at a non-existent nested directory so write_state fails initially.
+    let state = dir.path().join("missing/state.json");
+    let app = Server::new(Config {
+        state: state.clone(),
+        api_key: id(),
+        ..Default::default()
+    });
+    app.db.lock().unwrap().touched = 1;
+    assert!(app.db.lock().unwrap().has_pending_touch());
+
+    // Failed flush must NOT clear pending touch or suppress subsequent progress flush.
+    assert!(auth::flush_touched_async(&app).await.is_err());
+    assert!(app.db.lock().unwrap().has_pending_touch());
+    assert!(
+        auth::report_playback(
+            &app,
+            false,
+            |db| {
+                let s = db
+                    .users
+                    .get_mut(ADMIN)
+                    .unwrap()
+                    .watch
+                    .entry("k".into())
+                    .or_default();
+                s.position_ticks = 99;
+                Ok(s.clone())
+            },
+            auth::SessionAction::None,
+        )
+        .await
+        .is_err()
+    );
+
+    // Once the parent directory exists, the very next progress call immediately persists.
+    fs::create_dir_all(state.parent().unwrap()).unwrap();
+    auth::report_playback(
+        &app,
+        false,
+        |db| {
+            let s = db
+                .users
+                .get_mut(ADMIN)
+                .unwrap()
+                .watch
+                .entry("k".into())
+                .or_default();
+            s.position_ticks = 123;
+            Ok(s.clone())
+        },
+        auth::SessionAction::None,
+    )
+    .await
+    .unwrap();
+    assert!(!app.db.lock().unwrap().has_pending_touch());
+    let persisted = auth::Db::load(&state);
+    assert_eq!(persisted.users[ADMIN].watch["k"].position_ticks, 123);
+
+    // After shutdown_flush closes admission, late async writes are rejected without dirtying db.
+    auth::shutdown_flush(&app).await.unwrap();
+    assert!(
+        auth::report_playback(
+            &app,
+            false,
+            |db| {
+                let s = db
+                    .users
+                    .get_mut(ADMIN)
+                    .unwrap()
+                    .watch
+                    .entry("k".into())
+                    .or_default();
+                s.position_ticks = 999;
+                Ok(s.clone())
+            },
+            auth::SessionAction::None,
+        )
+        .await
+        .is_err()
+    );
+    assert_eq!(
+        app.db.lock().unwrap().users[ADMIN].watch["k"].position_ticks,
+        123
+    );
+}
+
+#[test]
+fn same_size_and_mtime_artwork_replacement_refreshes_tag_and_aspect() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("Movies");
+    let film_dir = movies.join("Film");
+    fs::create_dir_all(&film_dir).unwrap();
+    fs::write(
+        film_dir.join("Film.mkv"),
+        include_bytes!("../../tests/fixtures/dual.mkv"),
+    )
+    .unwrap();
+    let poster = film_dir.join("poster.png");
+    let make_png = |w: u32, h: u32| {
+        let mut buf = Vec::new();
+        image::DynamicImage::ImageRgb8(image::RgbImage::new(w, h))
+            .write_to(&mut std::io::Cursor::new(&mut buf), image::ImageFormat::Png)
+            .unwrap();
+        buf
+    };
+    // Pad both valid PNGs with an ignored trailing comment/padding? No, use same exact pixel count
+    // (4x8 vs 8x4 solid black PNGs have identical compressed byte length).
+    let mut a = make_png(4, 8);
+    let mut b = make_png(8, 4);
+    let target_len = a.len().max(b.len());
+    a.resize(target_len, 0);
+    b.resize(target_len, 0);
+    fs::write(&poster, &a).unwrap();
+    let mtime = fs::metadata(&poster).unwrap().modified().unwrap();
+
+    let first = library::scan(
+        std::slice::from_ref(&movies),
+        &[],
+        &Default::default(),
+        &Default::default(),
+        &[],
+        &Default::default(),
+        "tag-key",
+    );
+    let first_movie = first.items.iter().find(|i| i.kind() == "Movie").unwrap();
+    let first_tag = first_movie.data()["ImageTags"]["Primary"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert!(
+        (first_movie.data()["PrimaryImageAspectRatio"]
+            .as_f64()
+            .unwrap()
+            - 0.5)
+            .abs()
+            < 1e-6
+    );
+
+    // Replace via a new inode with identical byte length and preserved mtime.
+    let tmp = film_dir.join(".tmp-poster.png");
+    fs::write(&tmp, &b).unwrap();
+    fs::OpenOptions::new()
+        .write(true)
+        .open(&tmp)
+        .unwrap()
+        .set_modified(mtime)
+        .unwrap();
+    fs::rename(&tmp, &poster).unwrap();
+    assert_eq!(fs::metadata(&poster).unwrap().len(), a.len() as u64);
+
+    let second = library::scan(
+        std::slice::from_ref(&movies),
+        &[],
+        &first.probes,
+        &first.nfos,
+        &first.items,
+        &Default::default(),
+        "tag-key",
+    );
+    let second_movie = second.items.iter().find(|i| i.kind() == "Movie").unwrap();
+    let second_tag = second_movie.data()["ImageTags"]["Primary"]
+        .as_str()
+        .unwrap()
+        .to_owned();
+    assert_ne!(first_tag, second_tag);
+    assert!(
+        (second_movie.data()["PrimaryImageAspectRatio"]
+            .as_f64()
+            .unwrap()
+            - 2.0)
+            .abs()
+            < 1e-6
+    );
 }

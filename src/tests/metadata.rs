@@ -184,11 +184,13 @@ async fn jellyfin_metadata_and_artwork_fill_missing_nfo_fields() {
     let app = Server::new(serde_json::from_value(cfg).unwrap());
     // State the import must never touch.
     auth::change(&app, |db| {
-        db.users
-            .get_mut(ADMIN)
-            .unwrap()
-            .watch
-            .insert("x".into(), json!({"Played":true}));
+        db.users.get_mut(ADMIN).unwrap().watch.insert(
+            "x".into(),
+            auth::WatchState {
+                played: true,
+                ..Default::default()
+            },
+        );
         Ok(())
     })
     .unwrap();

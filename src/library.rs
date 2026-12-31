@@ -289,6 +289,9 @@ pub struct Item {
     #[serde(default = "empty_str", skip_serializing_if = "is_empty_shared")]
     official_rating: SharedStr,
     primary_aspect: f64,
+    // True only when `primary_aspect` came from a measured header matching the current primary tag.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    primary_aspect_measured: bool,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     index_number: Option<u32>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
@@ -317,16 +320,17 @@ pub struct Item {
 fn key(path: &Path) -> String {
     hash(&path.to_string_lossy())[..32].into()
 }
-// Path plus size and mtime, keyed with the installation secret. Replacing a
-// file changes its tag, so a tagged URL can be cached as immutable.
+// Path plus device, inode, size and mtime, keyed with the installation secret.
+// Replacing a file changes its tag, so a tagged URL can be cached as immutable.
 fn image_tag(file: &Path, tag_key: &str) -> String {
+    use std::os::unix::fs::MetadataExt;
     let stamp = fs::symlink_metadata(file).ok().map(|m| {
         let mtime = m
             .modified()
             .ok()
             .and_then(|t| t.duration_since(std::time::UNIX_EPOCH).ok())
             .map(|d| d.as_nanos());
-        (m.len(), mtime)
+        (m.dev(), m.ino(), m.len(), mtime)
     });
     keyed_tag(tag_key, &format!("{}/{stamp:?}", file.to_string_lossy()))
 }
@@ -345,6 +349,37 @@ pub(crate) fn open(root: &Path, p: &Path) -> Result<fs::File> {
     use rustix::fs::{Mode, OFlags, openat};
     if p == root || !root.is_absolute() || !p.starts_with(root) || !p.is_absolute() {
         return Err(MISS);
+    }
+    #[cfg(target_os = "linux")]
+    {
+        use rustix::fs::{CWD, ResolveFlags, openat2};
+        if !p
+            .components()
+            .skip(1)
+            .all(|c| matches!(c, std::path::Component::Normal(_)))
+        {
+            return Err(MISS);
+        }
+        match openat2(
+            CWD,
+            p,
+            OFlags::RDONLY | OFlags::CLOEXEC | OFlags::NONBLOCK,
+            Mode::empty(),
+            ResolveFlags::NO_SYMLINKS,
+        ) {
+            Ok(fd) => {
+                let file: fs::File = fd.into();
+                return if file.metadata().is_ok_and(|m| m.is_file()) {
+                    Ok(file)
+                } else {
+                    Err(MISS)
+                };
+            }
+            Err(
+                rustix::io::Errno::NOSYS | rustix::io::Errno::PERM | rustix::io::Errno::NAMETOOLONG,
+            ) => {}
+            Err(_) => return Err(MISS),
+        }
     }
     let mut dir = fs::File::open("/").map_err(|_| MISS)?;
     let mut parts = p.components().skip(1).peekable();
@@ -646,15 +681,25 @@ fn parse_nfo(xml: &str, size: u64, mtime: (i64, i64)) -> Nfo {
     nfo.streams = streams.into_boxed_slice();
     nfo
 }
-// What every build in one scan shares: imported metadata, tag key, and NFO caches.
+// What every build in one scan shares: imported metadata, tag key, previous aspects, and NFO caches.
 struct Context<'a> {
     imported: &'a Imported,
     tag_key: &'a str,
     nfos: &'a Nfos,
+    // Primary image (path, tag) -> aspect ratio from the previous catalog, so
+    // unchanged artwork skips opening and reading image headers on warm scans.
+    prev_aspects: Map<(&'a Path, &'a str), f64>,
     fresh: Mutex<Nfos>,
     read: std::sync::atomic::AtomicUsize,
 }
 impl Context<'_> {
+    // Reuse aspect ratio from `prev` when path and content tag match; else read header.
+    fn aspect(&self, root: &Path, file: &Path, tag: &str) -> Option<f64> {
+        if let Some(&ratio) = self.prev_aspects.get(&(file, tag)) {
+            return Some(ratio);
+        }
+        aspect(root, &self.imported.art, file)
+    }
     // Stat with lstat first. A symlink is never a file here and is never read.
     // An unchanged NFO is never opened again.
     fn nfo(&self, root: &Path, p: &Path) -> Option<Nfo> {
@@ -662,17 +707,18 @@ impl Context<'_> {
         let meta = fs::symlink_metadata(p).ok().filter(|m| m.is_file())?;
         let (size, mtime) = (meta.len(), (meta.mtime(), meta.mtime_nsec()));
         let fresh = |c: &&Nfo| c.size == size && c.mtime == mtime && c.version == NFO_VERSION;
+        // Fast path: check read-only previous NFO map before touching the shared mutex.
+        if let Some(hit) = self.nfos.get(p).filter(fresh) {
+            let mut map = self.fresh.lock().unwrap();
+            map.entry(p.into()).or_insert_with(|| hit.clone());
+            return Some(hit.clone());
+        }
         if let Some(hit) = self.fresh.lock().unwrap().get(p).filter(fresh).cloned() {
             return Some(hit);
         }
-        let nfo = match self.nfos.get(p).filter(fresh).cloned() {
-            Some(nfo) => nfo,
-            None => {
-                let xml = text(root, p).ok()?;
-                self.read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-                parse_nfo(&xml, size, mtime)
-            }
-        };
+        let xml = text(root, p).ok()?;
+        self.read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        let nfo = parse_nfo(&xml, size, mtime);
         self.fresh.lock().unwrap().insert(p.into(), nfo.clone());
         Some(nfo)
     }
@@ -743,6 +789,10 @@ impl Item {
     pub fn kind(&self) -> &'static str {
         self.kind.as_str()
     }
+    pub(crate) fn allowed(&self, cap: Option<u32>) -> bool {
+        self.kind == Kind::CollectionFolder
+            || cap.is_none_or(|cap| matches!(self.rating, Rating::Known(score) if score <= cap))
+    }
     fn is_folder(&self) -> bool {
         self.kind.is_folder()
     }
@@ -797,12 +847,24 @@ impl Item {
     fn sub_path(&self, idx: usize) -> Option<&PathBuf> {
         self.subs.iter().find(|(i, _)| *i == idx).map(|(_, p)| p)
     }
+    #[cfg(test)]
     fn to_value(&self, genre_ids: Option<&Map<SharedStr, Box<str>>>) -> V {
         serde_json::to_value(ItemSerialize {
             include_chapters: true,
+            include_item_id: false,
             item: self,
             user_data: None,
             genre_ids,
+        })
+        .unwrap_or(V::Null)
+    }
+    pub(crate) fn to_value_with_user_data(&self, catalog: &Catalog, state: &auth::WatchState) -> V {
+        serde_json::to_value(ItemSerialize {
+            include_chapters: true,
+            include_item_id: false,
+            item: self,
+            user_data: Some(UserDataOut::from_ref(&self.key, Some(state))),
+            genre_ids: Some(&catalog.genre_ids),
         })
         .unwrap_or(V::Null)
     }
@@ -1115,6 +1177,8 @@ fn build(
     let mut images = Vec::new();
     let mut image_tags = Vec::new();
     let mut blurhashes = Vec::new();
+    let item_stem = stem(p);
+    let mut name_buf = String::with_capacity(item_stem.len() + 16);
     for (img_kind, names) in [
         (ImageKind::Primary, &["poster", "folder", "thumb"][..]),
         (ImageKind::Backdrop, &["fanart", "backdrop"][..]),
@@ -1122,18 +1186,41 @@ fn build(
         (ImageKind::Thumb, &["thumb"][..]),
     ] {
         let label_str = img_kind.as_str();
-        let mut bases = names
-            .iter()
-            .map(|n| format!("{}-{n}", stem(p)))
-            .collect::<Vec<_>>();
-        if img_kind == ImageKind::Primary && !folder {
-            bases.push(stem(p).into())
+        let mut local = None;
+        // Check local directory entries directly without building PathBufs for misses.
+        let mut try_base = |prefix: Option<&str>, base: &str| -> Option<PathBuf> {
+            for ext in ["jpg", "png", "jpeg", "webp"] {
+                name_buf.clear();
+                if let Some(p) = prefix {
+                    name_buf.push_str(p);
+                    name_buf.push('-');
+                }
+                name_buf.push_str(base);
+                name_buf.push('.');
+                name_buf.push_str(ext);
+                if files.contains(std::ffi::OsStr::new(&name_buf)) {
+                    return Some(dir.join(&name_buf));
+                }
+            }
+            None
+        };
+        for &n in names {
+            if let Some(found_local) = try_base(Some(item_stem), n) {
+                local = Some(found_local);
+                break;
+            }
         }
-        bases.extend(names.iter().map(|s| s.to_string()));
-        let local = bases
-            .iter()
-            .flat_map(|b| ["jpg", "png", "jpeg", "webp"].map(|e| dir.join(format!("{b}.{e}"))))
-            .find(|p| listed(p));
+        if local.is_none() && img_kind == ImageKind::Primary && !folder {
+            local = try_base(None, item_stem);
+        }
+        if local.is_none() {
+            for &n in names {
+                if let Some(found_local) = try_base(None, n) {
+                    local = Some(found_local);
+                    break;
+                }
+            }
+        }
         let from_import = local.is_none();
         if let Some(file) = local.or_else(|| imported.image(found?.images.get(label_str)?)) {
             let tag = image_tag(&file, ctx.tag_key);
@@ -1159,11 +1246,21 @@ fn build(
     } else {
         Box::default()
     };
-    let primary_aspect = images
+    let measured_aspect = images
         .iter()
         .find(|(k, _)| *k == ImageKind::Primary)
-        .and_then(|(_, p)| aspect(root, &imported.art, p))
-        .unwrap_or(2. / 3.);
+        .and_then(|(_, p)| {
+            let tag = image_tags
+                .iter()
+                .find(|(k, _)| *k == ImageKind::Primary)
+                .map(|(_, t)| t.as_ref())
+                .unwrap_or("");
+            ctx.aspect(root, p, tag)
+        });
+    let (primary_aspect, primary_aspect_measured) = match measured_aspect {
+        Some(ratio) => (ratio, true),
+        None => (2. / 3., false),
+    };
     let text_or = |nfo: &str, imported: Option<&String>| {
         Some(nfo)
             .filter(|s| !s.is_empty())
@@ -1300,6 +1397,7 @@ fn build(
         genre_hint: None,
         official_rating,
         primary_aspect,
+        primary_aspect_measured,
         index_number,
         parent_index_number,
         image_tags: image_tags.into_boxed_slice(),
@@ -1314,6 +1412,11 @@ fn build(
         slot: 0,
     }
 }
+fn contains_ascii_icase(hay: &str, needle: &[u8]) -> bool {
+    hay.as_bytes()
+        .windows(needle.len())
+        .any(|w| w.eq_ignore_ascii_case(needle))
+}
 // Audio streams that may play by default: commentary only when nothing else exists.
 fn main_audio(streams: &[MediaStream]) -> impl Iterator<Item = (usize, &MediaStream)> {
     let commentary = |s: &MediaStream| {
@@ -1321,7 +1424,7 @@ fn main_audio(streams: &[MediaStream]) -> impl Iterator<Item = (usize, &MediaStr
             e.is_commentary == Some(true)
                 || e.title
                     .as_deref()
-                    .is_some_and(|t| t.to_lowercase().contains("commentary"))
+                    .is_some_and(|t| contains_ascii_icase(t, b"commentary"))
         })
     };
     let audio = || {
@@ -1334,34 +1437,47 @@ fn main_audio(streams: &[MediaStream]) -> impl Iterator<Item = (usize, &MediaStr
     audio().filter(move |(_, s)| all || !commentary(s))
 }
 // Title or language, then Forced, then codec: "Commentary - Forced - SUBRIP".
-fn subtitle_title(s: &MediaStream) -> String {
-    let extra = s.extra.as_deref();
-    let name = extra
-        .and_then(|e| e.title.as_deref().or(e.language.as_deref()))
-        .filter(|n| !n.is_empty() && *n != "und")
-        .unwrap_or("Unknown");
-    let forced = extra
-        .and_then(|e| e.is_forced)
-        .filter(|&f| f)
-        .map(|_| "Forced");
-    let codec = s.codec.to_uppercase();
-    [Some(name), forced, Some(codec.as_str())]
-        .into_iter()
-        .flatten()
-        .filter(|p| !p.is_empty())
-        .collect::<Vec<_>>()
-        .join(" - ")
+struct SubtitleTitle<'a>(&'a MediaStream);
+impl std::fmt::Display for SubtitleTitle<'_> {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let extra = self.0.extra.as_deref();
+        let name = extra
+            .and_then(|e| e.title.as_deref().or(e.language.as_deref()))
+            .filter(|n| !n.is_empty() && *n != "und")
+            .unwrap_or("Unknown");
+        f.write_str(name)?;
+        if extra.and_then(|e| e.is_forced).unwrap_or(false) {
+            f.write_str(" - Forced")?;
+        }
+        if !self.0.codec.is_empty() {
+            f.write_str(" - ")?;
+            for c in self.0.codec.chars() {
+                for u in c.to_uppercase() {
+                    write!(f, "{u}")?;
+                }
+            }
+        }
+        Ok(())
+    }
+}
+impl serde::Serialize for SubtitleTitle<'_> {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(self)
+    }
 }
 const MEDIA: [&str; 7] = ["mp4", "mkv", "mov", "m4v", "webm", "avi", "ts"];
-// Cold probes in flight. Enough to hide NFS latency without flooding the server.
+// Cold probes and directory walks in flight. Enough to hide NFS latency without flooding the server.
 const WORKERS: usize = 8;
-// List each directory once. Never follow symlinks: they are neither descended
-// nor listed, so every indexed path stays under the canonical root.
-// Return false if `dir` itself cannot be listed.
-fn walk(dir: &Path, dirs: &mut Dirs, media: &mut Vec<(PathBuf, fs::Metadata)>) -> bool {
-    let Ok(list) = fs::read_dir(dir) else {
-        return false;
-    };
+struct WalkedDir {
+    files: Files,
+    subdirs: Vec<PathBuf>,
+    media: Vec<(PathBuf, fs::Metadata)>,
+}
+fn walk_one(dir: &Path) -> Option<WalkedDir> {
+    let list = fs::read_dir(dir).ok()?;
     // Skip hidden entries: remux temporaries, AppleDouble files, trash folders.
     let mut entries = list
         .flatten()
@@ -1369,19 +1485,147 @@ fn walk(dir: &Path, dirs: &mut Dirs, media: &mut Vec<(PathBuf, fs::Metadata)>) -
         .filter_map(|e| Some((e.file_name(), e.file_type().ok()?, e)))
         .collect::<Vec<_>>();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
-    let files = entries.iter().filter(|e| e.1.is_file());
-    dirs.insert(dir.into(), files.map(|e| e.0.clone()).collect());
+    let mut files = Files::new();
+    let mut subdirs = Vec::new();
+    let mut media = Vec::new();
     for (name, ty, entry) in entries {
-        let p = dir.join(name);
         if ty.is_dir() {
-            walk(&p, dirs, media);
-        } else if ty.is_file()
-            && MEDIA.contains(&ext(&p).as_str())
-            && let Ok(meta) = entry.metadata()
-        {
-            media.push((p, meta))
+            subdirs.push(dir.join(name));
+        } else if ty.is_file() {
+            files.insert(name.clone());
+            let p = dir.join(name);
+            if MEDIA.contains(&ext(&p).as_str())
+                && let Ok(meta) = entry.metadata()
+            {
+                media.push((p, meta));
+            }
         }
     }
+    Some(WalkedDir {
+        files,
+        subdirs,
+        media,
+    })
+}
+// List each directory once across a bounded worker pool. Never follow symlinks:
+// they are neither descended nor listed, so every indexed path stays under the
+// canonical root. Return false if `root` itself cannot be listed.
+fn walk(root: &Path, dirs: &mut Dirs, media: &mut Vec<(PathBuf, fs::Metadata)>) -> bool {
+    let Some(WalkedDir {
+        files: root_files,
+        subdirs: initial_subdirs,
+        media: root_media,
+    }) = walk_one(root)
+    else {
+        return false;
+    };
+    dirs.insert(root.into(), root_files);
+    media.extend(root_media);
+    if initial_subdirs.is_empty() {
+        return true;
+    }
+    use std::sync::Condvar;
+    struct WalkGuard<'a> {
+        queue: &'a Mutex<(Vec<PathBuf>, usize, bool)>,
+        wake: &'a Condvar,
+        done: bool,
+    }
+    impl WalkGuard<'_> {
+        fn finish(mut self, subdirs: Vec<PathBuf>) {
+            self.done = true;
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.1 -= 1;
+            if !q.2 && !subdirs.is_empty() {
+                q.0.extend(subdirs);
+                self.wake.notify_all();
+            } else if q.0.is_empty() && q.1 == 0 {
+                self.wake.notify_all();
+            }
+        }
+    }
+    impl Drop for WalkGuard<'_> {
+        fn drop(&mut self) {
+            if self.done {
+                return;
+            }
+            let mut q = self.queue.lock().unwrap_or_else(|e| e.into_inner());
+            q.2 = true;
+            q.0.clear();
+            q.1 = q.1.saturating_sub(1);
+            self.wake.notify_all();
+        }
+    }
+    let queue = Mutex::new((initial_subdirs, 0usize, false));
+    let wake = Condvar::new();
+    let out_dirs = Mutex::new(Vec::<(PathBuf, Files)>::new());
+    let out_media = Mutex::new(Vec::<(PathBuf, fs::Metadata)>::new());
+    let mut panic_payload = None;
+    std::thread::scope(|s| {
+        let handles: Vec<_> = (0..WORKERS)
+            .map(|_| {
+                s.spawn(|| {
+                    let mut local_dirs = Vec::new();
+                    let mut local_media = Vec::new();
+                    loop {
+                        let dir = {
+                            let mut q = queue.lock().unwrap_or_else(|e| e.into_inner());
+                            loop {
+                                if q.2 {
+                                    break None;
+                                }
+                                if let Some(d) = q.0.pop() {
+                                    q.1 += 1;
+                                    break Some(d);
+                                }
+                                if q.1 == 0 {
+                                    break None;
+                                }
+                                q = wake.wait(q).unwrap_or_else(|e| e.into_inner());
+                            }
+                        };
+                        let Some(dir) = dir else { break };
+                        let guard = WalkGuard {
+                            queue: &queue,
+                            wake: &wake,
+                            done: false,
+                        };
+                        if let Some(WalkedDir {
+                            files,
+                            subdirs,
+                            media: found_media,
+                        }) = walk_one(&dir)
+                        {
+                            local_dirs.push((dir, files));
+                            local_media.extend(found_media);
+                            guard.finish(subdirs);
+                        } else {
+                            guard.finish(Vec::new());
+                        }
+                    }
+                    if !local_dirs.is_empty() {
+                        out_dirs.lock().unwrap().extend(local_dirs);
+                    }
+                    if !local_media.is_empty() {
+                        out_media.lock().unwrap().extend(local_media);
+                    }
+                })
+            })
+            .collect();
+        for handle in handles {
+            if let Err(err) = handle.join()
+                && panic_payload.is_none()
+            {
+                panic_payload = Some(err);
+            }
+        }
+    });
+    if let Some(err) = panic_payload {
+        std::panic::resume_unwind(err);
+    }
+    dirs.extend(out_dirs.into_inner().unwrap());
+    media.extend(out_media.into_inner().unwrap());
+    // Component-lexicographical order matches sorted depth-first traversal identically.
+    media.sort_by(|a, b| a.0.components().cmp(b.0.components()));
     true
 }
 // Canonical form of a configured root. If the root itself is missing, as with
@@ -1546,7 +1790,7 @@ impl Catalog {
         c.items = items;
         c
     }
-    fn at(&self, k: &str) -> Option<usize> {
+    pub(crate) fn at(&self, k: &str) -> Option<usize> {
         self.keys.get(k).copied()
     }
     fn of_kind(&self, kind: &str) -> &[usize] {
@@ -1643,10 +1887,22 @@ pub fn scan(
         nfo_read: 0,
         unreadable: 0,
     };
+    let mut prev_aspects: Map<(&Path, &str), f64> = Map::new();
+    for it in prev {
+        if it.primary_aspect_measured
+            && let (Some(p), Some(t)) = (
+                it.image_path(ImageKind::Primary),
+                it.image_tag(ImageKind::Primary),
+            )
+        {
+            prev_aspects.insert((p.as_path(), t), it.primary_aspect);
+        }
+    }
     let ctx = Context {
         imported,
         tag_key,
         nfos,
+        prev_aspects,
         fresh: Default::default(),
         read: Default::default(),
     };
@@ -1697,15 +1953,107 @@ pub fn scan(
             let kind = if tv { Kind::Episode } else { Kind::Movie };
             let built = parallel(&media, |(p, meta)| {
                 let (probe, fresh) = probe(root, p, meta, cache);
-                let it = build(root, p, kind, &lib, &dirs, Some((meta, &probe)), &ctx);
+                let mut it = build(root, p, kind, &lib, &dirs, Some((meta, &probe)), &ctx);
+                if tv && it.parent_index_number.is_none() {
+                    let season = p
+                        .parent()
+                        .unwrap()
+                        .file_name()
+                        .unwrap_or_default()
+                        .to_string_lossy()
+                        .to_lowercase();
+                    it.parent_index_number = Some(
+                        season
+                            .strip_prefix("season")
+                            .and_then(|n| n.trim().parse::<u32>().ok())
+                            .unwrap_or(1),
+                    );
+                }
                 (it, probe, fresh)
             });
+            // Pre-build unique Series and Season folders in parallel across WORKERS threads.
+            let mut built_folders: Map<String, Item> = Map::new();
+            if tv {
+                struct FolderJob {
+                    sk: String,
+                    dir: PathBuf,
+                    series: PathBuf,
+                    kind: Kind,
+                    parent: String,
+                    sid: SharedStr,
+                    season_num: u32,
+                }
+                let mut seen_folders = std::collections::HashSet::<String>::new();
+                let mut folder_jobs = Vec::<FolderJob>::new();
+                for ((p, _), (it, _, _)) in media.iter().zip(&built) {
+                    let dir = p.parent().unwrap();
+                    let rel = p.strip_prefix(root).unwrap();
+                    if rel.components().count() < 2 {
+                        continue;
+                    }
+                    let series = root.join(rel.iter().next().unwrap());
+                    let sid = key(&series);
+                    let sid_arc = SharedStr::from(sid.as_str());
+                    let season_num = it.parent_index_number.unwrap();
+                    if !index.contains_key(&sid) && seen_folders.insert(sid.clone()) {
+                        folder_jobs.push(FolderJob {
+                            sk: sid.clone(),
+                            dir: series.clone(),
+                            series: series.clone(),
+                            kind: Kind::Series,
+                            parent: lib.clone(),
+                            sid: sid_arc.clone(),
+                            season_num: 0,
+                        });
+                    }
+                    let season_sk = hash(&format!("{sid}/{season_num}"))[..32].to_owned();
+                    if !index.contains_key(&season_sk) && seen_folders.insert(season_sk.clone()) {
+                        folder_jobs.push(FolderJob {
+                            sk: season_sk,
+                            dir: dir.to_path_buf(),
+                            series,
+                            kind: Kind::Season,
+                            parent: sid,
+                            sid: sid_arc,
+                            season_num,
+                        });
+                    }
+                }
+                let folders = parallel(&folder_jobs, |job| {
+                    let mut folder =
+                        build(root, &job.dir, job.kind, &job.parent, &dirs, None, &ctx);
+                    folder.key = job.sk.clone();
+                    folder.library_id = Some(lib_arc.clone());
+                    if job.kind == Kind::Season {
+                        folder.series_id = Some(job.sid.clone());
+                        folder.index_number = Some(job.season_num);
+                        if folder
+                            .image_path(ImageKind::Primary)
+                            .is_none_or(|p| !p.starts_with(root) || job.dir == job.series)
+                            && let Some(file) =
+                                season_poster(&job.series, u64::from(job.season_num), &dirs)
+                        {
+                            let tag = image_tag(&file, ctx.tag_key);
+                            if let Some(ratio) = ctx.aspect(root, &file, &tag) {
+                                folder.primary_aspect = ratio;
+                                folder.primary_aspect_measured = true;
+                            } else {
+                                folder.primary_aspect_measured = false;
+                            }
+                            folder.set_image_tag(ImageKind::Primary, tag.into_boxed_str());
+                            folder.remove_blurhashes(ImageKind::Primary);
+                            folder.set_image_path(ImageKind::Primary, file);
+                        }
+                    }
+                    (job.sk.clone(), folder)
+                });
+                built_folders.extend(folders);
+            }
             for ((p, _), (mut it, probe, fresh)) in media.into_iter().zip(built) {
                 out.probed += usize::from(fresh);
                 out.probes.insert(p.clone(), probe);
                 it.library_id = Some(lib_arc.clone());
                 if tv {
-                    let dir = p.parent().unwrap();
                     let rel = p.strip_prefix(root).unwrap();
                     // An episode directly under the root has no series folder.
                     if rel.components().count() < 2 {
@@ -1714,53 +2062,21 @@ pub fn scan(
                     let series = root.join(rel.iter().next().unwrap());
                     let sid = key(&series);
                     let sid_arc = SharedStr::from(sid.as_str());
-                    if it.parent_index_number.is_none() {
-                        let season = dir
-                            .file_name()
-                            .unwrap_or_default()
-                            .to_string_lossy()
-                            .to_lowercase();
-                        it.parent_index_number = Some(
-                            season
-                                .strip_prefix("season")
-                                .and_then(|n| n.trim().parse::<u32>().ok())
-                                .unwrap_or(1),
-                        );
-                    }
                     let season_num = it.parent_index_number.unwrap();
-                    for (d, kind, parent) in [
-                        (&*series, Kind::Series, lib.as_str()),
-                        (dir, Kind::Season, sid.as_str()),
+                    for (kind, sk) in [
+                        (Kind::Series, sid.clone()),
+                        (
+                            Kind::Season,
+                            hash(&format!("{sid}/{season_num}"))[..32].to_owned(),
+                        ),
                     ] {
-                        let sk = if kind == Kind::Season {
-                            hash(&format!("{sid}/{season_num}"))[..32].to_owned()
-                        } else {
-                            sid.clone()
-                        };
-                        if !index.contains_key(&sk) {
-                            let mut folder = build(root, d, kind, parent, &dirs, None, &ctx);
-                            folder.key = sk.clone();
-                            folder.library_id = Some(lib_arc.clone());
+                        if !index.contains_key(&sk)
+                            && let Some(mut folder) = built_folders.remove(&sk)
+                        {
                             if kind == Kind::Season {
-                                folder.series_id = Some(sid_arc.clone());
-                                folder.index_number = Some(season_num);
-                                if folder
-                                    .image_path(ImageKind::Primary)
-                                    .is_none_or(|p| !p.starts_with(root) || d == &*series)
-                                    && let Some(file) =
-                                        season_poster(&series, u64::from(season_num), &dirs)
-                                {
-                                    let tag = image_tag(&file, ctx.tag_key);
-                                    if let Some(ratio) = aspect(root, &imported.art, &file) {
-                                        folder.primary_aspect = ratio;
-                                    }
-                                    folder.set_image_tag(ImageKind::Primary, tag.into_boxed_str());
-                                    folder.remove_blurhashes(ImageKind::Primary);
-                                    folder.set_image_path(ImageKind::Primary, file);
-                                }
                                 folder.restrict(&out.items[index[&sid]]);
                             }
-                            push(&mut out, &mut index, folder)
+                            push(&mut out, &mut index, folder);
                         }
                         let folder = &out.items[index[&sk]];
                         if kind == Kind::Series {
@@ -1790,7 +2106,7 @@ pub fn scan(
                 }
                 push(&mut out, &mut index, it)
             }
-            cover(&mut out.items[at..], root, &imported.art);
+            cover(&mut out.items[at..], root, &ctx);
         }
     }
     out.nfos = ctx.fresh.into_inner().unwrap();
@@ -1801,7 +2117,7 @@ pub fn scan(
 // borrows it from the first title with score 0 (G, TV-G, TV-Y), preferring a
 // backdrop for the wide tile. Every user sees the view, so 0 is the strictest
 // cap a user can have. Artwork of an unrated or higher-rated title is never used.
-fn cover(items: &mut [Item], root: &Path, art: &Path) {
+fn cover(items: &mut [Item], root: &Path, ctx: &Context) {
     let Some((view, titles)) = items.split_first_mut() else {
         return;
     };
@@ -1825,6 +2141,8 @@ fn cover(items: &mut [Item], root: &Path, art: &Path) {
         .as_deref()
         .and_then(|t| pick.blurhash(from, t))
         .map(Box::<str>::from);
+    let pick_primary_aspect =
+        (from == ImageKind::Primary && pick.primary_aspect_measured).then_some(pick.primary_aspect);
     for label in [ImageKind::Primary, ImageKind::Backdrop] {
         if view.image_path(label).is_some()
             || (label == ImageKind::Backdrop && from != ImageKind::Backdrop)
@@ -1838,10 +2156,17 @@ fn cover(items: &mut [Item], root: &Path, art: &Path) {
                 view.set_blurhash(label, t.clone(), h.clone());
             }
         }
-        if label == ImageKind::Primary
-            && let Some(ratio) = aspect(root, art, &file)
-        {
-            view.primary_aspect = ratio;
+        if label == ImageKind::Primary {
+            let ratio = pick_primary_aspect.or_else(|| {
+                let t = tag.as_deref().unwrap_or("");
+                ctx.aspect(root, &file, t)
+            });
+            if let Some(ratio) = ratio {
+                view.primary_aspect = ratio;
+                view.primary_aspect_measured = true;
+            } else {
+                view.primary_aspect_measured = false;
+            }
         }
     }
 }
@@ -2077,6 +2402,7 @@ impl Item {
             genre_hint: v.genre_hint,
             official_rating: arc_of("OfficialRating").unwrap_or_else(empty_str),
             primary_aspect: data["PrimaryImageAspectRatio"].as_f64().unwrap_or(2. / 3.),
+            primary_aspect_measured: false,
             index_number: u32_of("IndexNumber"),
             parent_index_number: u32_of("ParentIndexNumber"),
             image_tags,
@@ -2141,7 +2467,7 @@ pub fn load_items(cfg: &Config, tag_key: &str) -> Vec<Item> {
             serde_json::from_reader::<
                 _,
                 Cache<Vec<Item>, serde::de::IgnoredAny, serde::de::IgnoredAny>,
-            >(std::io::BufReader::new(file))
+            >(std::io::BufReader::with_capacity(64 << 10, file))
             .ok()
             .filter(|c| c.version == CACHE_VERSION)
             .map(|c| c.items)
@@ -2150,7 +2476,7 @@ pub fn load_items(cfg: &Config, tag_key: &str) -> Vec<Item> {
             serde_json::from_reader::<
                 _,
                 Cache<Vec<ConvertedItem>, serde::de::IgnoredAny, serde::de::IgnoredAny>,
-            >(std::io::BufReader::new(file))
+            >(std::io::BufReader::with_capacity(64 << 10, file))
             .ok()
             .filter(|c| c.version == LEGACY_CACHE_VERSION)
             .map(|c| c.items.into_iter().map(|x| x.0).collect())
@@ -2167,14 +2493,25 @@ pub fn load_items(cfg: &Config, tag_key: &str) -> Vec<Item> {
     items.retain(|i| roots.contains(&i.root) && i.path.starts_with(&i.root));
 
     // Both cache formats can contain predictable pre-upgrade tags. Rebuild them
-    // before publishing the catalog, even if the next scan cannot read a root.
-    let mut backdrops = Map::new();
-    for item in &mut items {
-        item.image_tags = item
-            .images
+    // in parallel before publishing the catalog, even if the next scan cannot read a root.
+    let rebuilt = parallel(&items, |item| {
+        item.images
             .iter()
             .map(|(kind, file)| (*kind, image_tag(file, tag_key).into_boxed_str()))
-            .collect();
+            .collect::<Vec<_>>()
+            .into_boxed_slice()
+    });
+    let mut backdrops = Map::new();
+    for (item, tags) in items.iter_mut().zip(rebuilt) {
+        let old_primary = item.image_tag(ImageKind::Primary);
+        let new_primary = tags
+            .iter()
+            .find(|(k, _)| *k == ImageKind::Primary)
+            .map(|(_, t)| &**t);
+        if old_primary != new_primary {
+            item.primary_aspect_measured = false;
+        }
+        item.image_tags = tags;
         if item.kind == Kind::Series
             && let Some(tag) = item.image_tag(ImageKind::Backdrop)
         {
@@ -2213,7 +2550,7 @@ pub fn load_scan_caches(cfg: &Config) -> (Probes, Nfos) {
         &cfg.state,
         |file| {
             serde_json::from_reader::<_, Cache<serde::de::IgnoredAny, Probes, Nfos>>(
-                std::io::BufReader::new(file),
+                std::io::BufReader::with_capacity(64 << 10, file),
             )
             .ok()
             .filter(|c| c.version == CACHE_VERSION)
@@ -2227,7 +2564,7 @@ pub fn load_scan_caches(cfg: &Config) -> (Probes, Nfos) {
                     Map<PathBuf, ConvertedProbe>,
                     Map<PathBuf, ConvertedNfo>,
                 >,
-            >(std::io::BufReader::new(file))
+            >(std::io::BufReader::with_capacity(64 << 10, file))
             .ok()
             .filter(|c| c.version == LEGACY_CACHE_VERSION)
             .map(|c| {
@@ -2253,20 +2590,28 @@ pub fn save(cfg: &Config, scan: &Scan) -> std::io::Result<()> {
         probes: &scan.probes,
         nfos: &scan.nfos,
     };
-    write_private_with(&cache_path(&cfg.state), |file| {
+    write_private_with(&cache_path(&cfg.state), true, |file| {
         use std::io::Write;
-        let mut out = std::io::BufWriter::new(file);
+        let mut out = std::io::BufWriter::with_capacity(64 << 10, file);
         serde_json::to_writer(&mut out, &cache)?;
         out.flush()
     })
 }
 // Atomic 0600 write: a private temporary file renamed over `path`.
+#[cfg(feature = "jellyfin-import")]
 pub fn write_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
     use std::io::Write;
-    write_private_with(path, |file| file.write_all(body))
+    write_private_with(path, true, |file| file.write_all(body))
+}
+// Atomic 0600 write for rebuildable caches (thumb-cache, subtitle-cache):
+// skip fsync so cache population never stalls the disk journal or HTTP path.
+fn write_cache_private(path: &Path, body: &[u8]) -> std::io::Result<()> {
+    use std::io::Write;
+    write_private_with(path, false, |file| file.write_all(body))
 }
 fn write_private_with(
     path: &Path,
+    sync: bool,
     write: impl FnOnce(&mut fs::File) -> std::io::Result<()>,
 ) -> std::io::Result<()> {
     use std::os::unix::fs::OpenOptionsExt;
@@ -2278,7 +2623,7 @@ fn write_private_with(
         .mode(0o600)
         .open(&tmp)?;
     let res = write(&mut file)
-        .and_then(|_| file.sync_all())
+        .and_then(|_| if sync { file.sync_all() } else { Ok(()) })
         .and_then(|_| fs::rename(&tmp, path));
     if res.is_err() {
         let _ = fs::remove_file(&tmp);
@@ -2448,8 +2793,15 @@ fn negotiate<'a>(item: &'a Item, r: &Call) -> Option<MediaSourceDto<'a>> {
 // one stream near 3 Gbps; larger than this only adds memory per stream.
 const CHUNK: usize = 256 << 10;
 async fn stream(it: &Item, r: &Call) -> Result {
-    let mut file = tokio::fs::File::from_std(open(&it.root, &it.path)?);
-    let meta = file.metadata().await.map_err(|_| ERR)?;
+    let (root, path) = (it.root.clone(), it.path.clone());
+    let (std_file, meta) = tokio::task::spawn_blocking(move || {
+        let file = open(&root, &path)?;
+        let meta = file.metadata().map_err(|_| ERR)?;
+        Ok::<_, Code>((file, meta))
+    })
+    .await
+    .map_err(|_| ERR)??;
+    let mut file = tokio::fs::File::from_std(std_file);
     let len = meta.len();
     use std::os::unix::fs::MetadataExt;
     let etag = format!(
@@ -2583,6 +2935,38 @@ pub struct Art {
     #[cfg(test)]
     pub(crate) gate: Arc<tokio::sync::Mutex<()>>,
 }
+fn art_cache_key(
+    path: &Path,
+    meta: &fs::Metadata,
+    w: Option<usize>,
+    h: Option<usize>,
+    out: Option<(image::ImageFormat, &'static str)>,
+) -> (Option<usize>, Option<usize>, String) {
+    use std::os::unix::fs::MetadataExt;
+    // Requests that must give the same output share a key: no size means
+    // the largest, sizes past ART_MAX are ART_MAX, and unknown formats are JPEG.
+    let side = |n: Option<usize>| n.unwrap_or(usize::MAX).clamp(1, ART_MAX as usize);
+    let (w, h) = (Some(side(w)), Some(side(h)));
+    // The source path, device, inode, size and mtime name its version: a
+    // replaced file or changed mount never reuses an entry. Cached results skip
+    // even the header read. Version 3 drops cached output that flattened
+    // transparency. PNG output and JPEG sources keep version 2.
+    let jpeg = matches!(ext(path).as_str(), "jpg" | "jpeg");
+    let png = out.is_some_and(|(f, _)| f == image::ImageFormat::Png);
+    let k = hash(&format!(
+        "v{}\n{}\n{}:{}\n{}\n{}.{}\n{w:?}x{h:?}\n{:?}",
+        if png || jpeg { 2 } else { 3 },
+        path.display(),
+        meta.dev(),
+        meta.ino(),
+        meta.len(),
+        meta.mtime(),
+        meta.mtime_nsec(),
+        out.map(|o| o.1)
+    ))[..32]
+        .to_owned();
+    (w, h, k)
+}
 impl Art {
     pub fn new(state: &Path) -> Self {
         let disk = Thumbs::open(thumb_dir(state), THUMB_CACHE);
@@ -2712,7 +3096,7 @@ impl Thumbs {
         Some((mime, data.into()))
     }
     fn put(&self, name: &str, data: &[u8]) {
-        if write_private(&self.dir.join(name), data).is_err() {
+        if write_cache_private(&self.dir.join(name), data).is_err() {
             return;
         }
         let cap = self.cap.load(std::sync::atomic::Ordering::Relaxed);
@@ -3039,29 +3423,9 @@ impl Art {
         fmt: &str,
         ip: IpAddr,
     ) -> Result {
-        use std::os::unix::fs::MetadataExt;
         let meta = file.metadata().map_err(|_| MISS)?;
-        // Requests that must give the same output share a key: no size means
-        // the largest, sizes past ART_MAX are ART_MAX, and unknown formats are JPEG.
-        let side = |n: Option<usize>| n.unwrap_or(usize::MAX).clamp(1, ART_MAX as usize);
-        let (w, h) = (Some(side(w)), Some(side(h)));
         let out = (!fmt.is_empty()).then(|| art_format(fmt));
-        // The source path, size and mtime name its version: a replaced file
-        // never reuses an entry. Cached results skip even the header read.
-        // Version 3 drops cached output that flattened transparency. PNG
-        // output and JPEG sources were never flattened, so they keep version 2.
-        let jpeg = matches!(ext(path).as_str(), "jpg" | "jpeg");
-        let png = out.is_some_and(|(f, _)| f == image::ImageFormat::Png);
-        let k = hash(&format!(
-            "v{}\n{}\n{}\n{}.{}\n{w:?}x{h:?}\n{:?}",
-            if png || jpeg { 2 } else { 3 },
-            path.display(),
-            meta.len(),
-            meta.mtime(),
-            meta.mtime_nsec(),
-            out.map(|o| o.1)
-        ))[..32]
-            .to_owned();
+        let (w, h, k) = art_cache_key(path, &meta, w, h, out);
         if let Some(hit) = self.cached(&k).await? {
             return Ok(hit);
         }
@@ -3161,7 +3525,6 @@ impl Art {
 async fn image(a: &App, r: &Call, item: &Item, label: &str) -> Result {
     let kind = ImageKind::parse(label).ok_or(MISS)?;
     let file = item.image_path(kind).ok_or(MISS)?.clone();
-    let checked = open(image_root(&item.root, &a.artwork, &file), &file)?;
     // Jellyfin's fill size may exceed one side of the box, so one side is enough.
     let w = r.num("width").or(r.num("maxwidth")).or(r.num("fillwidth"));
     let h = r
@@ -3169,6 +3532,13 @@ async fn image(a: &App, r: &Call, item: &Item, label: &str) -> Result {
         .or(r.num("maxheight"))
         .or(r.num("fillheight").filter(|_| w.is_none()));
     let fmt = r.get("format").to_lowercase();
+    let tag = r.get("tag");
+    let tag_matches = !tag.is_empty() && item.image_tag(kind) == Some(tag);
+    let img_root = image_root(&item.root, &a.artwork, &file).to_path_buf();
+    let open_path = file.clone();
+    let checked = tokio::task::spawn_blocking(move || open(&img_root, &open_path))
+        .await
+        .map_err(|_| ERR)??;
     let mut res = if w.is_none() && h.is_none() && fmt.is_empty() {
         (
             [(
@@ -3187,8 +3557,7 @@ async fn image(a: &App, r: &Call, item: &Item, label: &str) -> Result {
         a.art.serve(checked, &file, w, h, &fmt, r.ip).await?
     };
     // Only the current tag names this version. Browsers may keep it for a day.
-    let tag = r.get("tag");
-    if !tag.is_empty() && item.image_tag(kind) == Some(tag) {
+    if tag_matches {
         res.headers_mut().insert(
             "cache-control",
             axum::http::HeaderValue::from_static("private, max-age=86400, immutable"),
@@ -3312,7 +3681,7 @@ impl serde::Serialize for MediaStreamSerialize<'_> {
                 map.serialize_entry("IsTextSubtitleStream", &v)?;
             }
             if s.kind == StreamKind::Subtitle && e.is_external == Some(false) {
-                map.serialize_entry("DisplayTitle", &subtitle_title(s))?;
+                map.serialize_entry("DisplayTitle", &SubtitleTitle(s))?;
             }
             if e.is_external == Some(true)
                 || (e.is_external == Some(false) && e.is_text_subtitle == Some(true))
@@ -3494,10 +3863,59 @@ impl serde::Serialize for BlurHashesSerialize<'_> {
         map.end()
     }
 }
+struct PremiereDateOut(chrono::NaiveDate);
+impl serde::Serialize for PremiereDateOut {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        serializer.collect_str(&format_args!(
+            "{:04}-{:02}-{:02}T00:00:00.0000000Z",
+            self.0.year(),
+            self.0.month(),
+            self.0.day()
+        ))
+    }
+}
+struct DateCreatedOut(std::time::SystemTime);
+impl serde::Serialize for DateCreatedOut {
+    fn serialize<S: serde::Serializer>(
+        &self,
+        serializer: S,
+    ) -> std::result::Result<S::Ok, S::Error> {
+        use chrono::Timelike;
+        let dt = chrono::DateTime::<chrono::Utc>::from(self.0);
+        if (0..=9999).contains(&dt.year()) {
+            serializer.collect_str(&format_args!(
+                "{:04}-{:02}-{:02}T{:02}:{:02}:{:02}.{:09}Z",
+                dt.year(),
+                dt.month(),
+                dt.day(),
+                dt.hour(),
+                dt.minute(),
+                dt.second(),
+                dt.nanosecond()
+            ))
+        } else {
+            serializer.serialize_str(&dt.to_rfc3339_opts(chrono::SecondsFormat::Nanos, true))
+        }
+    }
+}
 // Serialize an Item's JSON object with optional UserData directly from typed fields.
-enum UserDataOut<'a> {
-    Unwatched(&'a str),
-    Custom(V),
+struct UserDataOut<'a> {
+    key: &'a str,
+    state: Option<auth::WatchState>,
+}
+impl<'a> UserDataOut<'a> {
+    fn from_opt(key: &'a str, state: Option<auth::WatchState>) -> Self {
+        Self { key, state }
+    }
+    fn from_ref(key: &'a str, state: Option<&auth::WatchState>) -> Self {
+        Self {
+            key,
+            state: state.cloned(),
+        }
+    }
 }
 impl serde::Serialize for UserDataOut<'_> {
     fn serialize<S: serde::Serializer>(
@@ -3505,22 +3923,52 @@ impl serde::Serialize for UserDataOut<'_> {
         serializer: S,
     ) -> std::result::Result<S::Ok, S::Error> {
         use serde::ser::SerializeMap;
-        match self {
-            Self::Unwatched(key) => {
+        match &self.state {
+            None => {
                 let mut map = serializer.serialize_map(Some(5))?;
                 map.serialize_entry("Played", &false)?;
                 map.serialize_entry("PlaybackPositionTicks", &0u64)?;
                 map.serialize_entry("IsFavorite", &false)?;
                 map.serialize_entry("PlayCount", &0u32)?;
-                map.serialize_entry("Key", key)?;
+                map.serialize_entry("Key", self.key)?;
                 map.end()
             }
-            Self::Custom(v) => v.serialize(serializer),
+            Some(s) => {
+                let is_fixed = |k: &str| {
+                    matches!(
+                        k,
+                        "Played"
+                            | "PlaybackPositionTicks"
+                            | "IsFavorite"
+                            | "LastPlayedDate"
+                            | "PlayCount"
+                            | "Key"
+                    )
+                };
+                let extra_count = s.extra.keys().filter(|k| !is_fixed(k)).count();
+                let len = 5 + usize::from(s.last_played.is_some()) + extra_count;
+                let mut map = serializer.serialize_map(Some(len))?;
+                map.serialize_entry("Played", &s.played)?;
+                map.serialize_entry("PlaybackPositionTicks", &s.position_ticks)?;
+                map.serialize_entry("IsFavorite", &s.is_favorite)?;
+                if let Some(date) = &s.last_played {
+                    map.serialize_entry("LastPlayedDate", &**date)?;
+                }
+                for (k, v) in &s.extra {
+                    if !is_fixed(k) {
+                        map.serialize_entry(k, v)?;
+                    }
+                }
+                map.serialize_entry("PlayCount", &u32::from(s.played))?;
+                map.serialize_entry("Key", self.key)?;
+                map.end()
+            }
         }
     }
 }
 struct ItemSerialize<'a> {
     include_chapters: bool,
+    include_item_id: bool,
     item: &'a Item,
     user_data: Option<UserDataOut<'a>>,
     genre_ids: Option<&'a Map<SharedStr, Box<str>>>,
@@ -3559,23 +4007,19 @@ impl serde::Serialize for ItemSerialize<'_> {
         )?;
         map.serialize_entry("Name", &*it.name)?;
         map.serialize_entry("Id", &it.key)?;
+        if self.include_item_id {
+            map.serialize_entry("ItemId", &it.key)?;
+        }
         map.serialize_entry("ServerId", server_id())?;
         map.serialize_entry("ParentId", &*it.parent_id)?;
         map.serialize_entry("Type", it.kind())?;
         map.serialize_entry("IsFolder", &it.is_folder())?;
         map.serialize_entry("Overview", &*it.overview)?;
         map.serialize_entry("ProductionYear", &it.year)?;
-        let premiere = it
-            .premiere
-            .map(|d| format!("{}T00:00:00.0000000Z", d.format("%Y-%m-%d")));
-        map.serialize_entry("PremiereDate", &premiere)?;
+        map.serialize_entry("PremiereDate", &it.premiere.map(PremiereDateOut))?;
         map.serialize_entry("Genres", &it.genres)?;
         map.serialize_entry("OfficialRating", &*it.official_rating)?;
-        let created = it.modified.map(|t| {
-            chrono::DateTime::<chrono::Utc>::from(t)
-                .to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
-        });
-        map.serialize_entry("DateCreated", &created)?;
+        map.serialize_entry("DateCreated", &it.modified.map(DateCreatedOut))?;
         map.serialize_entry("ImageTags", &ImageTagsSerialize(&it.image_tags))?;
         if let Some(b) = it.image_tag(ImageKind::Backdrop) {
             map.serialize_entry("BackdropImageTags", &[b])?;
@@ -3640,7 +4084,7 @@ struct PageStream {
     include_chapters: bool,
     catalog: Arc<Catalog>,
     indices: Vec<usize>,
-    states: Vec<Option<V>>,
+    states: Vec<Option<auth::WatchState>>,
     total: usize,
     start: usize,
     pos: usize,
@@ -3670,6 +4114,7 @@ impl futures_util::Stream for PageStream {
             let user_data = UserDataOut::from_opt(&it.key, this.states[this.pos].take());
             let out = ItemSerialize {
                 include_chapters: this.include_chapters,
+                include_item_id: false,
                 item: it,
                 user_data: Some(user_data),
                 genre_ids: Some(&this.catalog.genre_ids),
@@ -3694,25 +4139,12 @@ impl futures_util::Stream for PageStream {
 fn ok_json<T: Serialize>(v: &T) -> Result {
     Ok(Json(v).into_response())
 }
-fn enrich_user_data(k: &str, mut d: V) -> V {
-    d["PlayCount"] = json!(u32::from(d["Played"] == true));
-    d["Key"] = json!(k);
-    d
-}
-impl<'a> UserDataOut<'a> {
-    fn from_opt(k: &'a str, state: Option<V>) -> Self {
-        match state {
-            Some(s) => Self::Custom(enrich_user_data(k, s)),
-            None => Self::Unwatched(k),
-        }
-    }
-}
 fn watch_states(
     a: &App,
     uid: &str,
-    watch_snapshot: Option<&Map<String, V>>,
+    watch_snapshot: Option<&Map<String, auth::WatchState>>,
     slice: &[&Item],
-) -> Result<Vec<Option<V>>> {
+) -> Result<Vec<Option<auth::WatchState>>> {
     if let Some(w) = watch_snapshot {
         return Ok(slice.iter().map(|i| w.get(&i.key).cloned()).collect());
     }
@@ -3723,7 +4155,7 @@ fn watch_states(
 fn render_items<'a>(
     a: &App,
     uid: &str,
-    watch_snapshot: Option<&Map<String, V>>,
+    watch_snapshot: Option<&Map<String, auth::WatchState>>,
     slice: &[&'a Item],
     include_chapters: bool,
     genre_ids: &'a Map<SharedStr, Box<str>>,
@@ -3737,6 +4169,7 @@ fn render_items<'a>(
         .zip(states)
         .map(|(i, state)| ItemSerialize {
             include_chapters,
+            include_item_id: false,
             item: i,
             user_data: Some(UserDataOut::from_opt(&i.key, state)),
             genre_ids: Some(genre_ids),
@@ -3830,17 +4263,14 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
     }
     // Borrow from a snapshot of the catalog. Copy only items that are returned.
     let all = a.items.read().unwrap().clone();
-    let allowed = |i: &Item| {
-        i.kind() == "CollectionFolder"
-            || cap.is_none_or(|cap| matches!(i.rating, Rating::Known(score) if score <= cap))
-    };
+    let allowed = |i: &Item| i.allowed(cap);
     let find = |k: &str| {
         all.at(k)
             .map(|i| &all[i])
             .filter(|i| allowed(i))
             .ok_or(MISS)
     };
-    let unwatched = json!({"Played":false,"PlaybackPositionTicks":0,"IsFavorite":false});
+    let unwatched = auth::WatchState::default();
     // The original file, under every name clients use.
     let direct = match p {
         ["Items", _, "Download"] => true,
@@ -3889,7 +4319,10 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 let vtt = a.subs.vtt(item, idx).await?;
                 return Ok(([("content-type", "text/vtt; charset=utf-8")], vtt).into_response());
             };
-            let mut text = text(&item.root, file)?;
+            let (sub_root, sub_file) = (item.root.clone(), file.clone());
+            let mut text = tokio::task::spawn_blocking(move || text(&sub_root, &sub_file))
+                .await
+                .map_err(|_| ERR)??;
             let vtt = tail.last().is_some_and(|s| s.ends_with("vtt"));
             if vtt && ext(file) == "srt" {
                 text = format!(
@@ -3960,63 +4393,68 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             };
             let item = find(k)?;
             let pos = r.body["PositionTicks"].as_u64();
-            let update = |db: &mut auth::Db| {
+            let runtime_ticks = item.runtime_ticks();
+            let uid_owned = uid.to_owned();
+            let k_owned = k.to_owned();
+            let is_played_route = matches!(p[0], "PlayedItems" | "UserPlayedItems");
+            let is_post = r.method == "POST";
+            let is_delete = r.method == "DELETE";
+            let update = move |db: &mut auth::Db| {
                 let s = db
                     .users
-                    .get_mut(uid)
+                    .get_mut(&uid_owned)
                     .ok_or(NO)?
                     .watch
-                    .entry(k.into())
-                    .or_insert_with(|| unwatched.clone());
+                    .entry(k_owned)
+                    .or_default();
                 if report {
                     if let Some(t) = pos {
-                        s["PlaybackPositionTicks"] = json!(t);
-                        let d = item.runtime_ticks();
-                        if d > 0 && t >= d - d / 10 {
-                            s["Played"] = json!(true);
-                            s["PlaybackPositionTicks"] = json!(0)
+                        s.position_ticks = t;
+                        if runtime_ticks > 0 && t >= runtime_ticks - runtime_ticks / 10 {
+                            s.played = true;
+                            s.position_ticks = 0;
                         }
                     }
-                } else if matches!(p[0], "PlayedItems" | "UserPlayedItems") {
-                    s["Played"] = json!(r.method == "POST");
-                    s["PlaybackPositionTicks"] = json!(0)
+                } else if is_played_route {
+                    s.played = is_post;
+                    s.position_ticks = 0;
                 } else {
-                    s["IsFavorite"] = json!(r.method == "POST")
+                    s.is_favorite = is_post;
                 }
-                if report || matches!(p[0], "PlayedItems" | "UserPlayedItems") {
-                    s["LastPlayedDate"] = if r.method == "DELETE" {
-                        V::Null
+                if report || is_played_route {
+                    s.last_played = if is_delete {
+                        None
                     } else {
-                        json!(
-                            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true)
-                        )
+                        Some(Arc::from(
+                            chrono::Utc::now().to_rfc3339_opts(chrono::SecondsFormat::Nanos, true),
+                        ))
                     };
                 }
                 Ok(s.clone())
             };
-            let state = if p == ["Sessions", "Playing", "Progress"] {
-                auth::progress(a, update)
-            } else {
-                auth::change(a, update)
-            }?;
-            if report {
-                let key = hash(r.token());
+            let session_action = if report {
+                let owner = hash(r.token());
                 if p.last() == Some(&"Stopped") {
-                    a.sessions.lock().unwrap().remove(&key);
+                    auth::SessionAction::Remove(owner)
                 } else {
-                    // Build the session DTO before acquiring the shared sessions mutex.
                     let mut session = r.session(uid, r.token());
-                    session["NowPlayingItem"] = item.to_value(Some(&all.genre_ids));
-                    session["NowPlayingItem"]["UserData"] = enrich_user_data(&item.key, state);
                     session["PlayState"]["PositionTicks"] = json!(pos);
-                    a.sessions
-                        .lock()
-                        .unwrap()
-                        .insert(key, (Instant::now(), session));
+                    auth::SessionAction::Insert {
+                        owner,
+                        uid: uid.into(),
+                        session,
+                        item_key: item.key.clone(),
+                    }
                 }
+            } else {
+                auth::SessionAction::None
+            };
+            let force_persist = p != ["Sessions", "Playing", "Progress"];
+            let state = auth::report_playback(a, force_persist, update, session_action).await?;
+            if report {
                 return empty();
             }
-            return ok(enrich_user_data(k, state));
+            return ok_json(&UserDataOut::from_opt(k, Some(state)));
         }
         ("GET", _) => {}
         _ => return Err(MISS),
@@ -4121,11 +4559,12 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             .any(|f| f.eq_ignore_ascii_case("dateplayed"));
     // Clone user.watch only when filtering or sorting by watch state; otherwise
     // look up only the keys of the final returned page slice.
-    let watch_snapshot: Option<Map<String, V>> = if needs_watch_filter || needs_date_played_sort {
-        Some(a.db.lock().unwrap().users.get(uid).ok_or(NO)?.watch.clone())
-    } else {
-        None
-    };
+    let watch_snapshot: Option<Map<String, auth::WatchState>> =
+        if needs_watch_filter || needs_date_played_sort {
+            Some(a.db.lock().unwrap().users.get(uid).ok_or(NO)?.watch.clone())
+        } else {
+            None
+        };
     let watched = |k: &str| {
         watch_snapshot
             .as_ref()
@@ -4165,23 +4604,6 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             total,
             start,
         })
-    };
-    // Materialize full Value copies only when the caller needs to mutate fields (Search/Hints).
-    let materialize = |slice: &[&Item]| -> Result<Vec<V>> {
-        if slice.is_empty() {
-            return Ok(vec![]);
-        }
-        let states = watch_states(a, uid, watch_snapshot.as_ref(), slice)?;
-        Ok(slice
-            .iter()
-            .zip(states)
-            .map(|(i, state)| {
-                let mut x = i.to_value(Some(&all.genre_ids));
-                x["UserData"] =
-                    enrich_user_data(&i.key, state.unwrap_or_else(|| unwatched.clone()));
-                x
-            })
-            .collect())
     };
     let named_str = |s: &str, set: &std::collections::HashSet<String>| {
         if s.is_ascii() && set.len() <= 8 {
@@ -4252,25 +4674,25 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
         if needs_watch_filter {
             let ud = watched(&i.key);
             if let Some(want) = is_played
-                && ud["Played"] != want
+                && ud.played != want
             {
                 return false;
             }
             if let Some(want) = is_favorite
-                && ud["IsFavorite"] != want
+                && ud.is_favorite != want
             {
                 return false;
             }
-            if f_fav && ud["IsFavorite"] != true {
+            if f_fav && !ud.is_favorite {
                 return false;
             }
-            if f_played && ud["Played"] != true {
+            if f_played && !ud.played {
                 return false;
             }
-            if f_unplayed && ud["Played"] == true {
+            if f_unplayed && ud.played {
                 return false;
             }
-            if f_resumable && ud["PlaybackPositionTicks"].as_u64().unwrap_or(0) == 0 {
+            if f_resumable && ud.position_ticks == 0 {
                 return false;
             }
         }
@@ -4290,16 +4712,16 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
     // Fast path for Shows/NextUp: operate purely on &Item references, cloning
     // and attaching UserData only for the final returned page slice.
     if p == ["Shows", "NextUp"] {
-        let scan_watch = |w: &Map<String, V>| {
+        let scan_watch = |w: &Map<String, auth::WatchState>| {
             let mut st = std::collections::HashSet::<&str>::new();
-            let mut pi = Map::<usize, Option<String>>::new();
+            let mut pi = Map::<usize, Option<SharedStr>>::new();
             for (k, s) in w {
                 if let Some(idx) = all.at(k) {
                     if let Some(sid) = all[idx].series_id.as_deref() {
                         st.insert(sid);
                     }
-                    if s["Played"] == true {
-                        pi.insert(idx, s["LastPlayedDate"].as_str().map(str::to_owned));
+                    if s.played {
+                        pi.insert(idx, s.last_played.clone());
                     }
                 }
             }
@@ -4371,21 +4793,23 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
     if p == ["Movies", "Recommendations"] {
         let limit = r.num("itemlimit").unwrap_or(8).clamp(1, 20);
         let (baseline, played_movies): (Option<&Item>, std::collections::HashSet<usize>) = {
-            let scan_movies = |w: &Map<String, V>| {
-                let mut best: Option<(&str, &Item)> = None;
+            let scan_movies = |w: &Map<String, auth::WatchState>| {
+                let mut best: Option<(SharedStr, &Item)> = None;
                 let mut played = std::collections::HashSet::new();
                 for (k, s) in w {
                     if let Some(idx) = all.at(k) {
                         let it = &all[idx];
                         if it.kind == Kind::Movie {
-                            if s["Played"] == true {
+                            if s.played {
                                 played.insert(idx);
                             }
                             if allowed(it)
-                                && let Some(date) = s["LastPlayedDate"].as_str()
-                                && best.is_none_or(|(d, _)| date >= d)
+                                && let Some(date) = &s.last_played
+                                && best
+                                    .as_ref()
+                                    .is_none_or(|(d, _)| date.as_ref() >= d.as_ref())
                             {
-                                best = Some((date, it));
+                                best = Some((date.clone(), it));
                             }
                         }
                     }
@@ -4437,12 +4861,32 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             return ok(json!([]));
         }
         let (name, id) = baseline.map_or(("", ""), |b| (&*b.name, b.key.as_str()));
-        return ok(json!([{
-            "BaselineItemName": name,
-            "CategoryId": &hash(&format!("SimilarToRecentlyPlayed/{id}"))[..32],
-            "RecommendationType": "SimilarToRecentlyPlayed",
-            "Items": materialize(&picks)?
-        }]));
+        let category_id = hash(&format!("SimilarToRecentlyPlayed/{id}"));
+        #[derive(Serialize)]
+        struct RecOut<'a> {
+            #[serde(rename = "BaselineItemName")]
+            baseline_item_name: &'a str,
+            #[serde(rename = "CategoryId")]
+            category_id: &'a str,
+            #[serde(rename = "RecommendationType")]
+            recommendation_type: &'static str,
+            #[serde(rename = "Items")]
+            items: Vec<ItemSerialize<'a>>,
+        }
+        let items = render_items(
+            a,
+            uid,
+            watch_snapshot.as_ref(),
+            &picks,
+            true,
+            &all.genre_ids,
+        )?;
+        return ok_json(&[RecOut {
+            baseline_item_name: name,
+            category_id: &category_id[..32],
+            recommendation_type: "SimilarToRecentlyPlayed",
+            items,
+        }]);
     }
 
     // Fast path for Items/Counts when no query/filters narrow the catalog.
@@ -4510,13 +4954,10 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
         (_, ["Items" | "UserItems", "Resume"]) => {
             // Most recently played first, as Jellyfin does, so a title just watched leads Up Next.
             // RFC 3339 UTC stamps sort as text; library order breaks ties.
-            let resumable = |w: &Map<String, V>| -> Vec<(String, usize)> {
+            let resumable = |w: &Map<String, auth::WatchState>| -> Vec<(Option<SharedStr>, usize)> {
                 w.iter()
-                    .filter(|(_, s)| s["PlaybackPositionTicks"].as_u64().unwrap_or(0) > 0)
-                    .filter_map(|(k, s)| {
-                        let played = s["LastPlayedDate"].as_str().unwrap_or_default();
-                        all.at(k).map(|i| (played.to_owned(), i))
-                    })
+                    .filter(|(_, s)| s.position_ticks > 0)
+                    .filter_map(|(k, s)| all.at(k).map(|i| (s.last_played.clone(), i)))
                     .collect()
             };
             let mut at = if let Some(ref w) = watch_snapshot {
@@ -4525,7 +4966,12 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 let db = a.db.lock().unwrap();
                 resumable(&db.users.get(uid).ok_or(NO)?.watch)
             };
-            at.sort_unstable_by(|x, y| y.0.cmp(&x.0).then(x.1.cmp(&y.1)));
+            at.sort_unstable_by(|x, y| {
+                y.0.as_deref()
+                    .unwrap_or("")
+                    .cmp(x.0.as_deref().unwrap_or(""))
+                    .then(x.1.cmp(&y.1))
+            });
             at.into_iter().map(|(_, i)| &all[i]).collect()
         }
         _ if !item_id.is_empty() => all.at(item_id).map(|i| &all[i]).into_iter().collect(),
@@ -4582,7 +5028,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
         None => items.into_iter().map(|i| (0, i)).collect(),
     };
     if p == ["Search", "Hints"] {
-        // Copy only the returned page.
+        // Serialize only the returned page directly without intermediate Value trees.
         let mut hits = ranked
             .into_iter()
             .filter(|(_, i)| keep(i))
@@ -4603,19 +5049,41 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             .iter()
             .filter_map(|(_, _, hit)| hit.as_ref().ok().copied())
             .collect();
-        let mut materialized = materialize(&item_refs)?.into_iter();
+        let states = watch_states(a, uid, watch_snapshot.as_ref(), &item_refs)?;
+        let mut item_iter = item_refs.into_iter().zip(states);
+        #[derive(Serialize)]
+        #[serde(untagged)]
+        enum HintOut<'a> {
+            Item(ItemSerialize<'a>),
+            Channel(V),
+        }
+        #[derive(Serialize)]
+        struct HintsOut<'a> {
+            #[serde(rename = "SearchHints")]
+            hints: Vec<HintOut<'a>>,
+            #[serde(rename = "TotalRecordCount")]
+            total: usize,
+        }
         let hints = page_hits
             .into_iter()
-            .map(|(_, _, hit)| {
-                let mut x = match hit {
-                    Ok(_) => materialized.next().unwrap(),
-                    Err(channel) => channel,
-                };
-                x["ItemId"] = x["Id"].clone();
-                x
+            .map(|(_, _, hit)| match hit {
+                Ok(_) => {
+                    let (i, state) = item_iter.next().unwrap();
+                    HintOut::Item(ItemSerialize {
+                        include_chapters: true,
+                        include_item_id: true,
+                        item: i,
+                        user_data: Some(UserDataOut::from_opt(&i.key, state)),
+                        genre_ids: Some(&all.genre_ids),
+                    })
+                }
+                Err(mut channel) => {
+                    channel["ItemId"] = channel["Id"].clone();
+                    HintOut::Channel(channel)
+                }
             })
             .collect::<Vec<_>>();
-        return ok(json!({"SearchHints":hints,"TotalRecordCount":total}));
+        return ok_json(&HintsOut { hints, total });
     }
     let items = ranked.into_iter().map(|(_, i)| i).collect::<Vec<_>>();
     if latest {
@@ -4878,8 +5346,8 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                         "sortname" | "name" => SortKey::Str(&item.name),
                         "datecreated" => item.modified.map_or(SortKey::None, SortKey::Time),
                         "dateplayed" => watched(&item.key)
-                            .get("LastPlayedDate")
-                            .and_then(V::as_str)
+                            .last_played
+                            .as_deref()
                             .map_or(SortKey::None, SortKey::Str),
                         "productionyear" => item
                             .year

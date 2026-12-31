@@ -608,6 +608,7 @@ fn scan_benchmark() {
     }
     let mut cache = library::Probes::new();
     let mut nfos = library::Nfos::new();
+    let mut prev = Vec::new();
     for run in ["cold", "warm", "warm"] {
         let t = Instant::now();
         let scan = library::scan(
@@ -615,7 +616,7 @@ fn scan_benchmark() {
             std::slice::from_ref(&shows),
             &cache,
             &nfos,
-            &[],
+            &prev,
             &Default::default(),
             "",
         );
@@ -629,6 +630,7 @@ fn scan_benchmark() {
         );
         cache = scan.probes;
         nfos = scan.nfos;
+        prev = scan.items;
     }
 }
 

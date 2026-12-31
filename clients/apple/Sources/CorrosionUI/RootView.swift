@@ -396,10 +396,17 @@ struct MainTabs: View {
         #endif
         #if os(tvOS)
         // Settings sits in the corner, so Search ends the tab bar and nothing swipes past it.
+        // It is reached by moving right from Search. Elsewhere it would take focus at launch,
+        // stranded above content it cannot move down into.
         .overlay(alignment: .topTrailing) {
-            Button { settingsOpen = true } label: { Image(systemName: "gearshape") }
+            let gear = Button { settingsOpen = true } label: { Image(systemName: "gearshape") }
                 .glassPillStyle()
                 .accessibilityLabel("Settings")
+            if router.selectedTab == .search {
+                gear
+            } else {
+                gear.focusable(false)
+            }
         }
         .fullScreenCover(isPresented: $settingsOpen) {
             SettingsView(account: account).background(Theme.canvas.ignoresSafeArea())

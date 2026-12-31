@@ -4,6 +4,7 @@ import android.app.ActivityManager
 import android.content.Context
 import android.media.MediaCodecList
 import android.os.Build
+import android.os.SystemClock
 import android.provider.Settings
 import androidx.annotation.OptIn
 import androidx.media3.common.C
@@ -24,6 +25,7 @@ import io.github.isolson.corrosion.tv.data.deviceId
 import io.github.isolson.corrosion.tv.domain.DeviceProfile
 import io.github.isolson.corrosion.tv.domain.Playback
 import io.github.isolson.corrosion.tv.domain.PlaybackMemory
+import io.github.isolson.corrosion.tv.domain.StillWatchingTracker
 import kotlinx.coroutines.CoroutineScope
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.SupervisorJob
@@ -150,6 +152,12 @@ class AppGraph(private val context: Context) {
     var autoplayNext: Boolean
         get() = settings.getBoolean("autoplay_next", true)
         set(v) = settings.edit().putBoolean("autoplay_next", v).apply()
+
+    var askStillWatching: Boolean
+        get() = settings.getBoolean("ask_still_watching", false)
+        set(v) = settings.edit().putBoolean("ask_still_watching", v).apply()
+
+    val stillWatching = StillWatchingTracker(SystemClock::elapsedRealtime)
 
     val profile: JsonObject by lazy { DeviceProfile.build(supports = ::supported) }
     val liveProfile: JsonObject by lazy { DeviceProfile.build(forLive = true, supports = ::supported) }

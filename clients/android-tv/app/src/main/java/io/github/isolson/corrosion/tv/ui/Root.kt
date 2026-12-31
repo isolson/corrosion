@@ -54,7 +54,7 @@ import kotlinx.coroutines.launch
 sealed interface Route {
     data object Main : Route
     data class Detail(val id: String) : Route
-    data class Player(val item: Item, val startOver: Boolean = false, val ticks: Long? = null) : Route
+    data class Player(val item: Item, val startOver: Boolean = false, val ticks: Long? = null, val autoAdvanced: Boolean = false) : Route
     /** [handed] is the guide preview's open stream for this channel, adopted without a second tune. */
     data class LivePlayer(val channelId: String, val handed: LiveTune? = null) : Route
     data class Library(val tab: HomeTab) : Route
@@ -247,7 +247,7 @@ fun CorrosionRoot(graph: AppGraph, links: Flow<DeepLink>) {
                                 when (val r = entry.route) {
                                     Route.Main -> Box(insets) { MainScreen(nav, s) }
                                     is Route.Detail -> Box(insets) { DetailScreen(nav, r.id) }
-                                    is Route.Player -> PlayerScreen(nav, r.item, r.startOver, r.ticks)
+                                    is Route.Player -> PlayerScreen(nav, r.item, r.startOver, r.ticks, r.autoAdvanced)
                                     is Route.LivePlayer -> LivePlayerScreen(nav, r.channelId, r.handed)
                                     is Route.Library -> Box(insets) { LibraryScreen(nav, r.tab) }
                                 }

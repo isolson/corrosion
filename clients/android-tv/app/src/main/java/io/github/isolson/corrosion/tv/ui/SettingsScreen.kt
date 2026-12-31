@@ -27,6 +27,7 @@ import io.github.isolson.corrosion.tv.data.Session
 @Composable
 fun SettingsScreen(nav: Nav, session: Session) {
     var autoplay by remember { mutableStateOf(nav.graph.autoplayNext) }
+    var askStillWatching by remember { mutableStateOf(nav.graph.askStillWatching) }
     Column(
         Modifier.fillMaxSize().padding(start = Tokens.SafeX, end = 16.dp, top = if (touchLayout) 20.dp else 90.dp),
         verticalArrangement = Arrangement.spacedBy(14.dp),
@@ -43,6 +44,10 @@ fun SettingsScreen(nav: Nav, session: Session) {
             Pill("Autoplay next episode: " + if (autoplay) "On" else "Off", Icons.Filled.SkipNext, {
                 autoplay = !autoplay
                 nav.graph.autoplayNext = autoplay
+            })
+            Pill("Ask if I'm still watching: " + if (askStillWatching) "On" else "Off", Icons.Filled.Bedtime, {
+                askStillWatching = !askStillWatching
+                nav.graph.askStillWatching = askStillWatching
             })
             Pill("Sign out", Icons.AutoMirrored.Filled.Logout, { nav.signOut() })
         }

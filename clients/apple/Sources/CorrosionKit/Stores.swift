@@ -180,9 +180,19 @@ public enum DeviceIdentifier {
 /// Small, synced playback preferences.
 public struct PlaybackSettings: Codable, Hashable, Sendable {
     public var autoplayNextEpisode = true
+    /// Pause autoplay with "Are you still watching?" after a run of untouched episodes. Opt in.
+    public var askStillWatching = false
     public var preferredSubtitleLanguage: String?
 
     public init() {}
+
+    /// Missing keys keep their defaults, so settings saved by older builds still load.
+    public init(from decoder: Decoder) throws {
+        let c = try decoder.container(keyedBy: CodingKeys.self)
+        autoplayNextEpisode = try c.decodeIfPresent(Bool.self, forKey: .autoplayNextEpisode) ?? true
+        askStillWatching = try c.decodeIfPresent(Bool.self, forKey: .askStillWatching) ?? false
+        preferredSubtitleLanguage = try c.decodeIfPresent(String.self, forKey: .preferredSubtitleLanguage)
+    }
 
     public static func load(defaults: UserDefaults = .standard) -> PlaybackSettings {
         guard let data = defaults.data(forKey: "corrosion.playback"),

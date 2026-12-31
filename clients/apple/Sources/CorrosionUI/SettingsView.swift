@@ -68,6 +68,8 @@ struct SettingsView: View {
                 Section("Playback") {
                     #if os(macOS)
                     remoteToggle("Play next episode automatically", $session.settings.autoplayNextEpisode)
+                    remoteToggle("Ask if I'm still watching", $session.settings.askStillWatching)
+                        .disabled(!session.settings.autoplayNextEpisode)
                     Button {
                         let current = languages.firstIndex { $0.0 == session.settings.preferredSubtitleLanguage } ?? 0
                         session.settings.preferredSubtitleLanguage = languages[(current + 1) % languages.count].0
@@ -76,6 +78,8 @@ struct SettingsView: View {
                     }
                     #else
                     Toggle("Play next episode automatically", isOn: $session.settings.autoplayNextEpisode)
+                    Toggle("Ask if I'm still watching", isOn: $session.settings.askStillWatching)
+                        .disabled(!session.settings.autoplayNextEpisode)
                     Picker("Subtitles", selection: $session.settings.preferredSubtitleLanguage) {
                         ForEach(languages, id: \.0) { code, name in
                             Text(name).tag(code)

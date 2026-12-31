@@ -1,6 +1,7 @@
 import { $, api, button, message, on } from "./api.js";
 import { errorState, h, icon } from "./ui.js";
 import { stop } from "./player.js";
+import { pref, setPref } from "./prefs.js";
 import { MANY, mountQuickConnect, openInvite, roleText, setConnectData, usersTotal } from "./connect.js";
 
 // WebAuthn registration for invites, "Add passkey" and first-boot setup. `options` is the server's
@@ -373,6 +374,7 @@ export async function renderAccount(d) {
     1,
   ).toUpperCase();
   mountQuickConnect($("accountQc"), d);
+  paintPrefs();
   const manager = !!User.Policy?.IsUserManager;
   $("adminEntry").hidden = !User.Policy?.IsAdministrator && !manager;
   $("adminEntry").querySelector("h2").textContent = manager ? "User management" : "Admin";
@@ -381,6 +383,19 @@ export async function renderAccount(d) {
     ? "Manage standard users and send first-time invites."
     : "Manage users, send invites and check server status.";
 }
+// Playback switches: "Ask if I'm still watching" only applies while autoplay is on.
+function paintPrefs() {
+  const autoplay = pref("autoplay");
+  const paint = (id, on) => {
+    $(id).setAttribute("aria-checked", on);
+    $(id).querySelector(".pref-state").textContent = on ? "On" : "Off";
+  };
+  paint("prefAutoplay", autoplay);
+  paint("prefStillWatching", autoplay && pref("stillWatching"));
+  $("prefStillWatching").disabled = !autoplay;
+}
+for (const [id, key] of [["prefAutoplay", "autoplay"], ["prefStillWatching", "stillWatching"]])
+  $(id).addEventListener("click", () => (setPref(key, !pref(key)), paintPrefs()));
 export async function renderAdmin(d) {
   const { User, Users } = d;
   currentAdmin = User;

@@ -139,3 +139,19 @@ export function displayName(name) {
   const rest = trimmed.replace(/^[A-Z]{2,3}\s*[:|]\s*/, "");
   return rest || trimmed;
 }
+
+// ---- Playback ----
+// The episode after `current` in series order (season, then episode), or undefined at the end. Matches
+// Android TV's nextEpisode and the Apple clients' EpisodeOrder.
+export function nextEpisode(episodes, current) {
+  const order = episodes
+    .filter((e) => e.Type === "Episode")
+    .sort((a, b) => (a.ParentIndexNumber ?? 0) - (b.ParentIndexNumber ?? 0) || (a.IndexNumber ?? 0) - (b.IndexNumber ?? 0));
+  const i = order.findIndex((e) => e.Id === current.Id);
+  return i < 0 ? undefined : order[i + 1];
+}
+// "Are you still watching?" replaces the autoplay countdown once 3 episodes ended, or 90 minutes went by,
+// with no input since the viewer last pressed a key, clicked or started a title. Same limits on every client.
+export const STILL_WATCHING = { episodes: 3, idleMs: 90 * 60e3 };
+export const askStillWatching = (enabled, episodes, idleMs) =>
+  enabled && (episodes >= STILL_WATCHING.episodes || idleMs >= STILL_WATCHING.idleMs);

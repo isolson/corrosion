@@ -48,6 +48,23 @@
         "enabled": false,
         "value": 0.5
       }
+    },
+    {
+      "layers": [
+        {
+          "image-name": "Plate.png",
+          "name": "Riveted back plate",
+          "glass": false
+        }
+      ],
+      "shadow": {
+        "kind": "none",
+        "opacity": 0
+      },
+      "translucency": {
+        "enabled": false,
+        "value": 0
+      }
     }
   ],
   "supported-platforms": {

@@ -81,7 +81,9 @@ class LivePlayerViewModelTest {
         val t = FakeTuner()
         var time = 0L
         val vm = LivePlayerViewModel(t, { channels }, { emptyList() }, "a", CoroutineScope(Dispatchers.Unconfined), clockMs = { time })
+        assertTrue(vm.ui.value.freshTune)
         vm.playerFailed("url-a", playing = true)
+        assertTrue(!vm.ui.value.freshTune)
         assertEquals(listOf("tune:a", "close:La", "closed:La", "tune:a"), t.events)
         assertEquals(2, vm.ui.value.tuneCount)
         assertNull(vm.ui.value.error)
@@ -96,6 +98,7 @@ class LivePlayerViewModelTest {
         vm.retry()
         vm.retry()
         assertEquals(4, vm.ui.value.tuneCount)
+        assertTrue(!vm.ui.value.freshTune)
         assertNull(vm.ui.value.error)
         assertNull(vm.ui.value.lastChannelId)
     }

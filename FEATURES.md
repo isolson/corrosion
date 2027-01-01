@@ -41,6 +41,7 @@ Default build enables all three islands. Sizes below are unstripped static `x86_
 
 - Any rating cap returns `403` on all Live TV routes.
 - Concurrent viewers on the same channel share one upstream connection with independent leases; optional global and per-playlist limits count distinct upstream channels; interrupted streams reconnect automatically.
+- Apple, Android and supported web players on the same server automatically align playback across accounts and networks. Each screen pauses independently. Standard and Better Picture feeds have separate clocks. See [Watching Live TV together](docs/HOW-TO-USE.md#watching-live-tv-together).
 - Per-channel ring buffer: ≤6 segments, ≤8 MiB each, zero temp files.
 - Invalid XMLTV responses preserve the last valid guide. Sources must be MPEG-TS or unencrypted HLS with TS segments.
 - **Max streams:** `POST /account/tuner` `{"slots": n}` (or Admin → Server), `0` for unlimited or a positive integer, persists in `state.json`, overrides `tuner.slots`. Applies to new tunes immediately without dropping active streams.

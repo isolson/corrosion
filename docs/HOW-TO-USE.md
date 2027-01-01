@@ -2,6 +2,10 @@
 
 Guidance for agents deploying and operating Corrosion over operator-provided SSH after evaluation ([EVALUATION.md](../EVALUATION.md)). Obtain explicit operator approval before modifying live services, configs, proxy rules, or media files. Never print, commit, or log secrets or provider URLs.
 
+## Watching Live TV together
+
+Tune the same channel on the same Corrosion server and match the Better Picture setting. Updated Apple, Android and supported web players line up automatically once the stream buffers, even across accounts and networks. A new channel can jump once as it starts. During playback, smaller speed changes gradually correct drift. A half-second difference can take about 100 seconds to close. After buffering, a two-second gap can take about seven minutes. The player keeps adjusting while the gap shrinks. If a large gap persists, pause and resume that screen to let it try again. Slow connections may fall out of sync. Pausing affects only that screen. Play brings it back into sync. TV and soundbar processing can add delay after playback.
+
 ## Live TV only
 
 Use a build with `live-tv`. Set `movies` and `shows` to `[]` or omit both. Supply private M3U addresses in `tuner.playlists`. A configured library path keeps mixed mode even if the directory is empty. Restart after config edits.

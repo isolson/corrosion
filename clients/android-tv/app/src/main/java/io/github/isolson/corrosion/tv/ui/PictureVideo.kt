@@ -33,6 +33,10 @@ internal fun liveItem(url: String, metadata: MediaMetadata): MediaItem =
             MediaItem.LiveConfiguration.Builder()
                 .setTargetOffsetMs(LIVE_TARGET_OFFSET_MS)
                 .setMaxOffsetMs(LIVE_MAX_OFFSET_MS)
+                .apply {
+                    // Let the shared clock own speed corrections on Corrosion playlists.
+                    if (url.endsWith("&LiveSync=1")) setMinPlaybackSpeed(1f).setMaxPlaybackSpeed(1f)
+                }
                 .build(),
         )
         .apply { if (url.contains(".m3u8", ignoreCase = true)) setMimeType(MimeTypes.APPLICATION_M3U8) }

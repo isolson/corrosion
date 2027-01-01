@@ -75,7 +75,14 @@ impl Output {
             if let Some(streams) = streams {
                 r.streams = streams;
             }
+            // A playlist can arrive in a burst. Advance by media time, never
+            // by download time, including across evictions and reconnects.
+            let start = r.segments.back().map_or_else(
+                || Utc::now() - Duration::from_secs_f64(duration),
+                |s| s.start + Duration::from_secs_f64(s.duration),
+            );
             r.segments.push_back(Segment {
+                start,
                 data: data.into(),
                 seq,
                 duration,
@@ -109,6 +116,7 @@ impl Output {
             {
                 retained_bytes -= r.retained.pop_front().unwrap().data.len();
             }
+            r.update_playout(Instant::now(), start + Duration::from_secs_f64(duration));
         });
         Ok(())
     }
@@ -497,6 +505,37 @@ pub(super) async fn run(provider: Provider, url: Url, tx: Sink) {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[test]
+    fn playout_tracks_media_through_bursts_eviction_jitter_and_stalls() {
+        let data = include_bytes!("../../tests/fixtures/blue.ts");
+        let (_, tracks, _) = transport::inspect(data).unwrap();
+        let (tx, rx) = watch::channel(Ring::default());
+        let mut out = Output::new(tx);
+        for i in 0..6 {
+            out.reset = i == 4;
+            out.publish(data.to_vec(), tracks.clone(), 2., 2).unwrap();
+        }
+        let mut ring = rx.borrow().clone();
+        assert_eq!(ring.segments[0].seq, 3);
+        let start = ring.segments[0].start;
+        assert_eq!(ring.segments[2].start, start + Duration::from_secs(4));
+        let now = Instant::now();
+        let end = start + Duration::from_secs(6);
+        ring.playout = None;
+        ring.update_playout(now, end);
+        let first = ring.position(now).unwrap();
+        assert_eq!(first, start + Duration::from_millis(1400));
+        let late = now + Duration::from_millis(2100);
+        ring.update_playout(late, end + Duration::from_secs(2));
+        assert_eq!(
+            ring.position(late),
+            Some(first + Duration::from_millis(2100))
+        );
+        let stalled = now + Duration::from_secs(12);
+        ring.update_playout(stalled, end + Duration::from_secs(4));
+        assert_eq!(ring.position(stalled), Some(first + Duration::from_secs(4)));
+    }
+
     #[test]
     fn ring_keeps_three_targets_and_uses_only_valid_join_points() {
         let data = include_bytes!("../../tests/fixtures/blue.ts");

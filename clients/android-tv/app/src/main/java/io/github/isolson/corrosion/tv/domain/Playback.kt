@@ -250,7 +250,8 @@ class Playback(
             withContext(NonCancellable) { runCatching { api.closeLiveStream(lease) } }
             throw IllegalStateException(CHANNEL_UNAVAILABLE)
         }
-        return LiveTune(channelId, lease, url, session)
+        val playlist = if (url.contains("/live.m3u8?LiveStreamId=")) "$url&LiveSync=1" else url
+        return LiveTune(channelId, lease, playlist, session)
     }
 
     override suspend fun close(liveStreamId: String) = api.closeLiveStream(liveStreamId)

@@ -3,6 +3,7 @@ package io.github.isolson.corrosion.tv
 import io.github.isolson.corrosion.tv.data.ClientInfo
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
+import io.github.isolson.corrosion.tv.ui.LiveSync
 import io.github.isolson.corrosion.tv.ui.pipAspect
 import io.github.isolson.corrosion.tv.domain.DeviceProfile
 import io.github.isolson.corrosion.tv.domain.LiveTune
@@ -41,6 +42,63 @@ class PlaybackTest {
     @After fun tearDown() = server.shutdown()
 
     private fun playback() = Playback(server.api(), DeviceProfile.build())
+
+    @Test fun onlyFreshTunesJumpHalfASecond() {
+        val sync = LiveSync(freshTune = true)
+        sync.sample(105_000, 0, 0)
+        assertEquals(5_000L, sync.correction(0, 100_000, 4_500, 10_000).seek)
+        assertNull(sync.correction(1000, 100_000, 4_500, 10_000).seek)
+        val late = LiveSync(freshTune = true)
+        late.correction(0, 100_000, 4_500, 10_000)
+        late.sample(105_000, 11_000, 11_000)
+        assertNull(late.correction(11_000, 100_000, 4_500, 10_000).seek)
+    }
+
+    @Test fun sharedClockCatchesUpAndBoundsSeeks() {
+        val sync = LiveSync()
+        var position = 4500.0
+        for (ms in 0L until 120_000L step 500L) {
+            if (ms % 8000 == 0L) sync.sample(105_000 + ms, ms - 10, ms + 10)
+            val change = sync.correction(ms, 100_000, position.toLong(), 200_000)
+            assertNull(change.seek)
+            assertTrue(change.speed in 0.995f..1.005f)
+            position += change.speed * 500
+        }
+        assertTrue(kotlin.math.abs(position - 125_000) <= 16)
+        assertNull(sync.correction(120_000, 100_000, 120_000, 122_000).seek)
+        assertNull(sync.correction(120_000, 100_000, 120_000, 200_000).seek)
+        sync.sample(245_000, 140_000, 140_000)
+        assertNull(sync.correction(140_000, 100_000, 140_000, 200_000).seek)
+    }
+
+    @Test fun longMidstreamRecovery() {
+        for (offset in listOf(-2000L, 2000L)) {
+            val sync = LiveSync(freshTune = true)
+            var position = 5000.0
+            for (ms in 0L..410_000L step 500L) {
+                if (ms == 500L) position += offset
+                if (ms % 8000 == 0L) sync.sample(105_000 + ms, ms, ms)
+                val change = sync.correction(ms, 100_000, position.toLong(), 500_000)
+                assertNull(change.seek)
+                assertTrue(change.speed in 0.995f..1.005f)
+                if (ms == 410_000L) {
+                    assertTrue(kotlin.math.abs(position - 415_000) <= 16)
+                    assertEquals(1f, change.speed)
+                }
+                position += change.speed * 500
+            }
+        }
+    }
+
+    @Test fun sharedClockIgnoresNoiseAndStopsUnproductiveCorrection() {
+        val sync = LiveSync()
+        for (ms in 0L..200_000L step 1000L) {
+            sync.sample(105_000, ms, ms)
+            val position = if (ms < 10_000) (if (ms % 2000 == 0L) 4960L else 5040L) else 4500L
+            val expected = if (ms in 10_000L until 170_000L) 1.005f else 1f
+            assertEquals(expected, sync.correction(ms, 100_000, position, 10_000).speed)
+        }
+    }
 
     @Test fun noCompatibleStreamMapsToIncompatible() = runBlocking {
         server.enqueue(json("""{"ErrorCode":"NoCompatibleStream","MediaSources":[]}"""))
@@ -249,7 +307,7 @@ class PlaybackTest {
         val p = playback()
         val tune = p.tune("ch1")
         assertEquals("lease9", tune.liveStreamId)
-        assertEquals(server.base() + "/Videos/ch1/live.m3u8?LiveStreamId=lease9", tune.url)
+        assertEquals(server.base() + "/Videos/ch1/live.m3u8?LiveStreamId=lease9&LiveSync=1", tune.url)
         assertFalse("lease authorizes; no token on live URL", tune.url.contains("api_key"))
         p.close(tune.liveStreamId)
         assertEquals("/Items/ch1/PlaybackInfo", server.takeRequest().path)

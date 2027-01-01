@@ -820,6 +820,7 @@ pub struct Live {
 }
 #[derive(Clone)]
 struct Segment {
+    start: DateTime<Utc>,
     discontinuity: bool,
     seq: u64,
     data: Bytes,
@@ -827,6 +828,8 @@ struct Segment {
 }
 #[derive(Default, Clone)]
 struct Ring {
+    // Shared media position at a monotonic instant, independent of lease start times.
+    playout: Option<(Instant, DateTime<Utc>)>,
     streams: Vec<V>,
     target: Option<u64>,
     skipped_discontinuities: u64,
@@ -835,6 +838,31 @@ struct Ring {
     error: Option<Code>,
     // Where the tuner offers a sharper feed of this channel.
     better: Option<Url>,
+}
+impl Ring {
+    fn position(&self, now: Instant) -> Option<DateTime<Utc>> {
+        let (at, date) = self.playout?;
+        Some(date + now.duration_since(at))
+    }
+
+    fn update_playout(&mut self, now: Instant, end: DateTime<Utc>) {
+        // Aim just over two segments back. Keep the same running clock through
+        // jitter, but re-anchor after stalls, initial bursts or cadence changes.
+        let unit = self
+            .segments
+            .iter()
+            .rev()
+            .take(6)
+            .map(|s| s.duration)
+            .fold(1.0, f64::max);
+        if let Some(pos) = self.position(now) {
+            let lead = (end - pos).num_milliseconds() as f64 / 1000.;
+            if (1.6 * unit..=2.9 * unit).contains(&lead) && pos >= self.segments[0].start {
+                return;
+            }
+        }
+        self.playout = Some((now, end - Duration::from_secs_f64(2.3 * unit)));
+    }
 }
 struct Hub {
     rx: watch::Receiver<Ring>,
@@ -1311,7 +1339,7 @@ impl Live {
                 "Videos",
                 k,
                 kind @ ("live.m3u8" | "master.m3u8" | "main.m3u8"),
-            ] => self.serve(k, key.into(), &owner, kind),
+            ] => self.serve(k, key.into(), &owner, kind, r),
             ["Videos", k, "segments", file] => self.segment(&owner, k, key, file),
             _ => Err(NO),
         }
@@ -1371,16 +1399,19 @@ impl Live {
         lease.last = Instant::now();
         Ok(([("content-type", "video/mp2t")], s.data.clone()).into_response())
     }
-    fn serve(&self, k: &str, key: String, owner: &str, kind: &str) -> Result {
+    fn serve(&self, k: &str, key: String, owner: &str, kind: &str, r: &Call) -> Result {
         let now = Instant::now();
         if kind.ends_with(".m3u8") {
+            let sync = r.get("livesync") == "1";
             let rx = {
                 let mut leases = self.leases.lock().unwrap();
                 let lease = leases
                     .get_mut(&key)
                     .filter(|l| l.owner == owner && l.channel == k && l.available(&self.cfg))
                     .ok_or(MISS)?;
-                lease.last = now;
+                if !sync || r.method != "HEAD" {
+                    lease.last = now;
+                }
                 lease.hub.rx.clone()
             };
             let ring = rx.borrow();
@@ -1398,13 +1429,32 @@ impl Live {
                 if s.discontinuity {
                     text.push_str("#EXT-X-DISCONTINUITY\n");
                 }
+                if sync {
+                    let date = s.start.to_rfc3339_opts(chrono::SecondsFormat::Millis, true);
+                    let _ = writeln!(text, "#EXT-X-PROGRAM-DATE-TIME:{date}");
+                }
                 let _ = writeln!(
                     text,
                     "#EXTINF:{:.3},\n/Videos/{k}/segments/{}.ts?LiveStreamId={key}",
                     s.duration, s.seq
                 );
             }
-            return Ok(([("content-type", "application/vnd.apple.mpegurl")], text).into_response());
+            let mut response =
+                ([("content-type", "application/vnd.apple.mpegurl")], text).into_response();
+            if sync {
+                let headers = response.headers_mut();
+                headers.insert(
+                    "cache-control",
+                    axum::http::HeaderValue::from_static("no-store"),
+                );
+                if let Some(pos) = ring.position(Instant::now())
+                    && pos >= segments[0].start
+                    && pos < segments.back().unwrap().start
+                {
+                    headers.insert("x-corrosion-playout-ms", pos.timestamp_millis().into());
+                }
+            }
+            return Ok(response);
         }
         let direct = {
             let mut leases = self.leases.lock().unwrap();
@@ -1736,7 +1786,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 k,
                 kind @ ("live.m3u8" | "master.m3u8" | "main.m3u8"),
             ],
-        ) => l.serve(k, key.into(), &owner, kind),
+        ) => l.serve(k, key.into(), &owner, kind, r),
         (
             "GET",
             [
@@ -1750,7 +1800,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             } else {
                 key.into()
             };
-            l.serve(k, token, &owner, kind)
+            l.serve(k, token, &owner, kind, r)
         }
         _ => Err(MISS),
     }

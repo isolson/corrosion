@@ -147,7 +147,7 @@ final class LivePlayerModel {
             onResume: { [weak self] in self?.resumePlayback() }
         )
         bindRemoteCommands()
-        play(tune)
+        play(tune, freshTune: true)
         guideTask?.cancel()
         guideTask = Task { await loadGuide() }
         showHUD()
@@ -163,19 +163,22 @@ final class LivePlayerModel {
         )
     }
 
-    private func play(_ tune: LiveTune) {
+    private func play(_ tune: LiveTune, freshTune: Bool) {
         let item = Self.livePlayerItem(url: tune.url)
         player.replaceCurrentItem(with: item)
         player.play()
         paused = false
-        adopt(tune, item: item)
+        adopt(tune, item: item, freshTune: freshTune)
         lookForBetter(after: betterTiming.settle)
     }
 
     /// Reports and watches the stream that now plays.
-    private func adopt(_ tune: LiveTune, item: AVPlayerItem) {
+    private func adopt(_ tune: LiveTune, item: AVPlayerItem, freshTune: Bool = false) {
         cancelWatchers()
         leaseClosed = false
+        if let url = LiveSync.playlist(tune.url) {
+            watchers.append(Task { [player] in await LiveSync.follow(player, item: item, url: url, freshTune: freshTune) })
+        }
         refreshNowPlaying(fetchArtwork: true)
         startReport = Task {
             try? await account.client.reportStart(PlaybackReport(itemId: tune.channel.id, positionTicks: 0, playSessionId: tune.playSessionId, liveStreamId: tune.leaseId))
@@ -316,7 +319,7 @@ final class LivePlayerModel {
                 if previousChannelId != target.id { lastChannelId = previousChannelId }
                 tune = fresh
                 pendingTarget = nil
-                play(fresh)
+                play(fresh, freshTune: previousChannelId != target.id && currentTargetId != target.id)
                 if hudVisible { showHUD() } else { flashBanner(target) }
             } catch {
                 guard self.tuneGeneration == myGeneration else { return }
@@ -459,7 +462,7 @@ final class LivePlayerModel {
     /// Let AVFoundation size the forward buffer from the playlist's target duration so
     /// reload backoffs and minor jitter never drain the buffer.
     static func livePlayerItem(url: URL) -> AVPlayerItem {
-        AVPlayerItem(url: url)
+        AVPlayerItem(url: LiveSync.playlist(url) ?? url)
     }
 
     /// True when paused or more than 20 s behind the live edge (past normal HLS holdback).

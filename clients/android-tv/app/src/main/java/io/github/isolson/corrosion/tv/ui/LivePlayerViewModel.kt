@@ -36,6 +36,7 @@ data class LiveUi(
     val zapCount: Int = 0,
     // A server may hand back the same URL after a retune.
     val tuneCount: Int = 0,
+    val freshTune: Boolean = true,
 ) {
     override fun toString() = "LiveUi(channelId=$channelId, tuning=$tuning)"
 
@@ -79,7 +80,7 @@ class LivePlayerViewModel(
         BetterPicture(tuner, choices, viewModelScope, releaseScope, lock) { next ->
             generation++
             lease = next.liveStreamId
-            ui.update { it.copy(url = next.url) }
+            ui.update { it.copy(url = next.url, freshTune = false) }
         }
     } else null
 
@@ -160,7 +161,7 @@ class LivePlayerViewModel(
         val prev = target
         last = prev
         target = id
-        ui.update { it.copy(channelId = id, lastChannelId = prev, url = null, tuning = true, suspended = false, zapCount = it.zapCount + 1) }
+        ui.update { it.copy(channelId = id, lastChannelId = prev, url = null, tuning = true, suspended = false, zapCount = it.zapCount + 1, freshTune = true) }
         requestTune(id)
     }
 
@@ -213,7 +214,7 @@ class LivePlayerViewModel(
 
     private fun retune() {
         val id = target
-        ui.update { it.copy(tuning = true, suspended = false, url = null, error = null) }
+        ui.update { it.copy(tuning = true, suspended = false, url = null, error = null, freshTune = false) }
         requestTune(id)
     }
 

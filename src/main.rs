@@ -1003,6 +1003,7 @@ fn telemetry(r: &Call) -> V {
             | "Configuration"
             | "ClientLog"
             | "Document"
+            | "Ping"
             | "socket"
             | "" => s,
             _ => "{id}",
@@ -1015,6 +1016,14 @@ fn telemetry(r: &Call) -> V {
         | "Jellyfin Media Player"
         | "Jellyfin Web"
         | "Jellyfin for Android TV"
+        | "Moonfin for Android TV"
+        | "Moonfin for tvOS"
+        | "Moonfin for Android"
+        | "Moonfin for iOS"
+        | "Moonfin for macOS"
+        | "Moonfin for Windows"
+        | "Moonfin for Linux"
+        | "Moonfin for Web"
         | "Findroid"
         | "Streamyfin")
             if k == "Client" =>
@@ -1260,6 +1269,9 @@ async fn dispatch(a: &App, r: &Call) -> Result {
             v["NativePasskeyApple"] = json!(!a.cfg.apple_app_ids.is_empty());
             v["NativePasskeyAndroid"] = json!(!a.cfg.android_apps.is_empty());
             return ok(v);
+        }
+        ("GET" | "POST", ["System", "Ping"]) => {
+            return ok(json!("Jellyfin Server"));
         }
         ("GET", ["Branding", "Configuration"]) => {
             return ok(json!({

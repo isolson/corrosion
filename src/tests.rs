@@ -562,6 +562,7 @@ async fn assets_api_and_telemetry_allowlist() {
         "/ui.js",
         "/detail.js",
         "/System/Info/Public",
+        "/System/Ping",
         "/Branding/Configuration",
         "/Users/Public",
     ] {

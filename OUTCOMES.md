@@ -91,7 +91,7 @@ Defines required outcomes, hard constraints, and automated verification criteria
   - Accept per-user app passwords only at `POST /Users/AuthenticateByName`. Return a native access token without a browser cookie. App passwords never give admin rights; web sign-in still needs a passkey, and users without a passkey need a setup invite. Generated passwords use three groups of three unambiguous lowercase characters (`xxx-xxx-xxx`), match case and hyphens exactly, and store only digests. An imported `"Jellyfin password"` stores the Jellyfin PBKDF2-SHA512 hash, not a plain digest; the user chose this password, so it can be weaker than a generated one.
   - Display app password label, created/last-used timestamps, and active status. Revoking an app password immediately terminates all its sessions and Live TV leases. Report app, device, user, sign-in method, last activity, and current title in `/account/devices` and `/Sessions`.
   - Support `Authorization: MediaBrowser ... Token="..."` API keys for loopback automation.
-  - Support `GET /System/Info/Public`, `GET /Branding/Configuration`, and `GET /Users/Public`.
+  - Support `GET /System/Info/Public`, `GET /System/Ping`, `POST /System/Ping`, `GET /Branding/Configuration`, and `GET /Users/Public`.
 
 ---
 

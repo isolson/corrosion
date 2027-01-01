@@ -9,6 +9,7 @@ fn telemetry_only_names_known_clients() {
         "Jellyfin Media Player",
         "Jellyfin Web",
         "Jellyfin for Android TV",
+        "Moonfin for Android TV",
         "Findroid",
         "Streamyfin",
         "Swiftfin private label",
@@ -262,6 +263,44 @@ async fn android_tv_020_connect_quick_connect_and_auth_dtos() {
         assert!(sys[b].is_boolean(), "SystemInfo missing bool {b}");
     }
     assert!(sys["WebSocketPortNumber"].is_u64());
+
+    // Moonfin 3.2.0 connectivity probe: GET and POST /System/Ping (unauthenticated and authenticated).
+    let moonfin_header = r#"MediaBrowser Client="Moonfin for Android TV", Device="Google TV", DeviceId="gtv-123", Version="3.2.0""#;
+    for method in ["GET", "POST"] {
+        assert_eq!(
+            value(
+                s.public(method, "/System/Ping")
+                    .header("x-emby-authorization", moonfin_header),
+            )
+            .await,
+            json!("Jellyfin Server")
+        );
+    }
+    assert_eq!(
+        value(
+            s.public("GET", "/System/Ping")
+                .header("x-emby-token", token)
+                .header("x-emby-authorization", moonfin_header),
+        )
+        .await,
+        json!("Jellyfin Server")
+    );
+    let mut mh = HeaderMap::new();
+    mh.insert("x-emby-authorization", moonfin_header.parse().unwrap());
+    let ping_log = telemetry(&Call {
+        fields: browser_fields(&mh),
+        method: "GET".into(),
+        path: "/System/Ping".into(),
+        h: mh,
+        body: V::Null,
+        ip: Ipv4Addr::LOCALHOST.into(),
+        sess: "session",
+        q: Map::new(),
+    });
+    assert_eq!(ping_log["route"], "/System/Ping");
+    assert_eq!(ping_log["client"], "Moonfin for Android TV");
+    assert_eq!(ping_log["device"], "other");
+    assert_eq!(ping_log["version"], "3.2.0");
 }
 
 async fn view(s: &Site, kind: &str) -> String {

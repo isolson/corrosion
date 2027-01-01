@@ -730,6 +730,34 @@ async fn serve(
 }
 const ADMIN: &str = "fe33aa1c45244eff8b212fe6dbd319cb";
 
+fn percent_decode(s: &str) -> String {
+    let bytes = s.as_bytes();
+    if !bytes.contains(&b'%') {
+        return s.to_owned();
+    }
+    let hex = |b: u8| match b {
+        b'0'..=b'9' => Some(b - b'0'),
+        b'a'..=b'f' => Some(b - b'a' + 10),
+        b'A'..=b'F' => Some(b - b'A' + 10),
+        _ => None,
+    };
+    let mut out = Vec::with_capacity(bytes.len());
+    let mut i = 0;
+    while i < bytes.len() {
+        if bytes[i] == b'%'
+            && i + 2 < bytes.len()
+            && let (Some(hi), Some(lo)) = (hex(bytes[i + 1]), hex(bytes[i + 2]))
+        {
+            out.push((hi << 4) | lo);
+            i += 3;
+        } else {
+            out.push(bytes[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).unwrap_or_else(|_| s.to_owned())
+}
+
 // Decode only the MediaBrowser scheme. Commas inside quotes belong to the value.
 fn browser_fields(h: &HeaderMap) -> Map<String, String> {
     let mut fields = Map::new();
@@ -778,7 +806,13 @@ fn browser_fields(h: &HeaderMap) -> Map<String, String> {
                 out.push_str(plain.trim());
                 rest = tail;
             }
-            fields.entry(key.trim().to_ascii_lowercase()).or_insert(out);
+            let k = key.trim().to_ascii_lowercase();
+            let val = if k == "token" {
+                out
+            } else {
+                percent_decode(&out)
+            };
+            fields.entry(k).or_insert(val);
         }
     }
     fields
@@ -995,6 +1029,7 @@ fn telemetry(r: &Call) -> V {
             | "ActiveEncodings"
             | "DisplayPreferences"
             | "livetv"
+            | "usersettings"
             | "Capabilities"
             | "Full"
             | "Me"
@@ -1472,6 +1507,24 @@ fn asset(r: &Call, name: &str, file: &str) -> Option<Response> {
     }
     let mime = mime_guess::from_path(file).first_or_octet_stream();
     Some(([("content-type", mime.as_ref())], validators, body).into_response())
+}
+fn display_preferences(id: &str, client: &str) -> V {
+    let mut v = json!({
+        "Id": id,
+        "RememberIndexing": false,
+        "PrimaryImageHeight": 250,
+        "PrimaryImageWidth": 250,
+        "CustomPrefs": {},
+        "ScrollDirection": "Horizontal",
+        "ShowBackdrop": true,
+        "RememberSorting": false,
+        "SortOrder": "Ascending",
+        "ShowSidebar": false
+    });
+    if !client.is_empty() {
+        v["Client"] = json!(client);
+    }
+    v
 }
 fn info() -> V {
     json!({

@@ -309,6 +309,9 @@ fn label(s: &str) -> Result<String> {
 fn source(k: &str, lease: Option<&str>, streams: &[V]) -> V {
     let mut data = json!({
         "Id": k, "Type":"Default","RunTimeTicks":0,"Protocol":"Http","Container":"ts",
+        "IsRemote":false,"ReadAtNativeFramerate":false,"IgnoreDts":false,"IgnoreIndex":false,
+        "GenPtsInput":false,"RequiresLooping":false,"SupportsProbing":true,
+        "TranscodingSubProtocol":"http","HasSegments":false,
         "IsInfiniteStream":true,"SupportsDirectStream":true,"SupportsDirectPlay":true,
         "SupportsTranscoding":false,"RequiresOpening":lease.is_none(),"RequiresClosing":lease.is_some(),
         "OpenToken":lease.map_or_else(||format!("channel.{k}"),|key|format!("lease.{key}")),
@@ -403,7 +406,7 @@ fn playlist(text: impl BufRead, out: &mut Map<String, Channel>, index: usize) ->
         let data = json!({
             "Id": k, "Name": name,"Type": "TvChannel","ServerId":super::info()["Id"],
             "MediaSources":[source(&k,None,&[])], "MediaStreams":[], "ImageTags":{},
-            "UserData":{"Played":false,"IsFavorite":false,"PlaybackPositionTicks":0},
+            "UserData":{"Played":false,"IsFavorite":false,"PlaybackPositionTicks":0,"PlayCount":0,"Key":k,"ItemId":k},
             "PrimaryImageAspectRatio":1.777778,"RunTimeTicks":0,
             "ChannelType": "TV", "MediaType": "Video",
             "Number": number.to_string(), "IsFolder": false,
@@ -1665,7 +1668,10 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
             let found = listings.iter().find(|p| p.id == target).ok_or(MISS)?;
             Ok(Json(found).into_response())
         }
-        ("GET", ["DisplayPreferences", "livetv"]) => ok(json!({"Id":"livetv","CustomPrefs":{}})),
+        ("GET", ["DisplayPreferences", "livetv"]) => {
+            ok(super::display_preferences("livetv", r.get("client")))
+        }
+        ("POST", ["DisplayPreferences", "livetv"]) => empty(),
         ("GET", ["LiveTv", "Status"]) => {
             a.admin(r, uid)?;
             let cat = l.cat.read().unwrap();

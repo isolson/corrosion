@@ -3649,10 +3649,26 @@ impl serde::Serialize for MediaStreamSerialize<'_> {
         let s = self.stream;
         let extra = s.extra.as_deref();
         let is_external = extra.and_then(|e| e.is_external);
+        let is_text_subtitle = extra.and_then(|e| e.is_text_subtitle);
+        let supports_external = is_external == Some(true)
+            || (is_external == Some(false) && is_text_subtitle == Some(true));
         let mut map = serializer.serialize_map(None)?;
         map.serialize_entry("Type", s.kind.as_str())?;
         map.serialize_entry("Index", &self.index)?;
         map.serialize_entry("Codec", &*s.codec)?;
+        map.serialize_entry("IsInterlaced", &false)?;
+        map.serialize_entry(
+            "IsDefault",
+            &extra.and_then(|e| e.is_default).unwrap_or(false),
+        )?;
+        map.serialize_entry(
+            "IsForced",
+            &extra.and_then(|e| e.is_forced).unwrap_or(false),
+        )?;
+        map.serialize_entry("IsHearingImpaired", &false)?;
+        map.serialize_entry("IsExternal", &is_external.unwrap_or(false))?;
+        map.serialize_entry("IsTextSubtitleStream", &is_text_subtitle.unwrap_or(false))?;
+        map.serialize_entry("SupportsExternalStream", &supports_external)?;
         if is_external != Some(true) {
             map.serialize_entry("Width", &s.width)?;
             map.serialize_entry("Height", &s.height)?;
@@ -3668,24 +3684,10 @@ impl serde::Serialize for MediaStreamSerialize<'_> {
             if let Some(v) = e.is_commentary {
                 map.serialize_entry("IsCommentary", &v)?;
             }
-            if let Some(v) = e.is_default {
-                map.serialize_entry("IsDefault", &v)?;
-            }
-            if let Some(v) = e.is_forced {
-                map.serialize_entry("IsForced", &v)?;
-            }
-            if let Some(v) = e.is_external {
-                map.serialize_entry("IsExternal", &v)?;
-            }
-            if let Some(v) = e.is_text_subtitle {
-                map.serialize_entry("IsTextSubtitleStream", &v)?;
-            }
             if s.kind == StreamKind::Subtitle && e.is_external == Some(false) {
                 map.serialize_entry("DisplayTitle", &SubtitleTitle(s))?;
             }
-            if e.is_external == Some(true)
-                || (e.is_external == Some(false) && e.is_text_subtitle == Some(true))
-            {
+            if supports_external {
                 map.serialize_entry("DeliveryMethod", "External")?;
                 map.serialize_entry("DeliveryUrl", &SubtitleUrl(self.item_key, self.index))?;
             }
@@ -3746,9 +3748,17 @@ struct MediaSourceDto<'a> {
     supports_direct_stream: bool,
     supports_transcoding: bool,
     supports_probing: bool,
+    is_remote: bool,
+    read_at_native_framerate: bool,
+    ignore_dts: bool,
+    ignore_index: bool,
+    gen_pts_input: bool,
     is_infinite_stream: bool,
     requires_opening: bool,
     requires_closing: bool,
+    requires_looping: bool,
+    transcoding_sub_protocol: &'static str,
+    has_segments: bool,
     default_audio_stream_index: Option<usize>,
     default_subtitle_stream_index: i32,
     direct_stream_url: DirectStreamUrl<'a>,
@@ -3772,9 +3782,17 @@ impl<'a> MediaSourceDto<'a> {
             supports_direct_stream: true,
             supports_transcoding: false,
             supports_probing: true,
+            is_remote: false,
+            read_at_native_framerate: false,
+            ignore_dts: false,
+            ignore_index: false,
+            gen_pts_input: false,
             is_infinite_stream: false,
             requires_opening: false,
             requires_closing: false,
+            requires_looping: false,
+            transcoding_sub_protocol: "http",
+            has_segments: false,
             default_audio_stream_index: default_audio,
             default_subtitle_stream_index: -1,
             direct_stream_url: DirectStreamUrl(&item.key),
@@ -3925,12 +3943,13 @@ impl serde::Serialize for UserDataOut<'_> {
         use serde::ser::SerializeMap;
         match &self.state {
             None => {
-                let mut map = serializer.serialize_map(Some(5))?;
+                let mut map = serializer.serialize_map(Some(6))?;
                 map.serialize_entry("Played", &false)?;
                 map.serialize_entry("PlaybackPositionTicks", &0u64)?;
                 map.serialize_entry("IsFavorite", &false)?;
                 map.serialize_entry("PlayCount", &0u32)?;
                 map.serialize_entry("Key", self.key)?;
+                map.serialize_entry("ItemId", self.key)?;
                 map.end()
             }
             Some(s) => {
@@ -3943,10 +3962,11 @@ impl serde::Serialize for UserDataOut<'_> {
                             | "LastPlayedDate"
                             | "PlayCount"
                             | "Key"
+                            | "ItemId"
                     )
                 };
                 let extra_count = s.extra.keys().filter(|k| !is_fixed(k)).count();
-                let len = 5 + usize::from(s.last_played.is_some()) + extra_count;
+                let len = 6 + usize::from(s.last_played.is_some()) + extra_count;
                 let mut map = serializer.serialize_map(Some(len))?;
                 map.serialize_entry("Played", &s.played)?;
                 map.serialize_entry("PlaybackPositionTicks", &s.position_ticks)?;
@@ -3961,6 +3981,7 @@ impl serde::Serialize for UserDataOut<'_> {
                 }
                 map.serialize_entry("PlayCount", &u32::from(s.played))?;
                 map.serialize_entry("Key", self.key)?;
+                map.serialize_entry("ItemId", self.key)?;
                 map.end()
             }
         }
@@ -4009,9 +4030,12 @@ impl serde::Serialize for ItemSerialize<'_> {
         map.serialize_entry("Id", &it.key)?;
         if self.include_item_id {
             map.serialize_entry("ItemId", &it.key)?;
+            map.serialize_entry("Artists", &[0u8; 0])?;
         }
         map.serialize_entry("ServerId", server_id())?;
-        map.serialize_entry("ParentId", &*it.parent_id)?;
+        if !it.parent_id.is_empty() {
+            map.serialize_entry("ParentId", &*it.parent_id)?;
+        }
         map.serialize_entry("Type", it.kind())?;
         map.serialize_entry("IsFolder", &it.is_folder())?;
         map.serialize_entry("Overview", &*it.overview)?;
@@ -4055,7 +4079,32 @@ impl serde::Serialize for ItemSerialize<'_> {
             map.serialize_entry("VideoType", "VideoFile")?;
             map.serialize_entry("Container", &*media.container)?;
             if self.include_chapters && !media.chapters.is_empty() {
-                map.serialize_entry("Chapters", &media.chapters)?;
+                struct ChaptersOut<'a>(&'a [Chapter]);
+                impl serde::Serialize for ChaptersOut<'_> {
+                    fn serialize<S: serde::Serializer>(
+                        &self,
+                        serializer: S,
+                    ) -> std::result::Result<S::Ok, S::Error> {
+                        use serde::ser::SerializeSeq;
+                        #[derive(Serialize)]
+                        #[serde(rename_all = "PascalCase")]
+                        struct Row<'a> {
+                            start_position_ticks: u64,
+                            name: Option<&'a str>,
+                            image_date_modified: &'static str,
+                        }
+                        let mut seq = serializer.serialize_seq(Some(self.0.len()))?;
+                        for c in self.0 {
+                            seq.serialize_element(&Row {
+                                start_position_ticks: c.start_ticks,
+                                name: c.name.as_deref(),
+                                image_date_modified: "1970-01-01T00:00:00Z",
+                            })?;
+                        }
+                        seq.end()
+                    }
+                }
+                map.serialize_entry("Chapters", &ChaptersOut(&media.chapters))?;
             }
             map.serialize_entry("IndexNumber", &it.index_number)?;
             map.serialize_entry("ParentIndexNumber", &it.parent_index_number)?;
@@ -4251,6 +4300,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
     );
     if r.method == "GET" {
         match p {
+            ["DisplayPreferences", id] => return ok(display_preferences(id, r.get("client"))),
             ["SyncPlay", "List"] | [.., "SpecialFeatures" | "LocalTrailers"] => {
                 return ok(json!([]));
             }
@@ -4376,7 +4426,10 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 play_session_id: id(),
             });
         }
-        ("POST", ["Sessions", "Capabilities", "Full"]) => return empty(),
+        ("POST", ["DisplayPreferences", _]) => return empty(),
+        ("POST", ["Sessions", "Capabilities"] | ["Sessions", "Capabilities", "Full"]) => {
+            return empty();
+        }
         (
             "POST" | "DELETE",
             [
@@ -5079,6 +5132,7 @@ pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
                 }
                 Err(mut channel) => {
                     channel["ItemId"] = channel["Id"].clone();
+                    channel["Artists"] = json!([]);
                     HintOut::Channel(channel)
                 }
             })

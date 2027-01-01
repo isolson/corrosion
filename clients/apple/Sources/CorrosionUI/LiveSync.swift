@@ -72,7 +72,6 @@ struct LiveSync {
         }
         var sync = LiveSync(freshTune: freshTune)
         var nextSample = 0.0
-        var appliedRate: Float = 1
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
         request.httpMethod = "HEAD"
         let transport = URLSessionTransport()
@@ -80,7 +79,6 @@ struct LiveSync {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled, player.currentItem === item else { return }
             if player.timeControlStatus == .paused, sync.firstPlaying != nil {
-                appliedRate = 1
                 sync = LiveSync()
                 nextSample = 0
             }
@@ -103,12 +101,9 @@ struct LiveSync {
             }
             switch correction {
             case .rate(let rate):
-                if appliedRate != rate {
-                    player.rate = rate
-                    appliedRate = rate
-                }
+                if player.rate != rate { player.rate = rate }
             case .seek(let target):
-                if appliedRate != 1 { player.rate = 1; appliedRate = 1 }
+                if player.rate != 1 { player.rate = 1 }
                 _ = await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             }
         }

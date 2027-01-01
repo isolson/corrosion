@@ -241,7 +241,7 @@ public final class CorrosionClient: Sendable {
     public func presentation(for item: Item, profile: DeviceProfile = .apple, fromStart: Bool = false) async throws -> Presentation {
         let start: Ticks = fromStart ? 0 : item.positionTicks
         let request = PlaybackInfoRequest(deviceProfile: profile, startTimeTicks: start > 0 ? start : nil)
-        let info: PlaybackInfoResponse = try await send("Items/\(item.id)/PlaybackInfo", method: "POST", body: request)
+        let info: PlaybackInfoResponse = try await send("Items/\(item.id)/PlaybackInfo", method: "POST", body: request, retry: true)
         guard info.errorCode == nil, !info.mediaSources.isEmpty else { throw CorrosionError.incompatible }
         let extra = token.map { ["api_key": $0] } ?? [:]
         var variants: [StreamVariant] = []
@@ -361,15 +361,16 @@ public final class CorrosionClient: Sendable {
     }
 
     public func reportStart(_ report: PlaybackReport) async throws {
-        try await sendEmpty("Sessions/Playing", method: "POST", body: report)
+        try await sendEmpty("Sessions/Playing", method: "POST", body: report, retry: true)
     }
 
+    /// Never retried: a late copy would overwrite a newer position, and the next report comes in 15 s.
     public func reportProgress(_ report: PlaybackReport) async throws {
         try await sendEmpty("Sessions/Playing/Progress", method: "POST", body: report)
     }
 
     public func reportStopped(_ report: PlaybackReport) async throws {
-        try await sendEmpty("Sessions/Playing/Stopped", method: "POST", body: report)
+        try await sendEmpty("Sessions/Playing/Stopped", method: "POST", body: report, retry: true)
     }
 
     // MARK: Live TV
@@ -475,8 +476,9 @@ public final class CorrosionClient: Sendable {
         try await send(path, method: "GET", query: query)
     }
 
-    func send<T: Decodable>(_ path: String, method: String, query: [String: String] = [:], body: (some Encodable)? = Optional<Int>.none) async throws -> T {
-        let data = try await raw(path, method: method, query: query, body: body)
+    func send<T: Decodable>(_ path: String, method: String, query: [String: String] = [:], body: (some Encodable)? = Optional<Int>.none,
+                            retry: Bool = false) async throws -> T {
+        let data = try await raw(path, method: method, query: query, body: body, retry: retry)
         do {
             return try Self.decoder.decode(T.self, from: data)
         } catch {
@@ -484,11 +486,13 @@ public final class CorrosionClient: Sendable {
         }
     }
 
-    func sendEmpty(_ path: String, method: String, query: [String: String] = [:], body: (some Encodable)? = Optional<Int>.none) async throws {
-        _ = try await raw(path, method: method, query: query, body: body)
+    func sendEmpty(_ path: String, method: String, query: [String: String] = [:], body: (some Encodable)? = Optional<Int>.none,
+                            retry: Bool = false) async throws {
+        _ = try await raw(path, method: method, query: query, body: body, retry: retry)
     }
 
-    func raw(_ path: String, method: String, query: [String: String], body: (some Encodable)?) async throws -> Data {
+    /// GET and requests marked `retry` go out again after a dropped connection or a 502, 503 or 504.
+    func raw(_ path: String, method: String, query: [String: String], body: (some Encodable)?, retry: Bool) async throws -> Data {
         var request = URLRequest(url: url(path, query: query))
         request.httpMethod = method
         request.setValue(identity.authorizationHeader(token: token), forHTTPHeaderField: "Authorization")
@@ -499,7 +503,7 @@ public final class CorrosionClient: Sendable {
         }
         let (data, response): (Data, HTTPURLResponse)
         do {
-            (data, response) = try await transport.send(request)
+            (data, response) = try await send(request, delays: retry || method == "GET" ? transport.retryDelays : [])
         } catch let error as CorrosionError {
             throw error
         } catch {
@@ -513,5 +517,18 @@ public final class CorrosionClient: Sendable {
         case 429: throw CorrosionError.rateLimited
         default: throw CorrosionError.http(response.statusCode)
         }
+    }
+
+    private func send(_ request: URLRequest, delays: [Duration]) async throws -> (Data, HTTPURLResponse) {
+        for delay in delays {
+            do {
+                let reply = try await transport.send(request)
+                guard TransientFailure.isTransient(status: reply.1.statusCode) else { return reply }
+            } catch {
+                guard TransientFailure.isTransient(request: error) else { throw error }
+            }
+            try await Task.sleep(for: delay)
+        }
+        return try await transport.send(request)
     }
 }

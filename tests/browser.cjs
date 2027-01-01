@@ -610,6 +610,143 @@ async function composeRules({ browser, origin, state }) {
   await context.close();
 }
 
+// ---- brief outages: a title reopens in place after a 503, and a GET repeats ----
+async function outages({ browser, origin, state }) {
+  const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, storageState: state });
+  // Each scenario plays the same title on its own page, so their waits overlap.
+  const open = async (stream, { start = true } = {}) => {
+    const page = await context.newPage();
+    page.setDefaultTimeout(20_000);
+    const at = { mode: stream, asked: 0 };
+    await page.route("**/*", (route) => (route.request().url().startsWith(origin + "/") ? route.fallback() : route.abort()));
+    await page.route(/\/Videos\/[^/]+\/stream/, (route) => {
+      at.asked++;
+      if (at.mode === "down") return route.fulfill({ status: 503 });
+      if (at.mode === "garbage") return route.fulfill({ status: 200, contentType: "video/mp4", body: "not a video" });
+      return route.fallback();
+    });
+    await page.goto(origin);
+    await page.locator("#grid").getByText("Blue", { exact: true }).click();
+    await page.click('[data-ui="detail-play"]');
+    const card = page.locator('[data-ui="player-error"]');
+    const moving = (past = 0) => page.waitForFunction((t) => { const v = document.querySelector("video"); return !v.paused && v.currentTime > t; }, past);
+    // Drops the playing stream and answers where it was.
+    const drop = () => {
+      at.mode = "down";
+      return page.evaluate(() => {
+        // What Chromium does when the connection drops: a network error, then a pause of its own.
+        const v = document.querySelector("video");
+        Object.defineProperty(v, "error", { configurable: true, get: () => ({ code: 2 }) });
+        v.addEventListener("emptied", () => delete v.error, { once: true });
+        v.pause();
+        v.dispatchEvent(new Event("error"));
+        return v.currentTime;
+      });
+    };
+    const press = () => page.evaluate(() => document.querySelector("#player [data-act=toggle]").click());
+    const until = async (n) => { for (let i = 0; i < 400 && at.asked < n; i++) await page.waitForTimeout(25); assert.ok(at.asked >= n, "stream requests: " + at.asked); };
+    if (start) await moving();
+    return { page, at, card, moving, drop, press, until };
+  };
+  const quiet = async ({ page, at }) => {
+    const asked = at.asked;
+    await page.waitForTimeout(1500);
+    assert.equal(at.asked, asked, "the stream reopened by itself");
+  };
+  await Promise.all([
+    // Down before the first frame, then back.
+    (async () => {
+      const s = await open("down", { start: false });
+      await s.until(3);
+      assert.ok(await s.card.isHidden());
+      s.at.mode = "up";
+      await s.moving();
+      assert.ok(await s.card.isHidden());
+      await s.page.close();
+    })(),
+    // Down mid-play: same spot, no card.
+    (async () => {
+      const s = await open("up");
+      const before = await s.drop();
+      await s.page.waitForTimeout(300);
+      s.at.mode = "up";
+      await s.moving(before);
+      assert.ok(await s.card.isHidden());
+      // A pause holds the reconnect until Play.
+      await s.drop();
+      await s.press();
+      await quiet(s);
+      s.at.mode = "up";
+      await s.press();
+      await s.moving(before);
+      // Closing cancels it.
+      await s.drop();
+      await s.page.waitForTimeout(300);
+      await s.page.evaluate(() => document.querySelector("#stop").click());
+      await quiet(s);
+      await s.page.close();
+    })(),
+    // Down for good: a connection message with Retry, which plays once the server is back.
+    (async () => {
+      const s = await open("down", { start: false });
+      await s.card.getByText("Playback stopped").waitFor();
+      assert.match(await s.card.textContent(), /Check the connection/);
+      assert.doesNotMatch(await s.card.textContent(), /cannot direct-play/);
+      const retry = s.card.locator('[data-ui="player-retry"]');
+      assert.ok(await retry.evaluate((b) => b === document.activeElement));
+      s.at.mode = "up";
+      await retry.click();
+      await s.moving();
+      assert.ok(await s.card.isHidden());
+      await s.page.close();
+    })(),
+    // A stall with no error event, as Safari does.
+    (async () => {
+      const s = await open("up");
+      const asked = s.at.asked;
+      await s.page.evaluate(() => {
+        const v = document.querySelector("video");
+        v.loop = true;
+        const stuck = { readyState: 2, paused: false, ended: false, currentTime: 0.1 };
+        const set = () => { for (const k in stuck) delete v[k]; };
+        for (const k in stuck) Object.defineProperty(v, k, { configurable: true, get: () => stuck[k], set });
+      });
+      await s.until(asked + 1);
+      await s.moving();
+      await s.page.close();
+    })(),
+    // A file the browser cannot decode fails at once, with no retries.
+    (async () => {
+      const s = await open("garbage", { start: false });
+      await s.card.getByText(/cannot direct-play/).waitFor({ timeout: 4000 });
+      assert.equal(await s.card.locator('[data-ui="player-retry"]').count(), 0);
+      await quiet(s);
+      await s.page.close();
+    })(),
+    // api(): GETs repeat, POSTs do not unless asked, and the tries are bounded.
+    (async () => {
+      const page = await context.newPage();
+      const asked = {};
+      await page.goto(origin);
+      await page.route("**/outage/*", (route) => {
+        const name = route.request().url().split("/").pop();
+        asked[name] = (asked[name] || 0) + 1;
+        if (name === "blip" && asked[name] === 2) return route.abort("connectionreset");
+        return name === "blip" && asked[name] > 2 ? route.fulfill({ json: { ok: true } }) : route.fulfill({ status: name === "missing" ? 404 : 503 });
+      });
+      const result = await page.evaluate(async () => {
+        const { api } = await import("/api.js");
+        const status = (p) => p.then(() => 200, (e) => e.status);
+        return Promise.all([status(api("/outage/blip")), status(api("/outage/gone")), status(api("/outage/missing")), status(api("/outage/post", "POST", {}))]);
+      });
+      assert.deepEqual(result, [200, 503, 404, 503]);
+      assert.deepEqual(asked, { blip: 3, gone: 4, missing: 1, post: 1 });
+      await page.close();
+    })(),
+  ]);
+  await context.close();
+}
+
 // ---- Subtitles: every Subtitle stream with a DeliveryUrl becomes a track, embedded or sidecar ----
 async function subtitleTracks({ browser, origin, state }) {
   const context = await browser.newContext({ viewport: { width: 1280, height: 800 }, storageState: state });
@@ -2705,9 +2842,11 @@ async function test() {
     // A media error after playback starts reopens the stream at the same spot instead of failing.
     const before = await page.evaluate(() => {
       const v = document.querySelector("video");
+      v.addEventListener("emptied", () => (window.streamReopened = true), { once: true });
       v.dispatchEvent(new Event("error"));
       return v.currentTime;
     });
+    await page.waitForFunction(() => window.streamReopened);
     await page.waitForFunction(
       (t) => document.querySelector("video").currentTime > t,
       before,
@@ -2748,6 +2887,7 @@ async function test() {
     });
     await composeRules({ browser, origin, state: await page.context().storageState() });
     await subtitleTracks({ browser, origin, state: await page.context().storageState() });
+    await outages({ browser, origin, state: await page.context().storageState() });
     await autoplay({ browser, origin, state: await page.context().storageState() });
     await crowdedPickers({ browser, origin, state: await page.context().storageState() });
     await appLink({ browser, origin, state: await page.context().storageState() });

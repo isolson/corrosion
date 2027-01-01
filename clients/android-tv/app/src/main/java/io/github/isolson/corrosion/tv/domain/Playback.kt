@@ -1,11 +1,13 @@
 package io.github.isolson.corrosion.tv.domain
 
 import androidx.compose.runtime.Immutable
+import androidx.media3.common.PlaybackException
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
 import io.github.isolson.corrosion.tv.data.MediaSource
 import io.github.isolson.corrosion.tv.data.PictureOffer
 import io.github.isolson.corrosion.tv.data.Chapter
+import io.github.isolson.corrosion.tv.data.isTransientStatus
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.async
 import kotlinx.coroutines.coroutineScope
@@ -107,6 +109,18 @@ fun isIncompatibleError(errorCode: Int): Boolean =
     errorCode in 4000..4999 || errorCode == 3003 // ERROR_CODE_DECODING_*, PARSING_CONTAINER_UNSUPPORTED
 
 /**
+ * True when the network or a 502, 503 or 504 stopped playback, so the same file can play again.
+ * [httpStatus] is set for a bad HTTP status.
+ */
+fun isTransientError(errorCode: Int, httpStatus: Int?): Boolean = when (errorCode) {
+    PlaybackException.ERROR_CODE_IO_UNSPECIFIED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED,
+    PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_TIMEOUT -> true
+    PlaybackException.ERROR_CODE_IO_BAD_HTTP_STATUS -> httpStatus != null && isTransientStatus(httpStatus)
+    else -> false
+}
+
+/**
  * Detects audio-only or video-only playback on frame 0 when the container has video/audio tracks
  * that ExoPlayer could not decode (`isSupported == false` for every group of that type).
  */
@@ -171,7 +185,7 @@ class Playback(
     }
 
     suspend fun vod(item: Item): PlaybackPlan {
-        val info = api.playbackInfo(item.id, profile)
+        val info = api.playbackInfo(item.id, profile, retry = true)
         if (info.errorCode != null || info.mediaSources.isEmpty()) return PlaybackPlan.Incompatible
         val variants = info.mediaSources.mapIndexedNotNull { idx, source ->
             val directAllowed = when {

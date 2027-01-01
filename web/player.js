@@ -1,4 +1,4 @@
-import { $, api, message } from "./api.js";
+import { $, api, message, transient } from "./api.js";
 import { airingByChannel, askStillWatching, nextEpisode } from "./compose.js";
 import { pref } from "./prefs.js";
 import { channelLogo, channelText, elapsed, h, icon, timeLeft } from "./ui.js";
@@ -9,6 +9,10 @@ const q = (s) => player.querySelector(s);
 const unsupported =
   "This browser cannot direct-play this format. It may need HEVC or DTS support. Try the Apple TV app.";
 const unreachable = "The stream stopped loading. Check the connection and try again.";
+// A lost VOD stream reopens after each of these waits: 12 s in total, enough for a server restart.
+const REOPEN_DELAYS = [1000, 3000, 8000],
+  STALL_SECONDS = 8,
+  STEADY_SECONDS = 60;
 let hls,
   current,
   lease,
@@ -29,6 +33,14 @@ let hls,
   swipe = null,
   started = false,
   reopened = 0,
+  // The VOD stream that stopped: { at } seconds, until it plays again.
+  lost = null,
+  // The viewer wants it to play. `video.paused` is also true before the first play() and after a failed load.
+  wanted = false,
+  tries = 0,
+  reopenTimer,
+  watchTimer,
+  streamUrl,
   playing = null;
 
 
@@ -81,13 +93,12 @@ function deviceProfile() {
 }
 
 // ---- progress reporting ----
-function report(event, ticks = Math.floor(video.currentTime * 1e7)) {
+const position = () => lost?.at ?? video.currentTime;
+function report(event, ticks = Math.floor(position() * 1e7)) {
   if (current) {
     document.dispatchEvent(new CustomEvent("home-stale"));
-    return api("/Sessions/Playing" + event, "POST", {
-      ItemId: current,
-      PositionTicks: ticks,
-    });
+    // Progress never retries: a late copy would overwrite a newer position.
+    return api("/Sessions/Playing" + event, "POST", { ItemId: current, PositionTicks: ticks }, {}, undefined, event !== "/Progress");
   }
 }
 function startReporting() {
@@ -95,9 +106,8 @@ function startReporting() {
   reporting = true;
   timer = setInterval(
     () =>
-      report("/Progress").catch(() =>
-        message("Progress could not be saved.", true),
-      ),
+      // The next report makes up for a brief outage.
+      report("/Progress").catch((err) => transient(err) || message("Progress could not be saved.", true)),
     15000,
   );
 }
@@ -108,7 +118,7 @@ window.addEventListener("pagehide", () => {
       "/Sessions/Playing/Stopped",
       JSON.stringify({
         ItemId: current,
-        PositionTicks: Math.floor(video.currentTime * 1e7),
+        PositionTicks: Math.floor(position() * 1e7),
       }),
     );
 });
@@ -162,21 +172,24 @@ function conceal() {
   else if (video.webkitDisplayingFullscreen) video.webkitExitFullscreen?.();
   if (opener?.isConnected) opener.focus({ preventScroll: true });
 }
-function fail(text) {
+// `retry`: a lost connection, which the viewer can try again.
+function fail(text, retry) {
   delete player.dataset.loading;
   const box = q(".player-error");
   const close = h("button", { class: "btn glass fx", onclick: () => stop() }, icon("x"), "Close");
+  const again = retry && h("button", { class: "btn primary fx", data: { ui: "player-retry" }, onclick: retry }, icon("refresh"), "Retry");
   box.replaceChildren(
-    h("h2", { id: "playerErrorTitle", text: "Can't play this title" }),
+    h("h2", { id: "playerErrorTitle", text: retry ? "Playback stopped" : "Can't play this title" }),
     h("p", { text }),
+    ...(again ? [again] : []),
     close,
   );
   box.setAttribute("aria-labelledby", "playerErrorTitle");
   box.hidden = false;
   player.dataset.error = "";
   player.dataset.chrome = "";
-  // The card is a dialog: focus its only action so Enter and Escape land on it (Tab is trapped below).
-  close.focus({ preventScroll: true });
+  // The card is a dialog: focus its first action so Enter and Escape land on it (Tab is trapped below).
+  (again || close).focus({ preventScroll: true });
 }
 q(".player-error").addEventListener("keydown", (e) => {
   if (e.key !== "Tab") return;
@@ -206,7 +219,11 @@ function teardown({ pop = false, keep = false, zap = false } = {}) {
   hideUpNext();
   playing = null;
   // Stop fetching before the lease closes, or a segment still in flight answers 404.
-  const position = Math.floor(video.currentTime * 1e7);
+  const stoppedAt = Math.floor(position() * 1e7);
+  clearTimeout(reopenTimer);
+  clearInterval(watchTimer);
+  reopenTimer = lost = null;
+  tries = 0;
   hls?.destroy();
   hls = null;
   video.onerror = null;
@@ -217,7 +234,7 @@ function teardown({ pop = false, keep = false, zap = false } = {}) {
   const end = lease
     ? api("/LiveStreams/Close?LiveStreamId=" + lease, "POST")
     : reporting
-      ? report("/Stopped", position)
+      ? report("/Stopped", stoppedAt)
       : null;
   current = lease = null;
   reporting = false;
@@ -306,7 +323,8 @@ export async function play(item, handoff = null, { auto = false } = {}) {
         ? { MediaSources: [{ LiveStreamId: handoff.lease, Path: handoff.path }] }
         : await api("/Items/" + item.Id + "/PlaybackInfo", "POST", {
             DeviceProfile: deviceProfile(),
-          });
+            // A second tune could hold a second lease; asking twice about a file is harmless.
+          }, {}, undefined, !isLive);
     const source = info.MediaSources?.[0];
     if (mine !== token) {
       // Zapped away before this answer came: hand the unused tuner lease back.
@@ -341,8 +359,11 @@ export async function play(item, handoff = null, { auto = false } = {}) {
           }),
         );
       }
-      video.onerror = () => mediaFailed(mine, source.DirectStreamUrl);
-      video.src = source.DirectStreamUrl;
+      streamUrl = source.DirectStreamUrl;
+      wanted = true;
+      video.onerror = () => mediaFailed(mine);
+      watchStream();
+      video.src = streamUrl;
       video.currentTime = (item.UserData?.PlaybackPositionTicks || 0) / 1e7;
       await report("");
       if (mine !== token) return;
@@ -353,8 +374,8 @@ export async function play(item, handoff = null, { auto = false } = {}) {
       await video.play();
     } catch (e) {
       // Safari rejects with AbortError when a seek or pause interrupts the start. The error event
-      // reports real failures.
-      if (e.name === "NotSupportedError") fail(unsupported);
+      // reports real failures, and for a title mediaFailed decides what they mean.
+      if (isLive && e.name === "NotSupportedError") fail(unsupported);
     }
   } catch (err) {
     if (mine !== token) return;
@@ -368,19 +389,80 @@ export async function play(item, handoff = null, { auto = false } = {}) {
   }
 }
 
-// A media error after the first frame is usually a dropped connection: Safari keeps playing from its
-// buffer. Reopen the stream at the same spot, at most once every 10 s, before giving up.
-function mediaFailed(mine, url) {
-  if (mine !== token) return;
-  const code = video.error?.code;
-  if (!started || Date.now() - reopened < 10000)
-    return fail(code === MediaError.MEDIA_ERR_NETWORK ? unreachable : unsupported);
+// A <video> reports a 503 like an unknown format, so ask the server: does it still send this file?
+async function serverDown() {
+  try {
+    const res = await fetch(streamUrl, { headers: { Range: "bytes=0-0" }, signal: AbortSignal.timeout(5000) });
+    res.body?.cancel();
+    return transient(res);
+  } catch {
+    return true;
+  }
+}
+async function mediaFailed(mine) {
+  if (mine !== token || lost?.checking || reopenTimer) return;
+  lost ??= { at: video.currentTime };
+  lost.checking = true;
+  const down = video.error?.code === MediaError.MEDIA_ERR_NETWORK || (await serverDown());
+  if (mine !== token || !lost) return;
+  lost.checking = false;
+  if (down) return streamLost();
+  // The server sends the file. After the first frame this is usually a dropped connection that Safari noticed
+  // late: reopen, at most once every 10 s. Anything else is the format.
+  if (!started || Date.now() - reopened < 10000) return fail(unsupported);
   reopened = Date.now();
-  const at = video.currentTime,
-    paused = video.paused;
-  video.src = url;
-  video.currentTime = at;
-  if (!paused) video.play().catch(() => {});
+  reopen();
+}
+// Reopens after a wait, unless the viewer paused: then Play reopens.
+function streamLost() {
+  lost ??= { at: video.currentTime };
+  if (!wanted) return;
+  if (tries >= REOPEN_DELAYS.length) {
+    video.pause();
+    return fail(unreachable, () => {
+      q(".player-error").hidden = true;
+      delete player.dataset.error;
+      player.focus({ preventScroll: true });
+      tries = 0;
+      wanted = true;
+      reopen();
+    });
+  }
+  player.dataset.loading = "";
+  reopenTimer = setTimeout(() => {
+    reopenTimer = null;
+    if (wanted) reopen();
+  }, REOPEN_DELAYS[tries++]);
+}
+function reopen() {
+  clearTimeout(reopenTimer);
+  reopenTimer = null;
+  player.dataset.loading = "";
+  video.src = streamUrl;
+  video.currentTime = lost.at;
+  if (wanted) video.play().catch(() => {});
+}
+// Safari never reports a dropped connection: it stalls and asks again up to 30 s later. Count a stall with
+// no new data as lost. Steady playback restores the full set of tries.
+function watchStream() {
+  let last = "",
+    stalled = 0,
+    steady = 0;
+  clearInterval(watchTimer);
+  watchTimer = setInterval(() => {
+    const b = video.buffered;
+    const now = video.currentTime + "/" + (b.length ? b.end(b.length - 1) : 0);
+    // A first load may be slow. A reopened one must answer.
+    const idle = reopenTimer || lost?.checking || video.paused || video.ended || video.readyState > 2 || (!lost && !video.readyState);
+    stalled = !idle && now === last ? stalled + 1 : 0;
+    steady = !lost && !video.paused && now !== last ? steady + 1 : 0;
+    last = now;
+    if (steady >= STEADY_SECONDS) tries = 0;
+    if (stalled >= STALL_SECONDS) {
+      stalled = 0;
+      streamLost();
+    }
+  }, 1000);
 }
 
 // Series: resume an episode in progress, else the next unwatched one, else the first.
@@ -454,6 +536,7 @@ for (const e of [
   video.addEventListener(e, paint);
 video.addEventListener("playing", () => {
   started = true;
+  if (!reopenTimer && !lost?.checking) lost = null;
   delete player.dataset.loading;
   wake();
 });
@@ -526,13 +609,23 @@ video.addEventListener("play", () => {
 });
 
 const seek = (s) => {
-  if (!live)
-    video.currentTime = Math.min(
-      Math.max(0, video.currentTime + s),
-      video.duration || Infinity,
-    );
+  if (live) return;
+  const to = Math.min(Math.max(0, position() + s), video.duration || Infinity);
+  if (lost) lost.at = to;
+  video.currentTime = to;
 };
-const toggle = () => (video.paused ? video.play() : video.pause());
+video.addEventListener("play", () => (wanted = true));
+// Chromium pauses the element itself after a network error.
+video.addEventListener("pause", () => video.error || (wanted = false));
+function toggle() {
+  if (!lost) return video.paused ? video.play() : video.pause();
+  wanted = !wanted;
+  if (!wanted) video.pause();
+  else if (!lost.checking) {
+    tries = 0;
+    reopen();
+  }
+}
 function toggleMute() {
   if (video.muted || video.volume === 0) {
     video.muted = false;

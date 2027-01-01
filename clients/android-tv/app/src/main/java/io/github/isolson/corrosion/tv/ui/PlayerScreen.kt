@@ -55,6 +55,7 @@ import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
+import androidx.compose.runtime.rememberCoroutineScope
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.focus.focusRequester
@@ -73,6 +74,7 @@ import androidx.media3.common.PlaybackException
 import androidx.media3.common.Player
 import androidx.media3.common.Tracks
 import androidx.media3.common.util.UnstableApi
+import androidx.media3.datasource.HttpDataSource
 import androidx.media3.ui.PlayerView
 import androidx.tv.material3.Text
 import io.github.isolson.corrosion.tv.data.Item
@@ -87,8 +89,10 @@ import io.github.isolson.corrosion.tv.domain.PlaybackReporter
 import io.github.isolson.corrosion.tv.domain.PlaybackReporter.Companion.TICKS_PER_MS
 import io.github.isolson.corrosion.tv.domain.StillWatching
 import io.github.isolson.corrosion.tv.domain.StreamVariant
+import io.github.isolson.corrosion.tv.domain.VodReconnect
 import io.github.isolson.corrosion.tv.domain.hasUnsupportedRequiredTrack
 import io.github.isolson.corrosion.tv.domain.isIncompatibleError
+import io.github.isolson.corrosion.tv.domain.isTransientError
 import io.github.isolson.corrosion.tv.domain.nextSecondTickDelayMs
 import io.github.isolson.corrosion.tv.domain.nextToPlay
 import kotlinx.coroutines.CancellationException
@@ -109,15 +113,17 @@ private sealed interface PlayerState {
 fun PlayerScreen(nav: Nav, item: Item, startOver: Boolean = false, ticks: Long? = null, autoAdvanced: Boolean = false) {
     var state by remember(item.id) { mutableStateOf<PlayerState>(PlayerState.Loading) }
     var attempt by remember(item.id) { mutableIntStateOf(0) }
+    // Where to start instead of the server's position: a linked time, or where playback stopped.
+    var startAt by remember(item.id) { mutableStateOf(ticks) }
     // Opening a player from the UI counts as an interaction; an autoplay advance does not.
     LaunchedEffect(item.id) { if (!autoAdvanced) nav.graph.stillWatching.interacted() }
     ExitOnStop { nav.back() }
     LaunchedEffect(item.id, attempt) {
         state = PlayerState.Loading
         state = try {
-            // prepare() re-fetches the item, so search hits and retries resume at the server position.
-            when (val plan = nav.graph.playback.prepare(item, startOver = startOver && attempt == 0)) {
-                is PlaybackPlan.Vod -> PlayerState.Ready(if (ticks != null && attempt == 0) plan.copy(startTicks = ticks) else plan)
+            // prepare() re-fetches the item, so search hits resume at the server position.
+            when (val plan = nav.graph.playback.prepare(item, startOver = startOver)) {
+                is PlaybackPlan.Vod -> PlayerState.Ready(startAt?.let { plan.copy(startTicks = it) } ?: plan)
                 PlaybackPlan.Incompatible -> PlayerState.Failed(INCOMPATIBLE, retry = false)
             }
         } catch (e: CancellationException) {
@@ -130,7 +136,8 @@ fun PlayerScreen(nav: Nav, item: Item, startOver: Boolean = false, ticks: Long? 
         when (val s = state) {
             PlayerState.Loading -> Unit // black frame; the request has a timeout, so this never hangs
             is PlayerState.Failed -> ErrorCard(s.message, if (s.retry) ({ attempt++ }) else null) { nav.back() }
-            is PlayerState.Ready -> VodPlayer(nav, item, s.plan) { code ->
+            is PlayerState.Ready -> VodPlayer(nav, item, s.plan) { code, position ->
+                startAt = position
                 state = if (isIncompatibleError(code)) PlayerState.Failed(INCOMPATIBLE, retry = false) else PlayerState.Failed(PLAYBACK_FAILED, retry = true)
             }
         }
@@ -181,7 +188,7 @@ private fun mediaItemFor(url: String, subtitles: List<io.github.isolson.corrosio
 
 @OptIn(UnstableApi::class)
 @Composable
-private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (errorCode: Int) -> Unit) {
+private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (errorCode: Int, ticks: Long) -> Unit) {
     val context = LocalContext.current
     val graph = nav.graph
     val posture = LocalDevicePosture.current
@@ -224,7 +231,17 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
     // Reports run on the app scope so `/Stopped` still sends after this screen is gone.
     fun report(block: suspend PlaybackReporter.() -> Unit) = graph.appScope.launch { reporter.block() }
 
+    val scope = rememberCoroutineScope()
+    val reconnect = remember(player) {
+        VodReconnect(scope, reload = { player.prepare() }, giveUp = {
+            val t = ticks()
+            report { stop(t) }
+            onError(PlaybackException.ERROR_CODE_IO_NETWORK_CONNECTION_FAILED, t)
+        })
+    }
+
     fun switchTo(next: StreamVariant) {
+        reconnect.reset()
         val resumeMs = player.currentPosition.coerceAtLeast(0L)
         val shouldPlay = player.playWhenReady
         activeVariantId = next.id
@@ -281,11 +298,13 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
 
             override fun onIsPlayingChanged(isPlaying: Boolean) {
                 advancing = isPlaying
+                reconnect.playingChanged(isPlaying)
                 positionMs.longValue = player.currentPosition.coerceAtLeast(0L)
             }
 
             override fun onPlayWhenReadyChanged(playWhenReady: Boolean, reason: Int) {
                 isPlaying = playWhenReady
+                reconnect.playWhenReadyChanged(playWhenReady)
                 if (reason == Player.PLAY_WHEN_READY_CHANGE_REASON_USER_REQUEST) graph.stillWatching.interacted()
                 val t = ticks()
                 report { pauseChanged(t, !playWhenReady) }
@@ -310,10 +329,13 @@ private fun VodPlayer(nav: Nav, item: Item, plan: PlaybackPlan.Vod, onError: (er
             }
 
             override fun onPlayerError(error: PlaybackException) {
+                val status = generateSequence<Throwable>(error) { it.cause }
+                    .filterIsInstance<HttpDataSource.InvalidResponseCodeException>().firstOrNull()?.responseCode
+                if (isTransientError(error.errorCode, status)) return reconnect.failed(player.playWhenReady)
                 if (isIncompatibleError(error.errorCode) && trySwitchFallback()) return
                 val t = ticks()
                 report { stop(t) }
-                onError(error.errorCode)
+                onError(error.errorCode, t)
             }
         }
     }

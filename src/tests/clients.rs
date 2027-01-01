@@ -8,6 +8,8 @@ fn telemetry_only_names_known_clients() {
         "Infuse",
         "Jellyfin Media Player",
         "Jellyfin Web",
+        "Jellyfin for Android TV",
+        "Moonfin for Android TV",
         "Findroid",
         "Streamyfin",
         "Swiftfin private label",
@@ -33,6 +35,272 @@ fn telemetry_only_names_known_clients() {
         assert_eq!(event["client"], expected);
         assert_eq!(event["device"], "other");
     }
+}
+
+#[tokio::test]
+async fn android_tv_020_connect_quick_connect_and_auth_dtos() {
+    let s = Site::new(json!({})).await;
+    let auth_header = r#"MediaBrowser Client="Jellyfin for Android TV", Device="Google TV", DeviceId="gtv-123", Version="0.20.3""#;
+
+    // Fresh server setup: GET /System/Info/Public followed by unauthenticated GET /Branding/Configuration.
+    let public_info = value(
+        s.public("GET", "/System/Info/Public")
+            .header("x-emby-authorization", auth_header),
+    )
+    .await;
+    assert_eq!(public_info["StartupWizardCompleted"], true);
+    let branding = value(
+        s.public("GET", "/Branding/Configuration")
+            .header("x-emby-authorization", auth_header),
+    )
+    .await;
+    assert_eq!(
+        branding,
+        json!({
+            "LoginDisclaimer": null,
+            "CustomCss": null,
+            "SplashscreenEnabled": false
+        })
+    );
+
+    // Telemetry records Jellyfin for Android TV and the unredacted routes.
+    let mut h = HeaderMap::new();
+    h.insert("x-emby-authorization", auth_header.parse().unwrap());
+    let fields = browser_fields(&h);
+    for route in ["/Branding/Configuration", "/ClientLog/Document", "/socket"] {
+        let log = telemetry(&Call {
+            fields: fields.clone(),
+            method: "GET".into(),
+            path: route.into(),
+            h: h.clone(),
+            body: V::Null,
+            ip: Ipv4Addr::LOCALHOST.into(),
+            sess: "session",
+            q: Map::new(),
+        });
+        assert_eq!(log["route"], route);
+        assert_eq!(log["client"], "Jellyfin for Android TV");
+        assert_eq!(log["device"], "other");
+        assert_eq!(log["version"], "0.20.3");
+    }
+
+    // QuickConnectResult required non-nullable fields (jellyfin-sdk-kotlin 1.8.12).
+    let check_qc = |v: &V, authenticated: bool| {
+        assert_eq!(v["Authenticated"], authenticated);
+        for key in [
+            "Secret",
+            "Code",
+            "DeviceId",
+            "DeviceName",
+            "AppName",
+            "AppVersion",
+            "DateAdded",
+        ] {
+            assert!(
+                v[key].is_string(),
+                "QuickConnectResult missing string {key}: {v}"
+            );
+        }
+        assert_eq!(v["DeviceId"], "gtv-123");
+        assert_eq!(v["DeviceName"], "Google TV");
+        assert_eq!(v["AppName"], "Jellyfin for Android TV");
+        assert_eq!(v["AppVersion"], "0.20.3");
+        chrono::DateTime::parse_from_rfc3339(v["DateAdded"].as_str().unwrap()).unwrap();
+    };
+    let initiated = value(
+        s.public("POST", "/QuickConnect/Initiate")
+            .header("x-emby-authorization", auth_header),
+    )
+    .await;
+    check_qc(&initiated, false);
+    let polled = value(
+        s.public(
+            "GET",
+            &format!(
+                "/QuickConnect/Connect?Secret={}",
+                initiated["Secret"].as_str().unwrap()
+            ),
+        )
+        .header("x-emby-authorization", auth_header),
+    )
+    .await;
+    check_qc(&polled, false);
+    assert_eq!(polled["DateAdded"], initiated["DateAdded"]);
+
+    // Verify all required non-nullable fields of UserDto, UserConfiguration, UserPolicy,
+    // SessionInfoDto, and PlayerStateInfo across AuthenticateByName, QuickConnect, and /Users/Me.
+    let check_user = |u: &V| {
+        assert!(u["Id"].is_string());
+        for b in [
+            "HasPassword",
+            "HasConfiguredPassword",
+            "HasConfiguredEasyPassword",
+        ] {
+            assert!(u[b].is_boolean(), "UserDto missing bool {b}");
+        }
+        let cfg = &u["Configuration"];
+        for b in [
+            "PlayDefaultAudioTrack",
+            "DisplayMissingEpisodes",
+            "DisplayCollectionsView",
+            "EnableLocalPassword",
+            "HidePlayedInLatest",
+            "RememberAudioSelections",
+            "RememberSubtitleSelections",
+            "EnableNextEpisodeAutoPlay",
+        ] {
+            assert!(cfg[b].is_boolean(), "UserConfiguration missing bool {b}");
+        }
+        for arr in [
+            "GroupedFolders",
+            "OrderedViews",
+            "LatestItemsExcludes",
+            "MyMediaExcludes",
+        ] {
+            assert!(cfg[arr].is_array(), "UserConfiguration missing array {arr}");
+        }
+        assert_eq!(cfg["SubtitleMode"], "Default");
+
+        let pol = &u["Policy"];
+        for b in [
+            "IsAdministrator",
+            "IsHidden",
+            "IsDisabled",
+            "EnableUserPreferenceAccess",
+            "EnableRemoteControlOfOtherUsers",
+            "EnableSharedDeviceControl",
+            "EnableRemoteAccess",
+            "EnableLiveTvManagement",
+            "EnableLiveTvAccess",
+            "EnableMediaPlayback",
+            "EnableAudioPlaybackTranscoding",
+            "EnableVideoPlaybackTranscoding",
+            "EnablePlaybackRemuxing",
+            "ForceRemoteSourceTranscoding",
+            "EnableContentDeletion",
+            "EnableContentDownloading",
+            "EnableSyncTranscoding",
+            "EnableMediaConversion",
+            "EnableAllDevices",
+            "EnableAllChannels",
+            "EnableAllFolders",
+            "EnablePublicSharing",
+        ] {
+            assert!(pol[b].is_boolean(), "UserPolicy missing bool {b}");
+        }
+        for n in [
+            "InvalidLoginAttemptCount",
+            "LoginAttemptsBeforeLockout",
+            "MaxActiveSessions",
+            "RemoteClientBitrateLimit",
+        ] {
+            assert!(pol[n].is_i64(), "UserPolicy missing int {n}");
+        }
+        for s_key in [
+            "AuthenticationProviderId",
+            "PasswordResetProviderId",
+            "SyncPlayAccess",
+        ] {
+            assert!(pol[s_key].is_string(), "UserPolicy missing string {s_key}");
+        }
+    };
+    let check_session = |sess: &V| {
+        assert!(sess["UserId"].is_string());
+        for arr in ["PlayableMediaTypes", "SupportedCommands"] {
+            assert!(sess[arr].is_array(), "SessionInfoDto missing array {arr}");
+        }
+        for dt in ["LastActivityDate", "LastPlaybackCheckIn"] {
+            chrono::DateTime::parse_from_rfc3339(sess[dt].as_str().unwrap()).unwrap();
+        }
+        for b in [
+            "IsActive",
+            "SupportsMediaControl",
+            "SupportsRemoteControl",
+            "HasCustomDeviceName",
+        ] {
+            assert!(sess[b].is_boolean(), "SessionInfoDto missing bool {b}");
+        }
+        let ps = &sess["PlayState"];
+        for b in ["CanSeek", "IsPaused", "IsMuted"] {
+            assert!(ps[b].is_boolean(), "PlayerStateInfo missing bool {b}");
+        }
+        assert_eq!(ps["RepeatMode"], "RepeatNone");
+        assert_eq!(ps["PlaybackOrder"], "Default");
+    };
+
+    let pw = s
+        .post("/account/passwords", json!({"Label":"Google TV"}))
+        .await;
+    let by_name = value(
+        s.public("POST", "/Users/AuthenticateByName")
+            .header("x-emby-authorization", auth_header)
+            .json(&json!({"Username":"admin","Pw":pw["Password"]})),
+    )
+    .await;
+    check_user(&by_name["User"]);
+    check_session(&by_name["SessionInfo"]);
+
+    let token = by_name["AccessToken"].as_str().unwrap();
+    let me = value(
+        s.public("GET", "/Users/Me")
+            .header("x-emby-token", token)
+            .header("x-emby-authorization", auth_header),
+    )
+    .await;
+    check_user(&me);
+
+    let sys = value(
+        s.public("GET", "/System/Info")
+            .header("x-emby-token", token)
+            .header("x-emby-authorization", auth_header),
+    )
+    .await;
+    for b in [
+        "HasPendingRestart",
+        "IsShuttingDown",
+        "SupportsLibraryMonitor",
+    ] {
+        assert!(sys[b].is_boolean(), "SystemInfo missing bool {b}");
+    }
+    assert!(sys["WebSocketPortNumber"].is_u64());
+
+    // Moonfin 3.2.0 connectivity probe: GET and POST /System/Ping (unauthenticated and authenticated).
+    let moonfin_header = r#"MediaBrowser Client="Moonfin for Android TV", Device="Google TV", DeviceId="gtv-123", Version="3.2.0""#;
+    for method in ["GET", "POST"] {
+        assert_eq!(
+            value(
+                s.public(method, "/System/Ping")
+                    .header("x-emby-authorization", moonfin_header),
+            )
+            .await,
+            json!("Jellyfin Server")
+        );
+    }
+    assert_eq!(
+        value(
+            s.public("GET", "/System/Ping")
+                .header("x-emby-token", token)
+                .header("x-emby-authorization", moonfin_header),
+        )
+        .await,
+        json!("Jellyfin Server")
+    );
+    let mut mh = HeaderMap::new();
+    mh.insert("x-emby-authorization", moonfin_header.parse().unwrap());
+    let ping_log = telemetry(&Call {
+        fields: browser_fields(&mh),
+        method: "GET".into(),
+        path: "/System/Ping".into(),
+        h: mh,
+        body: V::Null,
+        ip: Ipv4Addr::LOCALHOST.into(),
+        sess: "session",
+        q: Map::new(),
+    });
+    assert_eq!(ping_log["route"], "/System/Ping");
+    assert_eq!(ping_log["client"], "Moonfin for Android TV");
+    assert_eq!(ping_log["device"], "other");
+    assert_eq!(ping_log["version"], "3.2.0");
 }
 
 async fn view(s: &Site, kind: &str) -> String {

@@ -62,23 +62,69 @@ impl User {
         self.cap.is_none() && !self.deny_live_tv && !self.live_blocked
     }
     pub fn public(&self, a: &App, k: &str) -> V {
+        let configuration = json!({
+            "PlayDefaultAudioTrack": true,
+            "SubtitleMode": "Default",
+            "DisplayMissingEpisodes": false,
+            "DisplayCollectionsView": false,
+            "EnableLocalPassword": false,
+            "HidePlayedInLatest": true,
+            "RememberAudioSelections": true,
+            "RememberSubtitleSelections": true,
+            "EnableNextEpisodeAutoPlay": true,
+            "OrderedViews": [],
+            "MyMediaExcludes": [],
+            "GroupedFolders": [],
+            "LatestItemsExcludes": []
+        });
+        let policy = json!({
+            "IsAdministrator": self.is_admin(k),
+            "IsUserManager": self.manager && !self.is_admin(k),
+            "LiveOnly": a.cfg.live_only(),
+            "LiveTvBlocked": self.live_blocked,
+            "IsDisabled": false,
+            "IsHidden": false,
+            "EnableUserPreferenceAccess": true,
+            "EnableRemoteControlOfOtherUsers": false,
+            "EnableSharedDeviceControl": false,
+            "EnableRemoteAccess": true,
+            "EnableLiveTvManagement": false,
+            "EnableLiveTvAccess": a.live_enabled() && self.live_access(),
+            "EnableMediaPlayback": true,
+            "EnableAudioPlaybackTranscoding": false,
+            "EnableVideoPlaybackTranscoding": false,
+            "EnablePlaybackRemuxing": false,
+            "ForceRemoteSourceTranscoding": false,
+            "EnableContentDeletion": false,
+            "EnableContentDownloading": false,
+            "EnableSyncTranscoding": false,
+            "EnableMediaConversion": false,
+            "EnableAllFolders": true,
+            "EnableAllDevices": true,
+            "EnableAllChannels": true,
+            "EnabledFolders": [],
+            "EnabledDevices": [],
+            "EnabledChannels": [],
+            "BlockedTags": [],
+            "InvalidLoginAttemptCount": 0,
+            "LoginAttemptsBeforeLockout": -1,
+            "MaxActiveSessions": 0,
+            "EnablePublicSharing": false,
+            "RemoteClientBitrateLimit": 0,
+            "AuthenticationProviderId": "Jellyfin.Server.Implementations.Users.DefaultAuthenticationProvider",
+            "PasswordResetProviderId": "Jellyfin.Server.Implementations.Users.DefaultPasswordResetProvider",
+            "SyncPlayAccess": "None",
+            "MaxParentalRatingScore": self.cap
+        });
         json!({
-            "Id": k, "Name": self.name, "ServerId": info()["Id"],
-            "HasPassword": true, "HasConfiguredPassword": true, "HasConfiguredEasyPassword": false,
-            "Configuration": {
-                "PlayDefaultAudioTrack":true, "SubtitleMode":"Default", "EnableNextEpisodeAutoPlay":true,
-                "OrderedViews":[], "MyMediaExcludes":[], "GroupedFolders":[], "LatestItemsExcludes":[]
-            },
-            "Policy": {
-                "IsAdministrator": self.is_admin(k),
-                "IsUserManager": self.manager && !self.is_admin(k),
-                "LiveOnly":a.cfg.live_only(), "LiveTvBlocked": self.live_blocked, "IsDisabled":false, "IsHidden":false,
-                "EnableAllFolders":true, "EnableAllDevices":true, "EnableAllChannels":true,
-                "EnabledFolders":[], "EnabledDevices":[], "EnabledChannels":[], "BlockedTags":[],
-                "EnableLiveTvAccess":a.live_enabled() && self.live_access(), "EnableMediaPlayback":true,
-                "EnableVideoPlaybackTranscoding":false, "EnableAudioPlaybackTranscoding":false,
-                "EnablePlaybackRemuxing":false, "MaxParentalRatingScore": self.cap
-            }
+            "Id": k,
+            "Name": self.name,
+            "ServerId": info()["Id"],
+            "HasPassword": true,
+            "HasConfiguredPassword": true,
+            "HasConfiguredEasyPassword": false,
+            "Configuration": configuration,
+            "Policy": policy
         })
     }
 }
@@ -479,11 +525,27 @@ fn prefix(ip: IpAddr) -> IpAddr {
 const PENDING: usize = 8;
 struct Pairing {
     client: Client,
+    device_id: String,
     ip: IpAddr,
+    added: chrono::DateTime<chrono::Utc>,
     expires: chrono::DateTime<chrono::Utc>,
     created: Instant,
     code: String,
     user: Option<String>,
+}
+impl Pairing {
+    fn result(&self, secret: &str) -> V {
+        json!({
+            "Authenticated": self.user.is_some(),
+            "Secret": secret,
+            "Code": self.code,
+            "DeviceId": self.device_id,
+            "DeviceName": self.client.device_name,
+            "AppName": self.client.app_name,
+            "AppVersion": self.client.version,
+            "DateAdded": self.added.to_rfc3339()
+        })
+    }
 }
 #[derive(Default)]
 struct QuickConnect {
@@ -520,20 +582,24 @@ impl QuickConnect {
             }
         };
         let secret = id();
-        self.pending.insert(
-            secret.clone(),
-            Pairing {
-                client: Client::native(r).defaults("Jellyfin", "TV"),
-                ip,
-                expires: chrono::Utc::now() + chrono::Duration::minutes(5),
-                created: Instant::now(),
-                code: code.clone(),
-                user: None,
-            },
-        );
-        ok(
-            json!({"Secret":secret,"Code":code,"Authenticated":false,"DateAdded":chrono::Utc::now().to_rfc3339()}),
-        )
+        let now = chrono::Utc::now();
+        let device_id = match r.field("DeviceId") {
+            "" => secret.clone(),
+            id => id.to_owned(),
+        };
+        let pairing = Pairing {
+            client: Client::native(r).defaults("Jellyfin", "TV"),
+            device_id,
+            ip,
+            added: now,
+            expires: now + chrono::Duration::minutes(5),
+            created: Instant::now(),
+            code,
+            user: None,
+        };
+        let reply = pairing.result(&secret);
+        self.pending.insert(secret, pairing);
+        ok(reply)
     }
     fn preview(&mut self, caller: &str, code: &str) -> Result {
         self.purge();
@@ -908,8 +974,9 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
         ("GET", ["QuickConnect", "Connect"]) => {
             let mut qc = auth.quick.lock().unwrap();
             qc.purge();
-            let p = qc.pending.get(r.get("secret")).ok_or(MISS)?;
-            ok(json!({"Secret":r.get("secret"),"Code":p.code,"Authenticated":p.user.is_some()}))
+            let secret = r.get("secret");
+            let p = qc.pending.get(secret).ok_or(MISS)?;
+            ok(p.result(secret))
         }
         // Approval grants a TV session, so only a browser session may approve.
         ("POST", ["QuickConnect", "Authorize"]) => {

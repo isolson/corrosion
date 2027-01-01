@@ -859,10 +859,16 @@ impl Call {
                 self.field(k).to_string()
             }
         };
+        let now = chrono::Utc::now().to_rfc3339();
         json!({"Id":session,"UserId":uid,"ServerId":info()["Id"],
             "Client":field("Client","Corrosion".into()),"DeviceId":field("DeviceId",session.clone()),
             "DeviceName":field("Device","Browser".into()),"ApplicationVersion":self.field("Version"),
-            "PlayState":{"PositionTicks":0,"IsPaused":false,"IsMuted":false},"NowPlayingItem":null})
+            "PlayableMediaTypes":[],"LastActivityDate":now,"LastPlaybackCheckIn":now,
+            "IsActive":true,"SupportsMediaControl":false,"SupportsRemoteControl":false,
+            "HasCustomDeviceName":false,"SupportedCommands":[],
+            "PlayState":{"PositionTicks":0,"CanSeek":false,"IsPaused":false,"IsMuted":false,
+                "RepeatMode":"RepeatNone","PlaybackOrder":"Default"},
+            "NowPlayingItem":null})
     }
     fn token(&self) -> &str {
         [
@@ -993,6 +999,12 @@ fn telemetry(r: &Call) -> V {
             | "Full"
             | "Me"
             | "Enabled"
+            | "Branding"
+            | "Configuration"
+            | "ClientLog"
+            | "Document"
+            | "Ping"
+            | "socket"
             | "" => s,
             _ => "{id}",
         })
@@ -1003,6 +1015,15 @@ fn telemetry(r: &Call) -> V {
         | "Infuse"
         | "Jellyfin Media Player"
         | "Jellyfin Web"
+        | "Jellyfin for Android TV"
+        | "Moonfin for Android TV"
+        | "Moonfin for tvOS"
+        | "Moonfin for Android"
+        | "Moonfin for iOS"
+        | "Moonfin for macOS"
+        | "Moonfin for Windows"
+        | "Moonfin for Linux"
+        | "Moonfin for Web"
         | "Findroid"
         | "Streamyfin")
             if k == "Client" =>
@@ -1249,6 +1270,16 @@ async fn dispatch(a: &App, r: &Call) -> Result {
             v["NativePasskeyAndroid"] = json!(!a.cfg.android_apps.is_empty());
             return ok(v);
         }
+        ("GET" | "POST", ["System", "Ping"]) => {
+            return ok(json!("Jellyfin Server"));
+        }
+        ("GET", ["Branding", "Configuration"]) => {
+            return ok(json!({
+                "LoginDisclaimer": null,
+                "CustomCss": null,
+                "SplashscreenEnabled": false
+            }));
+        }
         ("GET", [".well-known", "apple-app-site-association"]) => {
             if a.cfg.apple_app_ids.is_empty() {
                 return Err(MISS);
@@ -1361,7 +1392,14 @@ async fn dispatch(a: &App, r: &Call) -> Result {
         return Err(DENY);
     }
     match (method, p) {
-        ("GET", ["System", "Info"]) => ok(info()),
+        ("GET", ["System", "Info"]) => {
+            let mut v = info();
+            v["HasPendingRestart"] = json!(false);
+            v["IsShuttingDown"] = json!(false);
+            v["SupportsLibraryMonitor"] = json!(false);
+            v["WebSocketPortNumber"] = json!(8096);
+            ok(v)
+        }
         ("GET", ["Users", _]) => ok(a
             .db
             .lock()

@@ -562,6 +562,7 @@ async fn assets_api_and_telemetry_allowlist() {
         "/ui.js",
         "/detail.js",
         "/System/Info/Public",
+        "/Branding/Configuration",
         "/Users/Public",
     ] {
         expect(s.public("GET", path), 200).await;

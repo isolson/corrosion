@@ -91,14 +91,14 @@ Defines required outcomes, hard constraints, and automated verification criteria
   - Accept per-user app passwords only at `POST /Users/AuthenticateByName`. Return a native access token without a browser cookie. App passwords never give admin rights; web sign-in still needs a passkey, and users without a passkey need a setup invite. Generated passwords use three groups of three unambiguous lowercase characters (`xxx-xxx-xxx`), match case and hyphens exactly, and store only digests. An imported `"Jellyfin password"` stores the Jellyfin PBKDF2-SHA512 hash, not a plain digest; the user chose this password, so it can be weaker than a generated one.
   - Display app password label, created/last-used timestamps, and active status. Revoking an app password immediately terminates all its sessions and Live TV leases. Report app, device, user, sign-in method, last activity, and current title in `/account/devices` and `/Sessions`.
   - Support `Authorization: MediaBrowser ... Token="..."` API keys for loopback automation.
-  - Support `GET /System/Info/Public` and `GET /Users/Public`.
+  - Support `GET /System/Info/Public`, `GET /Branding/Configuration`, and `GET /Users/Public`.
 
 ---
 
 ## 4. Observability, deployment, and verification
 
 - Provide a read-only, strictly redacted local Jellyfin evaluation script (`scripts/audit.py`) covering snapshot schema detection (10.11+ unified vs 10.10 split), WAL refusal, 30-day VOD/Live playback, device/permission/rating/path-match and `MediaStreamInfos` summaries, fail-closed FFmpeg log categorization (VOD vs Live TV), and fast strided per-root `ffprobe` media summaries — verified offline with synthetic fixtures and redaction canaries (`scripts/test_audit.py`).
-- Emit structured, sanitized request telemetry (normalized route, allowlisted client app/device/version including `Swiftfin`, `Infuse`, `Jellyfin Media Player`, `Jellyfin Web`, `Findroid`, `Streamyfin` and first-party/household clients, status, bytes, latency, direct-play rejection reason) with tokens, passwords, API keys, and provider URLs strictly redacted.
+- Emit structured, sanitized request telemetry (normalized route, allowlisted client app/device/version including `Swiftfin`, `Infuse`, `Jellyfin Media Player`, `Jellyfin Web`, `Jellyfin for Android TV`, `Findroid`, `Streamyfin` and first-party/household clients, status, bytes, latency, direct-play rejection reason) with tokens, passwords, API keys, and provider URLs strictly redacted.
 - Build static Linux `x86_64-unknown-linux-musl` binary for deployment behind reverse proxy (e.g., nginx/Caddy on Debian 12). Handle `SIGTERM`/`SIGINT` cleanly by closing active Live TV streams, draining in-flight HTTP requests (bounded to 5 seconds), and flushing buffered watch progress to `state.json` before exiting.
 - Maintain offline automated test coverage for every capability:
   - VOD indexing, `.nfo`/artwork/subtitles, byte-range streaming, watch state, parental caps, `jellyfin.db` import.

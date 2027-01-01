@@ -19,9 +19,9 @@ pub(super) enum Kind {
 #[derive(Default, Clone, Serialize, Deserialize)]
 #[serde(default)]
 pub(super) struct Client {
-    app_name: String,
-    device_name: String,
-    version: String,
+    pub(super) app_name: String,
+    pub(super) device_name: String,
+    pub(super) version: String,
 }
 fn short(s: &str) -> String {
     s.trim().chars().take(80).collect()
@@ -209,7 +209,10 @@ impl Device {
         session["DeviceName"] = json!(self.client.device_name);
         session["ApplicationVersion"] = json!(self.client.version);
         session["UserName"] = json!(user.name);
-        session["LastActivityDate"] = json!(self.last_used_at);
+        if let Some(last) = self.last_used_at {
+            session["LastActivityDate"] = json!(last);
+            session["LastPlaybackCheckIn"] = json!(last);
+        }
         session
             .as_object_mut()
             .unwrap()

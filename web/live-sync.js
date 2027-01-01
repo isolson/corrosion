@@ -1,6 +1,8 @@
 // Map a short playlist HEAD round trip to performance.now(), never the device clock.
-export function liveClock() {
-  let offset, sampled = -Infinity, sought = -Infinity;
+export function liveClock(freshTune = false) {
+  let startupUntil;
+  let offset, sampled = -Infinity, canSeek = true;
+  let rate = 1, started = 0, suspended = false;
   return {
     sample(date, sent, received) {
       if (!Number.isFinite(date) || date <= 0 || received - sent > 250) return;
@@ -8,27 +10,48 @@ export function liveClock() {
       offset = date - sampled;
     },
     adjust(video, date, now) {
-      let rate = 1;
+      if (!video.paused && video.readyState >= 3 && startupUntil === undefined) startupUntil = now + 10000;
+      if (video.paused) {
+        if (startupUntil !== undefined) freshTune = false;
+        startupUntil = undefined;
+        canSeek = true;
+        suspended = false;
+      }
+      let next = 1;
       if (Number.isFinite(date) && now - sampled < 16000 && !video.paused && !video.seeking && video.readyState >= 3) {
         const error = now + offset - date;
         const target = video.currentTime + error / 1000;
         const r = video.seekable, i = r.length - 1;
         if (i >= 0 && target >= r.start(i) && target < r.end(i)) {
-          if (Math.abs(error) > 750) {
-            if (now - sought > 15000) {
-              sought = now;
-              video.currentTime = target;
+          const gap = Math.abs(error);
+          if (gap <= 15) suspended = false;
+          const threshold = freshTune && now < startupUntil ? 120 : 750;
+          freshTune = false;
+          const align = canSeek && now < startupUntil && gap > threshold;
+          canSeek = false;
+          if (align) {
+            video.currentTime = target;
+          } else if (!suspended && gap > 15) {
+            // Once aligned, ignore clock noise. Stop chasing a target that never converges.
+            const direction = error > 0 ? 1.005 : 0.995;
+            if (rate === 1 && gap > 50) {
+              started = now;
+              next = direction;
+            } else if (rate === direction) {
+              if (now - started >= 160000) suspended = true;
+              else next = direction;
             }
-          } else if (Math.abs(error) > 15) rate = error > 0 ? 1.02 : 0.98;
+          }
         }
       }
-      if (video.playbackRate !== rate) video.playbackRate = rate;
+      if (rate !== next) video.playbackRate = next;
+      rate = next;
     },
   };
 }
 
 export function followLive(video, hls, path) {
-  const clock = liveClock();
+  const clock = liveClock(true);
   let next = 0, pending;
   const timer = setInterval(() => {
     const now = performance.now();
@@ -40,7 +63,9 @@ export function followLive(video, hls, path) {
     const timeout = setTimeout(() => pending.abort(), 2000);
     fetch(path, { method: "HEAD", cache: "no-store", signal: pending.signal })
       .then((res) => {
-        if (res.ok) clock.sample(Number(res.headers.get("X-Corrosion-Playout-Ms")), now, performance.now());
+        const value = res.ok && Number(res.headers.get("X-Corrosion-Playout-Ms"));
+        if (value) clock.sample(value, now, performance.now());
+        else next = now + 2000;
       })
       .catch(() => {}) // Timing is optional. Media errors belong to the player.
       .finally(() => {

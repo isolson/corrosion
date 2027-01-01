@@ -43,21 +43,42 @@ class PlaybackTest {
 
     private fun playback() = Playback(server.api(), DeviceProfile.build())
 
+    @Test fun onlyFreshTunesJumpHalfASecond() {
+        val sync = LiveSync(freshTune = true)
+        sync.sample(105_000, 0, 0)
+        assertEquals(5_000L, sync.correction(0, 100_000, 4_500, 10_000).seek)
+        assertNull(sync.correction(1000, 100_000, 4_500, 10_000).seek)
+        val late = LiveSync(freshTune = true)
+        late.correction(0, 100_000, 4_500, 10_000)
+        late.sample(105_000, 11_000, 11_000)
+        assertNull(late.correction(11_000, 100_000, 4_500, 10_000).seek)
+    }
+
     @Test fun sharedClockCatchesUpAndBoundsSeeks() {
         val sync = LiveSync()
-        var position = 4500L
-        for (ms in 0L until 30_000L step 500L) {
+        var position = 4500.0
+        for (ms in 0L until 120_000L step 500L) {
             if (ms % 8000 == 0L) sync.sample(105_000 + ms, ms - 10, ms + 10)
-            val change = sync.correction(ms, 100_000, position, 60_000)
+            val change = sync.correction(ms, 100_000, position.toLong(), 200_000)
             assertNull(change.seek)
-            position += (change.speed * 500).toLong()
+            assertTrue(change.speed in 0.995f..1.005f)
+            position += change.speed * 500
         }
-        assertTrue(kotlin.math.abs(position - 35_000) <= 15)
-        assertNull(sync.correction(30_000, 100_000, 30_000, 32_000).seek)
-        assertEquals(35_000L, sync.correction(30_000, 100_000, 30_000, 60_000).seek)
-        assertNull(sync.correction(30_500, 100_000, 30_000, 60_000).seek)
-        sync.sample(150_000, 49_000, 50_000)
-        assertNull(sync.correction(50_000, 100_000, 30_000, 60_000).seek)
+        assertTrue(kotlin.math.abs(position - 125_000) <= 16)
+        assertNull(sync.correction(120_000, 100_000, 120_000, 122_000).seek)
+        assertNull(sync.correction(120_000, 100_000, 120_000, 200_000).seek)
+        sync.sample(245_000, 140_000, 140_000)
+        assertNull(sync.correction(140_000, 100_000, 140_000, 200_000).seek)
+    }
+
+    @Test fun sharedClockIgnoresNoiseAndStopsUnproductiveCorrection() {
+        val sync = LiveSync()
+        for (ms in 0L..200_000L step 1000L) {
+            sync.sample(105_000, ms, ms)
+            val position = if (ms < 10_000) (if (ms % 2000 == 0L) 4960L else 5040L) else 4500L
+            val expected = if (ms in 10_000L until 170_000L) 1.005f else 1f
+            assertEquals(expected, sync.correction(ms, 100_000, position, 10_000).speed)
+        }
     }
 
     @Test fun noCompatibleStreamMapsToIncompatible() = runBlocking {

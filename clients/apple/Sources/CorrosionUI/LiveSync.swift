@@ -6,7 +6,15 @@ import Foundation
 /// Advance it locally with a monotonic clock, independent of the device's wall clock.
 struct LiveSync {
     private var anchor: (date: Date, time: TimeInterval)?
-    private var lastSeek = -Double.infinity
+    private var initialThreshold: Double?
+    private var firstPlaying: TimeInterval?
+
+    init(freshTune: Bool = false) {
+        initialThreshold = freshTune ? 0.12 : 0.75
+    }
+    private var rate: Float = 1
+    private var started = 0.0
+    private var suspended = false
 
     static func playlist(_ url: URL) -> URL? {
         guard url.lastPathComponent == "live.m3u8",
@@ -26,35 +34,57 @@ struct LiveSync {
     }
 
     mutating func correction(now: TimeInterval, date: Date?, position: Double, range: Range<Double>) -> Correction {
+        if firstPlaying == nil { firstPlaying = now }
+        let previous = rate
+        rate = 1
         guard let date, let anchor, now - anchor.time < 16 else { return .rate(1) }
         let error = anchor.date.timeIntervalSince(date) + (now - anchor.time)
         let target = position + error
-        guard range.contains(target), abs(error) > 0.015 else { return .rate(1) }
-        if abs(error) > 0.75 {
-            guard now - lastSeek > 15 else { return .rate(1) }
-            lastSeek = now
+        guard range.contains(target) else { return .rate(1) }
+        let gap = abs(error)
+        // Only the first usable target can move the playhead, even if it was already aligned.
+        let threshold = initialThreshold
+        initialThreshold = nil
+        if let threshold, let firstPlaying, now - firstPlaying < 10, gap > threshold {
             return .seek(target)
         }
-        return .rate(error > 0 ? 1.02 : 0.98)
+        if gap <= 0.015 { suspended = false; return .rate(1) }
+        // Start outside the jitter band and settle at normal speed without reversing.
+        guard !suspended else { return .rate(1) }
+        let direction: Float = error > 0 ? 1.005 : 0.995
+        if previous == 1, gap > 0.05 {
+            started = now
+            rate = direction
+        } else if previous == direction {
+            if now - started >= 160 { suspended = true } else { rate = direction }
+        }
+        return .rate(rate)
     }
 
     @MainActor
-    static func follow(_ player: AVPlayer, item: AVPlayerItem, url: URL) async {
+    static func follow(_ player: AVPlayer, item: AVPlayerItem, url: URL, freshTune: Bool) async {
         let origin = ContinuousClock.now
         func elapsed() -> TimeInterval {
             let duration = origin.duration(to: .now).components
             return Double(duration.seconds) + Double(duration.attoseconds) / 1e18
         }
-        var sync = LiveSync()
+        var sync = LiveSync(freshTune: freshTune)
         var nextSample = 0.0
+        var appliedRate: Float = 1
         var request = URLRequest(url: url, cachePolicy: .reloadIgnoringLocalCacheData, timeoutInterval: 2)
         request.httpMethod = "HEAD"
         let transport = URLSessionTransport()
         while !Task.isCancelled && player.currentItem === item {
             try? await Task.sleep(for: .milliseconds(500))
             guard !Task.isCancelled, player.currentItem === item else { return }
+            if player.timeControlStatus == .paused, sync.firstPlaying != nil {
+                appliedRate = 1
+                sync = LiveSync()
+                nextSample = 0
+            }
             guard player.timeControlStatus == .playing else { continue }
             let sent = elapsed()
+            if sync.firstPlaying == nil { sync.firstPlaying = sent }
             if sent >= nextSample, item.currentDate() != nil {
                 let response = try? await transport.send(request).1
                 guard !Task.isCancelled, player.currentItem === item else { return }
@@ -71,9 +101,12 @@ struct LiveSync {
             }
             switch correction {
             case .rate(let rate):
-                if player.rate != rate { player.rate = rate }
+                if appliedRate != rate {
+                    player.rate = rate
+                    appliedRate = rate
+                }
             case .seek(let target):
-                if player.rate != 1 { player.rate = 1 }
+                if appliedRate != 1 { player.rate = 1; appliedRate = 1 }
                 _ = await player.seek(to: CMTime(seconds: target, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero)
             }
         }

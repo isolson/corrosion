@@ -238,9 +238,9 @@ fun LivePlayerScreen(nav: Nav, channelId: String, handed: LiveTune? = null) {
             player.prepare()
         }
     }
-    LaunchedEffect(player, ui.url) {
+    LaunchedEffect(player, ui.url, ui.tuneCount) {
         val url = ui.url ?: return@LaunchedEffect
-        if (url.endsWith("&LiveSync=1")) followLive(player, graph.api, url)
+        if (url.endsWith("&LiveSync=1")) followLive(player, graph.api, url, ui.freshTune)
     }
     // Media3 updates metadata in place for an unchanged HLS source.
     LaunchedEffect(metadata, player) {

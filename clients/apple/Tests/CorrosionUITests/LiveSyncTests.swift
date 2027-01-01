@@ -3,10 +3,25 @@ import Testing
 @testable import CorrosionUI
 
 @Suite struct LiveSyncTests {
+    @Test func onlyFreshTunesJumpHalfASecond() {
+        let date = Date(timeIntervalSince1970: 4.5)
+        for fresh in [true, false] {
+            var sync = LiveSync(freshTune: fresh)
+            sync.sample(milliseconds: 5000, sent: 0, received: 0)
+            let first = sync.correction(now: 0, date: date, position: 4.5, range: 0..<10)
+            #expect(first == (fresh ? .seek(5) : .rate(1.005)))
+            #expect(sync.correction(now: 1, date: date, position: 4.5, range: 0..<10) == .rate(1.005))
+        }
+        var late = LiveSync(freshTune: true)
+        _ = late.correction(now: 0, date: nil, position: 0, range: 0..<10)
+        late.sample(milliseconds: 5000, sent: 11, received: 11)
+        #expect(late.correction(now: 11, date: date, position: 4.5, range: 0..<10) == .rate(1.005))
+    }
+
     @Test func twoClocksConverge() {
         var players = [LiveSync(), LiveSync()]
         var positions = [4.75, 5.25]
-        for tick in 0...30 {
+        for tick in 0...120 {
             let t = Double(tick) / 2
             for i in players.indices {
                 let now = t + Double(i * 90)
@@ -14,12 +29,29 @@ import Testing
                     players[i].sample(milliseconds: 5000 + Int64(t * 1000), sent: now - 0.01, received: now + 0.01)
                 }
                 let date = Date(timeIntervalSince1970: positions[i])
-                let result = players[i].correction(now: now, date: date, position: positions[i], range: 0..<30)
+                let result = players[i].correction(now: now, date: date, position: positions[i], range: 0..<90)
                 guard case .rate(let rate) = result else { Issue.record("Unexpected seek"); return }
+                #expect(abs(rate - 1) <= 0.00501)
                 positions[i] += Double(rate) * 0.5
             }
         }
         #expect(abs(positions[0] - positions[1]) < 0.03)
+    }
+
+    @Test func jitterAndFailedCorrectionsStayAtNormalSpeed() {
+        var sync = LiveSync()
+        for second in 0...200 {
+            let now = Double(second)
+            sync.sample(milliseconds: 5000, sent: now, received: now)
+            let date = Date(timeIntervalSince1970: 5 + (second.isMultiple(of: 2) ? 0.04 : -0.04))
+            #expect(sync.correction(now: now, date: date, position: 5, range: 0..<9) == .rate(1))
+        }
+        for second in 201...400 {
+            let now = Double(second)
+            sync.sample(milliseconds: 5000, sent: now, received: now)
+            let result = sync.correction(now: now, date: Date(timeIntervalSince1970: 4.5), position: 4.5, range: 0..<9)
+            #expect(result == .rate(second < 361 ? 1.005 : 1))
+        }
     }
 
     @Test func staleSlowAndUnseekableSamples() {
@@ -30,7 +62,9 @@ import Testing
         sync.sample(milliseconds: 3000, sent: 1, received: 1)
         #expect(sync.correction(now: 1, date: date, position: 1, range: 0..<2) == .rate(1))
         #expect(sync.correction(now: 1, date: date, position: 1, range: 0..<9) == .seek(3))
-        #expect(sync.correction(now: 2, date: date, position: 1, range: 0..<9) == .rate(1))
-        #expect(sync.correction(now: 18, date: date, position: 1, range: 0..<30) == .rate(1))
+        #expect(sync.correction(now: 2, date: date, position: 1, range: 0..<9) == .rate(1.005))
+        #expect(sync.correction(now: 18, date: date, position: 1, range: 0..<90) == .rate(1))
+        sync.sample(milliseconds: 3000, sent: 22, received: 22)
+        #expect(sync.correction(now: 22, date: date, position: 1, range: 0..<9) == .rate(1.005))
     }
 }

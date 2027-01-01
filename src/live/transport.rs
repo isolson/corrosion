@@ -66,10 +66,17 @@ impl Tracks {
             0x24 => "hevc",
             _ => "mpeg2video",
         };
-        let mut out =
-            vec![json!({"Type":"Video","Index":0,"Codec":codec,"Pid":self.video,"IsDefault":true})];
+        let mut out = vec![json!({
+            "Type":"Video","Index":0,"Codec":codec,"Pid":self.video,
+            "IsInterlaced":false,"IsDefault":true,"IsForced":false,"IsHearingImpaired":false,
+            "IsExternal":false,"IsTextSubtitleStream":false,"SupportsExternalStream":false
+        })];
         for (i, (pid, codec)) in self.audio.iter().enumerate() {
-            out.push(json!({"Type":"Audio","Index":i+1,"Codec":codec,"Pid":pid,"IsDefault":i==0}));
+            out.push(json!({
+                "Type":"Audio","Index":i+1,"Codec":codec,"Pid":pid,
+                "IsInterlaced":false,"IsDefault":i==0,"IsForced":false,"IsHearingImpaired":false,
+                "IsExternal":false,"IsTextSubtitleStream":false,"SupportsExternalStream":false
+            }));
         }
         out
     }

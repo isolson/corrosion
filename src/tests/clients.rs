@@ -303,6 +303,192 @@ async fn android_tv_020_connect_quick_connect_and_auth_dtos() {
     assert_eq!(ping_log["version"], "3.2.0");
 }
 
+#[tokio::test]
+async fn android_tv_020_home_display_prefs_capabilities_and_percent_encoded_headers() {
+    let s = Site::new(json!({})).await;
+    // jellyfin-sdk-kotlin percent-encodes parameter values inside MediaBrowser headers.
+    let encoded_header = r#"MediaBrowser Client="Jellyfin%20for%20Android%20TV", Version="0.20.3", DeviceId="gtv-enc", Device="Google%20TV""#;
+    let mut h = HeaderMap::new();
+    h.insert("authorization", encoded_header.parse().unwrap());
+    let fields = browser_fields(&h);
+    assert_eq!(fields["client"], "Jellyfin for Android TV");
+    assert_eq!(fields["device"], "Google TV");
+    let log = telemetry(&Call {
+        fields,
+        method: "GET".into(),
+        path: "/DisplayPreferences/usersettings".into(),
+        h,
+        body: V::Null,
+        ip: Ipv4Addr::LOCALHOST.into(),
+        sess: "session",
+        q: Map::new(),
+    });
+    assert_eq!(log["route"], "/DisplayPreferences/usersettings");
+    assert_eq!(log["client"], "Jellyfin for Android TV");
+    assert_eq!(log["device"], "other");
+    assert_eq!(log["version"], "0.20.3");
+
+    // Sign in with percent-encoded header and confirm device metadata decodes cleanly.
+    let pw = s
+        .post("/account/passwords", json!({"Label":"Google TV"}))
+        .await;
+    let signed_in = value(
+        s.public("POST", "/Users/AuthenticateByName")
+            .header("authorization", encoded_header)
+            .json(&json!({"Username":"admin","Pw":pw["Password"]})),
+    )
+    .await;
+    assert_eq!(
+        signed_in["SessionInfo"]["Client"],
+        "Jellyfin for Android TV"
+    );
+    assert_eq!(signed_in["SessionInfo"]["DeviceName"], "Google TV");
+    let token = signed_in["AccessToken"].as_str().unwrap();
+    let authed = |method: &str, path: &str| {
+        s.public(method, path)
+            .header("x-emby-token", token)
+            .header("authorization", encoded_header)
+    };
+
+    // POST /Sessions/Capabilities and /Sessions/Capabilities/Full both succeed.
+    for path in ["/Sessions/Capabilities", "/Sessions/Capabilities/Full"] {
+        expect(authed("POST", path).json(&json!({})), 204).await;
+    }
+
+    // GET/POST /DisplayPreferences/{id} returns all required DisplayPreferencesDto fields.
+    let check_prefs = |prefs: &V, id: &str| {
+        assert_eq!(prefs["Id"], id);
+        assert!(prefs["CustomPrefs"].is_object());
+        for b in [
+            "RememberIndexing",
+            "ShowBackdrop",
+            "RememberSorting",
+            "ShowSidebar",
+        ] {
+            assert!(
+                prefs[b].is_boolean(),
+                "DisplayPreferencesDto missing bool {b}"
+            );
+        }
+        for n in ["PrimaryImageHeight", "PrimaryImageWidth"] {
+            assert!(prefs[n].is_i64(), "DisplayPreferencesDto missing int {n}");
+        }
+        assert_eq!(prefs["ScrollDirection"], "Horizontal");
+        assert_eq!(prefs["SortOrder"], "Ascending");
+    };
+    let user_prefs = value(authed(
+        "GET",
+        "/DisplayPreferences/usersettings?client=jellyfin-androidtv",
+    ))
+    .await;
+    check_prefs(&user_prefs, "usersettings");
+    assert_eq!(user_prefs["Client"], "jellyfin-androidtv");
+    expect(
+        authed(
+            "POST",
+            "/DisplayPreferences/usersettings?client=jellyfin-androidtv",
+        )
+        .json(&user_prefs),
+        204,
+    )
+    .await;
+    let lib_prefs = value(authed(
+        "GET",
+        "/DisplayPreferences/abc123?client=jellyfin-androidtv",
+    ))
+    .await;
+    check_prefs(&lib_prefs, "abc123");
+
+    // GET /UserViews must never emit an empty-string ParentId (UUIDSerializer rejects "").
+    let views = value(authed("GET", "/UserViews")).await;
+    let view_items = views["Items"].as_array().unwrap();
+    assert!(!view_items.is_empty());
+    for v in view_items {
+        assert!(
+            v.get("ParentId").is_none(),
+            "CollectionFolder must omit empty ParentId: {v}"
+        );
+        assert!(Uuid::parse_str(v["Id"].as_str().unwrap()).is_ok());
+    }
+
+    // Create a resume state so /UserItems/Resume, /Items/{id}, /PlaybackInfo, and /Search/Hints
+    // all return items and verify every required non-nullable jellyfin-sdk-kotlin 1.8.12 field.
+    let movie = s.movie().await;
+    let mid = movie["Id"].as_str().unwrap();
+    expect(
+        authed("POST", "/Sessions/Playing/Progress")
+            .json(&json!({"ItemId":mid,"PositionTicks":123_456})),
+        204,
+    )
+    .await;
+
+    let check_user_data = |ud: &V, expected_id: &str| {
+        assert_eq!(ud["ItemId"], expected_id);
+        assert_eq!(ud["Key"], expected_id);
+        assert!(ud["PlaybackPositionTicks"].is_u64());
+        assert!(ud["PlayCount"].is_u64());
+        assert!(ud["IsFavorite"].is_boolean());
+        assert!(ud["Played"].is_boolean());
+    };
+    let check_media_source = |src: &V| {
+        for s_key in ["Protocol", "Type", "TranscodingSubProtocol"] {
+            assert!(src[s_key].is_string(), "MediaSourceInfo missing {s_key}");
+        }
+        for b in [
+            "IsRemote",
+            "ReadAtNativeFramerate",
+            "IgnoreDts",
+            "IgnoreIndex",
+            "GenPtsInput",
+            "SupportsTranscoding",
+            "SupportsDirectStream",
+            "SupportsDirectPlay",
+            "IsInfiniteStream",
+            "RequiresOpening",
+            "RequiresClosing",
+            "RequiresLooping",
+            "SupportsProbing",
+            "HasSegments",
+        ] {
+            assert!(src[b].is_boolean(), "MediaSourceInfo missing bool {b}");
+        }
+        for stream in src["MediaStreams"].as_array().unwrap() {
+            assert!(stream["Type"].is_string());
+            assert!(stream["Index"].is_u64());
+            for b in [
+                "IsInterlaced",
+                "IsDefault",
+                "IsForced",
+                "IsHearingImpaired",
+                "IsExternal",
+                "IsTextSubtitleStream",
+                "SupportsExternalStream",
+            ] {
+                assert!(
+                    stream[b].is_boolean(),
+                    "MediaStream missing bool {b}: {stream}"
+                );
+            }
+        }
+    };
+
+    let resume = value(authed("GET", "/UserItems/Resume")).await;
+    let first = &resume["Items"][0];
+    assert_eq!(first["Id"], mid);
+    check_user_data(&first["UserData"], mid);
+    check_media_source(&first["MediaSources"][0]);
+
+    let playback =
+        value(authed("POST", &format!("/Items/{mid}/PlaybackInfo")).json(&json!({}))).await;
+    check_media_source(&playback["MediaSources"][0]);
+
+    let hints = value(authed("GET", "/Search/Hints?SearchTerm=A")).await;
+    for hint in hints["SearchHints"].as_array().unwrap() {
+        assert!(hint["Artists"].is_array());
+        assert!(Uuid::parse_str(hint["ItemId"].as_str().unwrap()).is_ok());
+    }
+}
+
 async fn view(s: &Site, kind: &str) -> String {
     let views = s.get("/UserViews").await;
     let items = views["Items"].as_array().unwrap();

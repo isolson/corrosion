@@ -1238,8 +1238,8 @@ fn items_carry_chapters_only_when_the_file_has_them() {
     assert_eq!(
         movie("Marked").data()["Chapters"],
         json!([
-            {"StartPositionTicks": 0, "Name": "Start"},
-            {"StartPositionTicks": 300_000_000, "Name": "Middle"}
+            {"StartPositionTicks": 0, "Name": "Start", "ImageDateModified": "1970-01-01T00:00:00Z"},
+            {"StartPositionTicks": 300_000_000, "Name": "Middle", "ImageDateModified": "1970-01-01T00:00:00Z"}
         ])
     );
     assert!(movie("Plain").data().get("Chapters").is_none());

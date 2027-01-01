@@ -1,5 +1,6 @@
 import { $, api, message } from "./api.js";
 import { airingByChannel, askStillWatching, nextEpisode } from "./compose.js";
+import { followLive } from "./live-sync.js";
 import { pref } from "./prefs.js";
 import { channelLogo, channelText, elapsed, h, icon, timeLeft } from "./ui.js";
 
@@ -10,6 +11,7 @@ const unsupported =
   "This browser cannot direct-play this format. It may need HEVC or DTS support. Try the Apple TV app.";
 const unreachable = "The stream stopped loading. Check the connection and try again.";
 let hls,
+  stopSync,
   current,
   lease,
   timer,
@@ -207,6 +209,8 @@ function teardown({ pop = false, keep = false, zap = false } = {}) {
   playing = null;
   // Stop fetching before the lease closes, or a segment still in flight answers 404.
   const position = Math.floor(video.currentTime * 1e7);
+  stopSync?.();
+  stopSync = null;
   hls?.destroy();
   hls = null;
   video.onerror = null;
@@ -324,9 +328,12 @@ export async function play(item, handoff = null, { auto = false } = {}) {
         message("Channel unavailable right now.", true);
         stop();
       };
-      const x = attachLive(video, source.Path, () => mine === token && channelFailed());
+      const sync = source.Path.includes("/live.m3u8?LiveStreamId=");
+      const path = sync ? source.Path + "&LiveSync=1" : source.Path;
+      const x = attachLive(video, path, () => mine === token && channelFailed());
       if (x === false) return fail(unsupported);
       hls = x;
+      if (sync) stopSync = followLive(video, hls, path);
     } else {
       current = item.Id;
       playing = item;

@@ -176,6 +176,9 @@ final class LivePlayerModel {
     private func adopt(_ tune: LiveTune, item: AVPlayerItem) {
         cancelWatchers()
         leaseClosed = false
+        if let url = LiveSync.playlist(tune.url) {
+            watchers.append(Task { [player] in await LiveSync.follow(player, item: item, url: url) })
+        }
         refreshNowPlaying(fetchArtwork: true)
         startReport = Task {
             try? await account.client.reportStart(PlaybackReport(itemId: tune.channel.id, positionTicks: 0, playSessionId: tune.playSessionId, liveStreamId: tune.leaseId))
@@ -459,7 +462,7 @@ final class LivePlayerModel {
     /// Let AVFoundation size the forward buffer from the playlist's target duration so
     /// reload backoffs and minor jitter never drain the buffer.
     static func livePlayerItem(url: URL) -> AVPlayerItem {
-        AVPlayerItem(url: url)
+        AVPlayerItem(url: LiveSync.playlist(url) ?? url)
     }
 
     /// True when paused or more than 20 s behind the live edge (past normal HLS holdback).

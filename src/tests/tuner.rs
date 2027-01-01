@@ -642,6 +642,23 @@ async fn concurrent_fanout_strict_limit_stale_close_and_expiry() {
         // segments of the finite `ts` mock follow a reconnect and are rebased.
         let path = second["MediaSources"][0]["Path"].as_str().unwrap();
         let manifest = expect(s.req("GET", path), 200).await.text().await.unwrap();
+        assert!(!manifest.contains("#EXT-X-PROGRAM-DATE-TIME"));
+        let mut dates = vec![];
+        for lease in [&first, &second] {
+            let url = format!(
+                "{}&LiveSync=1",
+                lease["MediaSources"][0]["Path"].as_str().unwrap()
+            );
+            let synced = expect(s.public("GET", &url), 200).await;
+            assert_eq!(synced.headers()["cache-control"], "no-store");
+            let text = synced.text().await.unwrap();
+            let date = text
+                .lines()
+                .find_map(|s| s.strip_prefix("#EXT-X-PROGRAM-DATE-TIME:"))
+                .unwrap();
+            dates.push(chrono::DateTime::parse_from_rfc3339(date).unwrap());
+        }
+        assert_eq!(dates[0], dates[1]);
         let segment = manifest.lines().find(|l| l.starts_with('/')).unwrap();
         let bytes = expect(s.req("GET", segment), 200)
             .await
@@ -2136,6 +2153,15 @@ async fn recently_evicted_hls_segment_remains_fetchable_after_leaving_playlist()
     })
     .await
     .unwrap();
+    // A clock probe reuses this native lease, without a second tune.
+    let probe = expect(s.public("HEAD", &format!("{path}&LiveSync=1")), 200).await;
+    assert!(
+        probe.headers()["x-corrosion-playout-ms"]
+            .to_str()
+            .unwrap()
+            .parse::<i64>()
+            .is_ok()
+    );
     // Segment 0 is still fetchable from the retention tail, preventing race-condition 404s.
     let bytes = expect(s.public("GET", &seg0), 200)
         .await

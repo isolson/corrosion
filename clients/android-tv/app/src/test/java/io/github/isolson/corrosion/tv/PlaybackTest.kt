@@ -3,6 +3,7 @@ package io.github.isolson.corrosion.tv
 import io.github.isolson.corrosion.tv.data.ClientInfo
 import io.github.isolson.corrosion.tv.data.CorrosionApi
 import io.github.isolson.corrosion.tv.data.Item
+import io.github.isolson.corrosion.tv.ui.LiveSync
 import io.github.isolson.corrosion.tv.ui.pipAspect
 import io.github.isolson.corrosion.tv.domain.DeviceProfile
 import io.github.isolson.corrosion.tv.domain.LiveTune
@@ -41,6 +42,23 @@ class PlaybackTest {
     @After fun tearDown() = server.shutdown()
 
     private fun playback() = Playback(server.api(), DeviceProfile.build())
+
+    @Test fun sharedClockCatchesUpAndBoundsSeeks() {
+        val sync = LiveSync()
+        var position = 4500L
+        for (ms in 0L until 30_000L step 500L) {
+            if (ms % 8000 == 0L) sync.sample(105_000 + ms, ms - 10, ms + 10)
+            val change = sync.correction(ms, 100_000, position, 60_000)
+            assertNull(change.seek)
+            position += (change.speed * 500).toLong()
+        }
+        assertTrue(kotlin.math.abs(position - 35_000) <= 15)
+        assertNull(sync.correction(30_000, 100_000, 30_000, 32_000).seek)
+        assertEquals(35_000L, sync.correction(30_000, 100_000, 30_000, 60_000).seek)
+        assertNull(sync.correction(30_500, 100_000, 30_000, 60_000).seek)
+        sync.sample(150_000, 49_000, 50_000)
+        assertNull(sync.correction(50_000, 100_000, 30_000, 60_000).seek)
+    }
 
     @Test fun noCompatibleStreamMapsToIncompatible() = runBlocking {
         server.enqueue(json("""{"ErrorCode":"NoCompatibleStream","MediaSources":[]}"""))
@@ -249,7 +267,7 @@ class PlaybackTest {
         val p = playback()
         val tune = p.tune("ch1")
         assertEquals("lease9", tune.liveStreamId)
-        assertEquals(server.base() + "/Videos/ch1/live.m3u8?LiveStreamId=lease9", tune.url)
+        assertEquals(server.base() + "/Videos/ch1/live.m3u8?LiveStreamId=lease9&LiveSync=1", tune.url)
         assertFalse("lease authorizes; no token on live URL", tune.url.contains("api_key"))
         p.close(tune.liveStreamId)
         assertEquals("/Items/ch1/PlaybackInfo", server.takeRequest().path)

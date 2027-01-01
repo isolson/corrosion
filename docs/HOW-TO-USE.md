@@ -2,6 +2,10 @@
 
 Guidance for agents deploying and operating Corrosion over operator-provided SSH after evaluation ([EVALUATION.md](../EVALUATION.md)). Obtain explicit operator approval before modifying live services, configs, proxy rules, or media files. Never print, commit, or log secrets or provider URLs.
 
+## Watching Live TV together
+
+Tune the same channel on the same Corrosion server and match the Better Picture setting. Updated Apple, Android and supported web players line up automatically once the stream buffers, even across accounts and networks. Slow connections may fall out of sync. Pausing affects only that screen. Play brings it back into sync. TV and soundbar processing can add delay after playback.
+
 ## Live TV only
 
 Use a build with `live-tv`. Set `movies` and `shows` to `[]` or omit both. Supply private M3U addresses in `tuner.playlists`. A configured library path keeps mixed mode even if the directory is empty. Restart after config edits.

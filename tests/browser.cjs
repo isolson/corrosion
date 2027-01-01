@@ -2746,6 +2746,25 @@ async function test() {
       state: await page.context().storageState(),
       vodOnly: !!process.env.VOD_ONLY,
     });
+    const drift = await page.evaluate(async () => {
+      const { liveClock } = await import("/live-sync.js");
+      const clock = liveClock();
+      const v = { currentTime: 4.5, playbackRate: 1, readyState: 4, seekable: { length: 1, start: () => 0, end: () => 60 } };
+      for (let ms = 0; ms < 30000; ms += 500) {
+        if (ms % 8000 === 0) clock.sample(5000 + ms, ms - 10, ms + 10);
+        clock.adjust(v, v.currentTime * 1000, ms);
+        v.currentTime += v.playbackRate / 2;
+      }
+      const gap = Math.abs(v.currentTime - 35);
+      v.paused = true;
+      clock.adjust(v, 30000, 30000);
+      const paused = v.currentTime;
+      v.paused = false;
+      clock.adjust(v, 30000, 30000);
+      return [gap, v.currentTime - paused, v.playbackRate];
+    });
+    assert.ok(drift[0] < 0.02);
+    assert.deepEqual(drift.slice(1), [5, 1]);
     await composeRules({ browser, origin, state: await page.context().storageState() });
     await subtitleTracks({ browser, origin, state: await page.context().storageState() });
     await autoplay({ browser, origin, state: await page.context().storageState() });

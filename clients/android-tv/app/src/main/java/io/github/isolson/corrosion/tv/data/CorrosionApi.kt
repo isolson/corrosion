@@ -136,6 +136,18 @@ class CorrosionApi(
             .build()
     }
 
+    /** Only the playlist lease goes to the media endpoint. No account headers. */
+    internal suspend fun playoutDate(playlist: String): Long? = withContext(Dispatchers.IO) {
+        val request = Request.Builder().url(playlist).head().header("Cache-Control", "no-cache").build()
+        val call = http.newCall(request)
+        call.timeout().timeout(2, TimeUnit.SECONDS)
+        try {
+            call.execute().use { if (it.isSuccessful) it.header("X-Corrosion-Playout-Ms")?.toLongOrNull() else null }
+        } catch (_: IOException) {
+            null
+        }
+    }
+
     private suspend fun send(
         method: String,
         path: String,

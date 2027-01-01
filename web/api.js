@@ -10,7 +10,23 @@ function message(text, error = false) {
   if (text && !error) toastTimer = setTimeout(() => message(""), 4000);
 }
 $("message").addEventListener("click", () => message(""));
-async function api(path, method = "GET", data, headers = {}, signal) {
+// A server restart or a proxy without its server: no answer, or a 502, 503 or 504. A later try can clear it.
+const transient = (err) => err.status === undefined ? err instanceof TypeError : err.status >= 502 && err.status <= 504;
+const RETRY_DELAYS = [500, 1000, 2000];
+// `retry`: only for requests that are safe to send twice.
+async function api(path, method = "GET", data, headers = {}, signal, retry = method === "GET") {
+  for (const wait of retry ? RETRY_DELAYS : []) {
+    try {
+      return await send(path, method, data, headers, signal);
+    } catch (err) {
+      if (signal?.aborted || !navigator.onLine || !transient(err)) throw err;
+    }
+    await new Promise((resolve) => setTimeout(resolve, wait));
+    signal?.throwIfAborted();
+  }
+  return send(path, method, data, headers, signal);
+}
+async function send(path, method, data, headers, signal) {
   const res = await fetch(path, {
     method,
     headers: {
@@ -54,4 +70,4 @@ function button(text, action, className = "btn glass fx", glyph) {
   return el;
 }
 const session = {};
-export { $, api, button, message, on, session };
+export { $, api, button, message, on, session, transient };

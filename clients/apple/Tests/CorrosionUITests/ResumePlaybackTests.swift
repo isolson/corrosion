@@ -5,7 +5,14 @@ import Testing
 @testable import CorrosionUI
 
 @Suite @MainActor struct ResumePlaybackTests {
-    private static func writeSilentWav(seconds: Int, sampleRate: UInt32 = 8000) throws -> URL {
+    private static func writeSilentWav(seconds: Int) throws -> URL {
+        let url = FileManager.default.temporaryDirectory
+            .appendingPathComponent("corrosion-resume-\(UUID().uuidString).wav")
+        try silentWav(seconds: seconds).write(to: url)
+        return url
+    }
+
+    static func silentWav(seconds: Int, sampleRate: UInt32 = 8000) -> Data {
         let dataSize = UInt32(seconds) * sampleRate * 2
         let riffSize = 36 + dataSize
         var bytes = Data()
@@ -31,10 +38,7 @@ import Testing
         bytes.append(contentsOf: "data".utf8)
         appendLE(dataSize)
         bytes.append(Data(count: Int(dataSize)))
-        let url = FileManager.default.temporaryDirectory
-            .appendingPathComponent("corrosion-resume-\(UUID().uuidString).wav")
-        try bytes.write(to: url)
-        return url
+        return bytes
     }
 
     @Test func resumeSeekTargetWaitsForSeekableRangesAndClampsSafely() throws {

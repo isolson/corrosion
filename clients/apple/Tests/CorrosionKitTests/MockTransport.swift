@@ -22,6 +22,9 @@ final class MockTransport: Transport, @unchecked Sendable {
         var body: String
     }
 
+    let retryDelays: [Duration]
+    init(retryDelays: [Duration] = []) { self.retryDelays = retryDelays }
+
     private let lock = NSLock()
     private var replies: [String: [Reply]] = [:]
     private(set) var recorded: [Recorded] = []
@@ -40,6 +43,8 @@ final class MockTransport: Transport, @unchecked Sendable {
             replies[key] = queue.isEmpty ? [first] : queue
             return first
         }
+        // Status 0 scripts a dropped connection.
+        if reply.status == 0 { throw URLError(.networkConnectionLost) }
         let response = HTTPURLResponse(url: request.url!, statusCode: reply.status, httpVersion: nil, headerFields: ["Content-Type": "application/json"])!
         return (Data(reply.body.utf8), response)
     }

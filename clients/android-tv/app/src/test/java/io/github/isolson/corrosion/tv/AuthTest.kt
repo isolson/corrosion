@@ -64,9 +64,9 @@ class AuthTest {
 
     @Test fun quickConnectPollSurvivesNetworkFailure() = runBlocking {
         server.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START))
-        // No OkHttp-level retry: the IOException must reach awaitApproval and be retried there.
+        // No retry below: the IOException must reach awaitApproval and be retried there.
         val noRetry = okhttp3.OkHttpClient.Builder().retryOnConnectionFailure(false).build()
-        val raw = io.github.isolson.corrosion.tv.data.CorrosionApi(server.base(), CLIENT, { null }, noRetry)
+        val raw = io.github.isolson.corrosion.tv.data.CorrosionApi(server.base(), CLIENT, { null }, noRetry, retryDelaysMs = emptyList())
         try {
             raw.quickConnectState("probe")
             fail("expected IOException")
@@ -75,7 +75,7 @@ class AuthTest {
         }
         server.enqueue(okhttp3.mockwebserver.MockResponse().setSocketPolicy(okhttp3.mockwebserver.SocketPolicy.DISCONNECT_AT_START))
         server.enqueue(json("""{"Secret":"sec1","Code":"123456","Authenticated":true}"""))
-        io.github.isolson.corrosion.tv.data.Auth(store, { srv, t -> io.github.isolson.corrosion.tv.data.CorrosionApi(srv, CLIENT, { t }, noRetry) }, pollMs = 1)
+        io.github.isolson.corrosion.tv.data.Auth(store, { srv, t -> io.github.isolson.corrosion.tv.data.CorrosionApi(srv, CLIENT, { t }, noRetry, retryDelaysMs = emptyList()) }, pollMs = 1)
             .awaitApproval(server.base(), "sec1")
     }
 

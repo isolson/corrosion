@@ -282,7 +282,7 @@ async function lookup() {
   busy = true;
   paint();
   try {
-    const tv = await api("/account/quickconnect/" + code);
+    const tv = await api("/account/quickconnect/" + code, "GET", undefined, {}, undefined, false) /* rate limited */;
     if (value() !== code) return;
     if (Date.parse(tv.ExpiresAt) <= Date.now()) throw Object.assign(Error("expired"), { status: 404 });
     busy = false;

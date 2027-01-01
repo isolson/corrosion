@@ -3,6 +3,42 @@ import Foundation
 /// The one seam between the client and the network. Tests inject a mock.
 public protocol Transport: Sendable {
     func send(_ request: URLRequest) async throws -> (Data, HTTPURLResponse)
+    /// Waits before each retry of a request that is safe to send twice. Empty: no retries.
+    var retryDelays: [Duration] { get }
+}
+
+extension Transport {
+    public var retryDelays: [Duration] { [] }
+}
+
+/// Failures that a server restart or a network blip causes and a later attempt can clear.
+public enum TransientFailure {
+    public static func isTransient(status: Int) -> Bool { (502...504).contains(status) }
+
+    /// A dropped or refused connection. Offline, DNS and timeout errors fail at once: a retry only delays the answer.
+    static func isTransient(request error: Error) -> Bool {
+        [.cannotConnectToHost, .networkConnectionLost].contains((error as? URLError)?.code)
+    }
+
+    private static let playbackURLCodes: Set<Int> = [
+        NSURLErrorTimedOut, NSURLErrorCannotFindHost, NSURLErrorCannotConnectToHost, NSURLErrorNetworkConnectionLost,
+        NSURLErrorDNSLookupFailed, NSURLErrorNotConnectedToInternet, NSURLErrorDataNotAllowed,
+    ]
+
+    /// True for an `AVPlayerItem` error the network or a 502/503/504 caused, never for a decode error.
+    /// AVFoundation reports every 5xx (and 415) as `NSURLErrorResourceUnavailable`; only the underlying code tells them apart.
+    public static func isTransient(playback error: Error?) -> Bool {
+        var next = error as NSError?
+        while let error = next {
+            if error.domain == NSURLErrorDomain, playbackURLCodes.contains(error.code) { return true }
+            if isTransient(mediaCode: error.code) { return true }
+            next = error.userInfo[NSUnderlyingErrorKey] as? NSError
+        }
+        return false
+    }
+
+    /// CoreMedia's codes for HTTP 502, 503 and 504, also in `AVPlayerItemErrorLogEvent.errorStatusCode`.
+    public static func isTransient(mediaCode: Int) -> Bool { (-16850 ... -16848).contains(mediaCode) }
 }
 
 public struct URLSessionTransport: Transport {
@@ -17,6 +53,7 @@ public struct URLSessionTransport: Transport {
     }()
 
     let session: URLSession
+    public var retryDelays: [Duration] { [.milliseconds(500), .seconds(1), .seconds(2)] }
 
     public init(session: URLSession = URLSessionTransport.defaultSession) {
         self.session = session
@@ -44,6 +81,8 @@ public enum CorrosionError: Error, Equatable, Sendable {
     case http(Int)
     case decoding(String)
     case transport(String)
+    /// Playback lost the server and the automatic retries ran out.
+    case playbackInterrupted
     case invalidURL
 
     /// One calm sentence for the UI.
@@ -58,6 +97,7 @@ public enum CorrosionError: Error, Equatable, Sendable {
         case .http(let code): return "The server answered \(code)."
         case .decoding: return "The server sent something unexpected."
         case .transport: return "You're offline."
+        case .playbackInterrupted: return "Check the connection and try again."
         case .invalidURL: return "That server address isn't valid."
         }
     }

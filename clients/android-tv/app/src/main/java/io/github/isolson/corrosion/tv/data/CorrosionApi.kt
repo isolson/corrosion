@@ -2,6 +2,7 @@ package io.github.isolson.corrosion.tv.data
 
 import androidx.compose.runtime.Stable
 import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
 import kotlinx.coroutines.withContext
 import kotlinx.serialization.DeserializationStrategy
 import kotlinx.serialization.ExperimentalSerializationApi
@@ -20,7 +21,10 @@ import okhttp3.OkHttpClient
 import okhttp3.Request
 import okhttp3.RequestBody.Companion.toRequestBody
 import java.io.IOException
+import java.io.InterruptedIOException
+import java.net.UnknownHostException
 import java.util.concurrent.TimeUnit
+import javax.net.ssl.SSLException
 
 /** Identity sent in every `Authorization: MediaBrowser ...` header. */
 data class ClientInfo(
@@ -82,6 +86,19 @@ fun isCleartextRisk(server: String): Boolean {
 /** HTTP status error. The message never carries the URL, so it cannot leak a token. */
 class ApiException(val code: Int) : IOException("HTTP $code")
 
+/** A server restart or a proxy without its server: a later attempt can clear it. */
+fun isTransientStatus(code: Int): Boolean = code in 502..504
+
+/** Offline, DNS, TLS and timeout errors fail at once: a retry only delays the answer. */
+private fun isTransient(e: IOException): Boolean = when (e) {
+    is ApiException -> isTransientStatus(e.code)
+    is InterruptedIOException, is UnknownHostException, is SSLException -> false
+    else -> true
+}
+
+/** Waits before each retry of a request that is safe to send twice. */
+private val RETRY_DELAYS_MS = listOf(500L, 1_000L, 2_000L)
+
 /** Normalize what a user types ("tv.example.com") into a base URL. */
 fun normalizeServer(input: String): String {
     val t = input.trim().trimEnd('/')
@@ -105,6 +122,7 @@ class CorrosionApi(
     private val client: ClientInfo,
     private val token: () -> String?,
     private val http: OkHttpClient = defaultHttpClient(),
+    private val retryDelaysMs: List<Long> = RETRY_DELAYS_MS,
 ) {
     val baseUrl: String = normalizeServer(server)
     val deviceId: String get() = client.deviceId
@@ -136,16 +154,32 @@ class CorrosionApi(
             .build()
     }
 
+    /** Repeats [block] after a dropped connection or a 502, 503 or 504. Only for requests that are safe to send twice. */
+    private suspend fun <T> retrying(enabled: Boolean, block: suspend () -> T): T {
+        if (enabled) for (wait in retryDelaysMs) {
+            try {
+                return block()
+            } catch (e: IOException) {
+                if (!isTransient(e)) throw e
+            }
+            delay(wait)
+        }
+        return block()
+    }
+
     private suspend fun send(
         method: String,
         path: String,
         query: List<Pair<String, String>> = emptyList(),
         body: JsonElement? = null,
-    ): String = withContext(Dispatchers.IO) {
-        val req = buildRequest(method, path, query, body)
-        http.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) throw ApiException(res.code)
-            res.body?.string().orEmpty()
+        retry: Boolean = method == "GET",
+    ): String = retrying(retry) {
+        withContext(Dispatchers.IO) {
+            val req = buildRequest(method, path, query, body)
+            http.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) throw ApiException(res.code)
+                res.body?.string().orEmpty()
+            }
         }
     }
 
@@ -157,12 +191,15 @@ class CorrosionApi(
         path: String,
         query: List<Pair<String, String>> = emptyList(),
         body: JsonElement? = null,
-    ): T = withContext(Dispatchers.IO) {
-        val req = buildRequest(method, path, query, body)
-        http.newCall(req).execute().use { res ->
-            if (!res.isSuccessful) throw ApiException(res.code)
-            val stream = res.body?.byteStream() ?: throw IOException("Empty response body")
-            CorrosionJson.decodeFromStream(deserializer, stream)
+        retry: Boolean = method == "GET",
+    ): T = retrying(retry) {
+        withContext(Dispatchers.IO) {
+            val req = buildRequest(method, path, query, body)
+            http.newCall(req).execute().use { res ->
+                if (!res.isSuccessful) throw ApiException(res.code)
+                val stream = res.body?.byteStream() ?: throw IOException("Empty response body")
+                CorrosionJson.decodeFromStream(deserializer, stream)
+            }
         }
     }
 
@@ -264,11 +301,16 @@ class CorrosionApi(
     }
 
     // ---- playback ----
-    suspend fun playbackInfo(id: String, profile: JsonObject): PlaybackInfo =
-        sendAndDecode(PlaybackInfo.serializer(), "POST", "/Items/$id/PlaybackInfo", body = profile)
+    /** [retry] only for VOD: a second Live TV tune could hold a second lease. */
+    suspend fun playbackInfo(id: String, profile: JsonObject, retry: Boolean = false): PlaybackInfo =
+        sendAndDecode(PlaybackInfo.serializer(), "POST", "/Items/$id/PlaybackInfo", body = profile, retry = retry)
 
+    /** Progress never retries: a late copy would overwrite a newer position, and the next report comes in 15 s. */
     suspend fun report(path: String, report: PlaybackReport) {
-        send("POST", path, body = CorrosionJson.encodeToJsonElement(PlaybackReport.serializer(), report))
+        send(
+            "POST", path, body = CorrosionJson.encodeToJsonElement(PlaybackReport.serializer(), report),
+            retry = !path.endsWith("/Progress"),
+        )
     }
 
     // ---- live ----

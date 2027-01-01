@@ -3,6 +3,17 @@ import Combine
 import CorrosionKit
 import SwiftUI
 
+/// When a dropped VOD stream reconnects. Tests shorten it.
+struct ReconnectTiming {
+    /// Waits before each attempt: 12 s in total, enough for a server restart.
+    var delays: [Duration] = [.seconds(1), .seconds(3), .seconds(8)]
+    var poll: Duration = .seconds(1)
+    /// Polls without new data or movement before a stall counts as a dropped connection.
+    var stallPolls = 8
+    /// Polls of steady playback that restore the full set of attempts.
+    var steadyPolls = 60
+}
+
 /// Drives one AVPlayer: resume, progress reports, subtitles, next episode.
 @MainActor @Observable
 final class PlayerModel {
@@ -16,6 +27,8 @@ final class PlayerModel {
     var ended = false
     var nextEpisode: Item?
     var error: String?
+    /// The error is a lost connection: offer Retry.
+    private(set) var canRetry = false
     /// The clamshell deck's state. Only the deck reads these, so the rest of the player does not redraw each tick.
     var position: Double = 0
     var duration: Double = 0
@@ -62,6 +75,15 @@ final class PlayerModel {
     @ObservationIgnored private var stillWatching = StillWatchingTracker()
     @ObservationIgnored private var pausedByPerson = false
     @ObservationIgnored private var loadedAt = Date.distantPast
+    @ObservationIgnored var reconnect = ReconnectTiming()
+    /// Where the current item lost the server. It needs a reload before it can play again.
+    @ObservationIgnored private var lostAt: Ticks?
+    /// Attempts since the last steady playback.
+    @ObservationIgnored private(set) var reconnectAttempts = 0
+    @ObservationIgnored private var reconnectTask: Task<Void, Never>?
+    @ObservationIgnored private var connectionWatch: Task<Void, Never>?
+    /// The audio track to select again after a reload.
+    @ObservationIgnored private var keptAudio: Any?
 
     init(presentation: Presentation, account: SessionModel.Account) {
         self.presentation = presentation
@@ -86,8 +108,8 @@ final class PlayerModel {
         player.allowsExternalPlayback = true
         audio.start(
             isPlaying: { [weak self] in self?.playing ?? false },
-            onPause: { [weak self] in self?.player.pause() },
-            onResume: { [weak self] in self?.player.play() }
+            onPause: { [weak self] in self?.pause() },
+            onResume: { [weak self] in self?.play() }
         )
         failedVariants = []
         activeVariantId = presentation.variants.first?.id ?? presentation.mediaSourceId
@@ -138,8 +160,110 @@ final class PlayerModel {
         }
     }
 
+    // MARK: Reconnect
+
+    private func itemFailed(_ item: AVPlayerItem, _ failure: Error?) {
+        // One failure can arrive as a status change and as a notification.
+        guard lostAt == nil else { return }
+        if TransientFailure.isTransient(playback: failure ?? item.error) {
+            connectionLost()
+        } else {
+            fallbackOrFail(reason: "compatibility")
+        }
+    }
+
+    /// The server or the network went away. Reloads the same variant at the same spot, unless the person paused.
+    private func connectionLost() {
+        guard lostAt == nil, error == nil else { return }
+        lostAt = resumeApplied ? Ticks(seconds: position) : pendingResumeTicks
+        connectionWatch?.cancel()
+        decodeCheckTask?.cancel()
+        resumeFallbackTask?.cancel()
+        if let audioGroup, let item = player.currentItem {
+            keptAudio = item.currentMediaSelection.selectedMediaOption(in: audioGroup)?.propertyList()
+        }
+        guard player.timeControlStatus != .paused || playAfterResume else { return }
+        guard reconnectAttempts < reconnect.delays.count else {
+            canRetry = true
+            error = CorrosionError.playbackInterrupted.message
+            player.pause()
+            return
+        }
+        let delay = reconnect.delays[reconnectAttempts]
+        reconnectAttempts += 1
+        reconnectTask = Task { [weak self] in
+            try? await Task.sleep(for: delay)
+            guard !Task.isCancelled, let self, !self.stopped else { return }
+            self.reconnectTask = nil
+            if self.player.timeControlStatus == .playing, let item = self.player.currentItem {
+                // The stall cleared by itself.
+                self.lostAt = nil
+                return self.watchConnection(of: item)
+            }
+            guard self.player.timeControlStatus != .paused || self.playAfterResume else { return }
+            self.reload()
+        }
+    }
+
+    private func reload() {
+        guard let at = lostAt else { return }
+        loadVariant(url: presentation.url, mediaSourceId: presentation.mediaSourceId,
+                    subtitles: presentation.subtitles, resumeTicks: at, initial: false, reconnecting: true)
+    }
+
+    private func cancelReconnect() {
+        reconnectTask?.cancel()
+        reconnectTask = nil
+    }
+
+    /// Plays now, with a full set of attempts if the stream was lost.
+    func play() {
+        guard lostAt != nil else { return player.play() }
+        cancelReconnect()
+        reconnectAttempts = 0
+        playAfterResume = true
+        reload()
+    }
+
+    private func pause() {
+        cancelReconnect()
+        if lostAt != nil { playAfterResume = false }
+        player.pause()
+    }
+
+    /// AVPlayer never fails when the server drops a file mid-play: it stalls and asks again up to 30 s later.
+    /// Counts a stall with no new data as a lost connection.
+    private func watchConnection(of item: AVPlayerItem) {
+        connectionWatch?.cancel()
+        connectionWatch = Task { [weak self] in
+            var last: [Double] = []
+            var stalled = 0, steady = 0
+            while let poll = self?.reconnect.poll {
+                try? await Task.sleep(for: poll)
+                guard !Task.isCancelled, let self, !self.stopped, self.player.currentItem === item else { return }
+                steady = self.player.timeControlStatus == .playing ? steady + 1 : 0
+                if steady >= self.reconnect.steadyPolls { self.reconnectAttempts = 0 }
+                let now = [item.currentTime().seconds] + item.loadedTimeRanges.map { $0.timeRangeValue.end.seconds }
+                let started = item.status == .readyToPlay
+                    || TransientFailure.isTransient(mediaCode: item.errorLog()?.events.last?.errorStatusCode ?? 0)
+                let waiting = self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate
+                    || (self.resumeSeeking && self.playAfterResume)
+                stalled = started && waiting && !self.player.isExternalPlaybackActive && now == last ? stalled + 1 : 0
+                last = now
+                if stalled >= self.reconnect.stallPolls { return self.connectionLost() }
+            }
+        }
+    }
+
     private func loadVariant(url: URL, mediaSourceId: String?, subtitles: [SubtitleTrack],
-                             resumeTicks: Ticks, initial: Bool) {
+                             resumeTicks: Ticks, initial: Bool, reconnecting: Bool = false) {
+        cancelReconnect()
+        lostAt = nil
+        canRetry = false
+        if !reconnecting {
+            reconnectAttempts = 0
+            keptAudio = nil
+        }
         decodeCheckTask?.cancel()
         decodeCheckTask = nil
         resumeFallbackTask?.cancel()
@@ -184,7 +308,10 @@ final class PlayerModel {
         }
         refreshNowPlaying()
         loadArtwork(for: item)
-        if !initial {
+        if reconnecting {
+            // The cues are already here; a new fetch could fail while the server restarts.
+            if cues.isEmpty { select(selectedSubtitle) }
+        } else if !initial {
             let prevLabel = selectedSubtitle?.label
             lastSubtitle = nil
             select(subtitles.first { $0.label == prevLabel })
@@ -208,7 +335,7 @@ final class PlayerModel {
                     await self.loadAudio(item)
                     if self.player.currentItem === item { self.scheduleDecodeCheck(for: item) }
                 case .failed:
-                    self.fallbackOrFail(reason: "compatibility")
+                    self.itemFailed(item, nil)
                 default: break
                 }
             }
@@ -228,9 +355,10 @@ final class PlayerModel {
             }
         })
         watchers.append(Task { [weak self] in
-            for await _ in NotificationCenter.default.notifications(named: AVPlayerItem.failedToPlayToEndTimeNotification, object: item) {
+            for await note in NotificationCenter.default.notifications(named: AVPlayerItem.failedToPlayToEndTimeNotification, object: item) {
+                let failure = note.userInfo?[AVPlayerItemFailedToPlayToEndTimeErrorKey] as? Error
                 guard let self, !self.stopped, self.player.currentItem === item else { return }
-                self.fallbackOrFail(reason: "compatibility")
+                self.itemFailed(item, failure)
             }
         })
         watchers.append(Task { [weak self] in
@@ -243,6 +371,7 @@ final class PlayerModel {
                 await self.report(.progress, force: true)
             }
         })
+        watchConnection(of: item)
         // Plain KVO: the async publisher can drop a quick play-then-pause and leave the deck on Pause.
         // Guard against `!stopped` so a queued callback never republishes Now Playing after teardown.
         statusObservation = player.observe(\.timeControlStatus, options: [.initial, .new]) { [weak self] player, _ in
@@ -251,12 +380,20 @@ final class PlayerModel {
                 let wasPlaying = self.playing
                 let nowPlaying = player.timeControlStatus != .paused
                 self.playing = nowPlaying
+                if self.lostAt != nil, self.error == nil, wasPlaying != nowPlaying {
+                    // The system controls act on the player directly: a pause holds the reconnect, Play resumes it.
+                    if !nowPlaying, !self.playAfterResume {
+                        self.cancelReconnect()
+                    } else if nowPlaying, self.reconnectTask == nil {
+                        self.play()
+                    }
+                }
                 #if os(tvOS)
                 self.clearEmbeddedSubtitlesIfNeeded()
                 #endif
                 self.refreshNowPlaying()
                 // A pause short of the end is the person's; so is the resume after it.
-                if self.resumeApplied, !self.ended, wasPlaying != nowPlaying {
+                if self.resumeApplied, !self.ended, self.error == nil, wasPlaying != nowPlaying {
                     if !nowPlaying, !self.atEnd {
                         self.pausedByPerson = true
                         self.interacted()
@@ -329,7 +466,7 @@ final class PlayerModel {
             nextHandler = nil
         }
         nowPlaying.bindVOD(
-            onPlay: { [weak self] in self?.interacted(); self?.player.play() },
+            onPlay: { [weak self] in self?.interacted(); self?.play() },
             onPause: { [weak self] in self?.pauseByUser() },
             onToggle: { [weak self] in self?.togglePlay() },
             onSkip: { [weak self] delta in self?.skip(by: delta) },
@@ -428,6 +565,7 @@ final class PlayerModel {
     }
 
     var positionTicks: Ticks {
+        if let lostAt { return lostAt }
         let seconds = player.currentTime().seconds
         return seconds.isFinite && resumeApplied ? Ticks(seconds: seconds) : pendingResumeTicks
     }
@@ -539,11 +677,15 @@ final class PlayerModel {
         interacted()
         audio.cancelPendingResume()
         playAfterResume = false
-        player.pause()
+        pause()
     }
 
     func togglePlay() {
         interacted()
+        if lostAt != nil {
+            reconnectTask != nil ? pauseByUser() : play()
+            return
+        }
         if !resumeApplied {
             playAfterResume.toggle()
             if !playAfterResume { player.pause() }
@@ -564,6 +706,10 @@ final class PlayerModel {
         interacted()
         let target = min(max(0, seconds), duration > 0 ? duration : seconds)
         position = target
+        if lostAt != nil {
+            lostAt = Ticks(seconds: target)
+            return
+        }
         resumeApplied = true
         resumeSeeking = false
         resumeFallbackTask?.cancel()
@@ -588,6 +734,8 @@ final class PlayerModel {
     private func loadAudio(_ item: AVPlayerItem) async {
         guard let group = try? await item.asset.loadMediaSelectionGroup(for: .audible), group.options.count > 1,
               player.currentItem === item else { return }
+        if let keptAudio, let option = group.mediaSelectionOption(withPropertyList: keptAudio) { item.select(option, in: group) }
+        keptAudio = nil
         audioGroup = group
         audioOption = item.currentMediaSelection.selectedMediaOption(in: group)
     }
@@ -621,6 +769,10 @@ final class PlayerModel {
         guard !stopped else { return }
         stopped = true
         let final = position ?? positionTicks
+        cancelReconnect()
+        connectionWatch?.cancel()
+        connectionWatch = nil
+        lostAt = nil
         player.pause()
         if let observer { player.removeTimeObserver(observer) }
         observer = nil
@@ -699,6 +851,9 @@ struct VideoPlayerView: View {
     #elseif os(iOS)
     @State private var hud = true
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    #endif
+    #if os(tvOS)
+    @FocusState private var retryFocused: Bool
     #endif
     @State private var countdown: Int?
     /// "Are you still watching?" holds autoplay before this episode.
@@ -1025,12 +1180,29 @@ struct VideoPlayerView: View {
 
     private func errorCard(_ text: String) -> some View {
         VStack(spacing: 16) {
-            Text("Can't play this title").font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
+            Text(model.canRetry ? "Playback stopped" : "Can't play this title").font(.system(size: Theme.shelfTitle, weight: .semibold)).foregroundStyle(Theme.text)
             Text(text).font(.system(size: Theme.body)).foregroundStyle(Theme.text2).multilineTextAlignment(.center)
-            Button { close() } label: { Label("Close", systemImage: "xmark") }.playPillStyle()
+            if model.canRetry {
+                HStack(spacing: 16) {
+                    Button { model.interacted(); model.play() } label: { Label("Retry", systemImage: "arrow.clockwise") }
+                        .playPillStyle()
+                        .remotePriority(5)
+                        #if os(tvOS)
+                        .focused($retryFocused)
+                        .onAppear { retryFocused = true }
+                        #endif
+                    Button { close() } label: { Label("Close", systemImage: "xmark") }.glassPillStyle()
+                }
+            } else {
+                Button { close() } label: { Label("Close", systemImage: "xmark") }.playPillStyle()
+            }
         }
         .padding(28)
         .glass(RoundedRectangle(cornerRadius: 24))
+        #if os(tvOS)
+        .focusSection()
+        .onExitCommand { close() }
+        #endif
         .frame(maxWidth: 520)
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(Color.black.opacity(0.6))

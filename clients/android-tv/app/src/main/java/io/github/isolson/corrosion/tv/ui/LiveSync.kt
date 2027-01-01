@@ -15,7 +15,8 @@ internal class LiveSync(freshTune: Boolean = false) {
     private var threshold: Long? = if (freshTune) 120L else 750L
     private var firstPlaying: Long? = null
     private var speed = 1f
-    private var started = 0L
+    private var progressAt = 0L
+    private var progressGap = 0L
     private var suspended = false
 
     fun sample(date: Long?, sent: Long, received: Long) {
@@ -46,11 +47,12 @@ internal class LiveSync(freshTune: Boolean = false) {
         // Ignore clock noise once aligned and abandon a correction that never converges.
         if (suspended) return Correction()
         val direction = if (error > 0) 1.005f else 0.995f
-        if (previous == 1f && gap > 50) {
-            started = now
-            speed = direction
-        } else if (previous == direction) {
-            if (now - started >= 160_000) suspended = true else speed = direction
+        if ((previous == 1f && gap > 50) || previous == direction) {
+            if (previous == 1f || progressGap - gap >= 50) {
+                progressAt = now
+                progressGap = gap
+            }
+            if (now - progressAt >= 160_000) suspended = true else speed = direction
         }
         return Correction(speed)
     }

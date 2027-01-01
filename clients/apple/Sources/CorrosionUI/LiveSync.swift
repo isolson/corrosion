@@ -13,7 +13,8 @@ struct LiveSync {
         initialThreshold = freshTune ? 0.12 : 0.75
     }
     private var rate: Float = 1
-    private var started = 0.0
+    private var progressAt = 0.0
+    private var progressGap = 0.0
     private var suspended = false
 
     static func playlist(_ url: URL) -> URL? {
@@ -52,11 +53,12 @@ struct LiveSync {
         // Start outside the jitter band and settle at normal speed without reversing.
         guard !suspended else { return .rate(1) }
         let direction: Float = error > 0 ? 1.005 : 0.995
-        if previous == 1, gap > 0.05 {
-            started = now
-            rate = direction
-        } else if previous == direction {
-            if now - started >= 160 { suspended = true } else { rate = direction }
+        if (previous == 1 && gap > 0.05) || previous == direction {
+            if previous == 1 || progressGap - gap >= 0.05 {
+                progressAt = now
+                progressGap = gap
+            }
+            if now - progressAt >= 160 { suspended = true } else { rate = direction }
         }
         return .rate(rate)
     }

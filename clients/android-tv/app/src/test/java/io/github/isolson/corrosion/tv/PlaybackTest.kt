@@ -71,6 +71,25 @@ class PlaybackTest {
         assertNull(sync.correction(140_000, 100_000, 140_000, 200_000).seek)
     }
 
+    @Test fun longMidstreamRecovery() {
+        for (offset in listOf(-2000L, 2000L)) {
+            val sync = LiveSync(freshTune = true)
+            var position = 5000.0
+            for (ms in 0L..410_000L step 500L) {
+                if (ms == 500L) position += offset
+                if (ms % 8000 == 0L) sync.sample(105_000 + ms, ms, ms)
+                val change = sync.correction(ms, 100_000, position.toLong(), 500_000)
+                assertNull(change.seek)
+                assertTrue(change.speed in 0.995f..1.005f)
+                if (ms == 410_000L) {
+                    assertTrue(kotlin.math.abs(position - 415_000) <= 16)
+                    assertEquals(1f, change.speed)
+                }
+                position += change.speed * 500
+            }
+        }
+    }
+
     @Test fun sharedClockIgnoresNoiseAndStopsUnproductiveCorrection() {
         val sync = LiveSync()
         for (ms in 0L..200_000L step 1000L) {

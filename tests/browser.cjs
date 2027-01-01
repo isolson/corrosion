@@ -2783,6 +2783,32 @@ async function test() {
     assert.ok(drift[0] < 0.02);
     assert.ok(Math.abs(drift[1] - 5) < 0.001);
     assert.deepEqual(drift.slice(2), [1.005, 2]);
+    // A two-second midstream gap needs almost 400 s at 0.5%. Advance media time
+    // synthetically so both directions and a stalled correction run in milliseconds.
+    const recovery = await page.evaluate(async () => {
+      const { liveClock } = await import("/live-sync.js");
+      return [-2, 2, 0].map((offset) => {
+        const clock = liveClock(true);
+        const v = { currentTime: 5, playbackRate: 1, readyState: 4, seekable: { length: 1, start: () => 0, end: () => 500 } };
+        clock.sample(5000, 0, 0);
+        clock.adjust(v, 5000, 0);
+        v.currentTime += offset || -2;
+        for (let ms = 500; ms <= 410000; ms += 500) {
+          v.currentTime += (offset ? v.playbackRate : 1) / 2;
+          if (ms % 8000 === 0) clock.sample(5000 + ms, ms, ms);
+          const before = v.currentTime;
+          clock.adjust(v, before * 1000, ms);
+          if (v.currentTime !== before || Math.abs(v.playbackRate - 1) > 0.00501) throw Error("Unexpected jump or rate");
+          if (!offset && ms === 160500 && v.playbackRate !== 1) throw Error("Stuck correction");
+        }
+        return [Math.round(Math.abs(415 - v.currentTime) * 1000), v.playbackRate];
+      });
+    });
+    for (const [gap, rate] of recovery.slice(0, 2)) {
+      assert.ok(gap <= 15);
+      assert.equal(rate, 1);
+    }
+    assert.deepEqual(recovery[2], [2000, 1]);
     await composeRules({ browser, origin, state: await page.context().storageState() });
     await subtitleTracks({ browser, origin, state: await page.context().storageState() });
     await autoplay({ browser, origin, state: await page.context().storageState() });

@@ -4,7 +4,7 @@ Guidance for agents deploying and operating Corrosion over operator-provided SSH
 
 ## Watching Live TV together
 
-Tune the same channel on the same Corrosion server and match the Better Picture setting. Updated Apple, Android and supported web players line up automatically once the stream buffers, even across accounts and networks. A new channel can jump once as it starts. During playback, smaller speed changes gradually correct drift. After a retry, a half-second difference can take about 100 seconds to close. If a large gap persists, pause and resume that screen to let it try again. Slow connections may fall out of sync. Pausing affects only that screen. Play brings it back into sync. TV and soundbar processing can add delay after playback.
+Tune the same channel on the same Corrosion server and match the Better Picture setting. Updated Apple, Android and supported web players line up automatically once the stream buffers, even across accounts and networks. A new channel can jump once as it starts. During playback, smaller speed changes gradually correct drift. A half-second difference can take about 100 seconds to close. After buffering, a two-second gap can take about seven minutes. The player keeps adjusting while the gap shrinks. If a large gap persists, pause and resume that screen to let it try again. Slow connections may fall out of sync. Pausing affects only that screen. Play brings it back into sync. TV and soundbar processing can add delay after playback.
 
 ## Live TV only
 

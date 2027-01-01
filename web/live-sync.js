@@ -2,7 +2,7 @@
 export function liveClock(freshTune = false) {
   let startupUntil;
   let offset, sampled = -Infinity, canSeek = true;
-  let rate = 1, started = 0, suspended = false;
+  let rate = 1, progressAt = 0, progressGap = 0, suspended = false;
   return {
     sample(date, sent, received) {
       if (!Number.isFinite(date) || date <= 0 || received - sent > 250) return;
@@ -34,11 +34,13 @@ export function liveClock(freshTune = false) {
           } else if (!suspended && gap > 15) {
             // Once aligned, ignore clock noise. Stop chasing a target that never converges.
             const direction = error > 0 ? 1.005 : 0.995;
-            if (rate === 1 && gap > 50) {
-              started = now;
-              next = direction;
-            } else if (rate === direction) {
-              if (now - started >= 160000) suspended = true;
+            if ((rate === 1 && gap > 50) || rate === direction) {
+              // Renew the timeout only on a net improvement larger than ordinary jitter.
+              if (rate === 1 || progressGap - gap >= 50) {
+                progressAt = now;
+                progressGap = gap;
+              }
+              if (now - progressAt >= 160000) suspended = true;
               else next = direction;
             }
           }

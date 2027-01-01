@@ -542,6 +542,191 @@ async fn invite_is_private_bound_to_one_user_and_single_use() {
 }
 
 #[tokio::test]
+async fn invites_persist_across_restarts_and_respect_revocation_expiry_and_single_use() {
+    let s = Site::new(json!({})).await;
+    let aaron = s.post("/account/users", json!({"Username":"Aaron"})).await;
+    let temp = s.post("/account/users", json!({"Username":"Temp"})).await;
+    let manager = s
+        .post(
+            "/account/users",
+            json!({"Username":"Manager","IsUserManager":true}),
+        )
+        .await;
+    let guest = s.post("/account/users", json!({"Username":"Guest"})).await;
+    let manager_cookie = browser(&s, &manager["Id"]).await;
+
+    let kept = s
+        .post("/account/invites", json!({"user_id":aaron["Id"]}))
+        .await;
+    let revoked = s
+        .post("/account/invites", json!({"user_id":aaron["Id"]}))
+        .await;
+    let orphaned = s
+        .post("/account/invites", json!({"user_id":temp["Id"]}))
+        .await;
+    let delegated = value(
+        s.public("POST", "/account/invites")
+            .header("cookie", &manager_cookie)
+            .header("origin", &s.app.cfg.origin)
+            .json(&json!({"user_id":guest["Id"]})),
+    )
+    .await;
+
+    // Explicit revocation and user deletion remove their invites from persisted state.
+    expect(
+        s.req(
+            "DELETE",
+            &format!("/account/invites/{}", revoked["id"].as_str().unwrap()),
+        ),
+        204,
+    )
+    .await;
+    expect(
+        s.req(
+            "DELETE",
+            &format!("/account/users/{}", temp["Id"].as_str().unwrap()),
+        ),
+        204,
+    )
+    .await;
+
+    // Plaintext tokens are never written to state.json; only digests are persisted.
+    let saved = fs::read_to_string(&s.app.cfg.state).unwrap();
+    for link in [&kept, &revoked, &orphaned, &delegated] {
+        assert!(!saved.contains(link["token"].as_str().unwrap()));
+    }
+
+    // Add an already-expired invite directly into state.json to verify pruning on restart.
+    let expired_token = id() + &id();
+    let mut raw_state: V = serde_json::from_str(&saved).unwrap();
+    raw_state["invites"][hash(&expired_token)] = json!({
+        "id": id(),
+        "uid": aaron["Id"],
+        "expires": (chrono::Utc::now() - chrono::Duration::seconds(5)).to_rfc3339(),
+    });
+    fs::write(&s.app.cfg.state, serde_json::to_vec(&raw_state).unwrap()).unwrap();
+
+    // Restart with a brand-new Server instance reading the same state.json.
+    let restart = || async {
+        let cfg = json!({
+            "movies": s.app.cfg.movies,
+            "state": s.app.cfg.state,
+            "api_key": s.app.cfg.api_key,
+            "origin": s.app.cfg.origin,
+        });
+        let server = Server::new(serde_json::from_value(cfg).unwrap());
+        serve(server.router()).await
+    };
+    let base1 = restart().await;
+    let listed = value(
+        s.http
+            .get(format!("{base1}/account/invites"))
+            .header("x-emby-token", &s.app.cfg.api_key),
+    )
+    .await;
+    let listed_ids: Vec<&str> = listed
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|i| i["id"].as_str().unwrap())
+        .collect();
+    assert_eq!(listed_ids.len(), 2);
+    assert!(listed_ids.contains(&kept["id"].as_str().unwrap()));
+    assert!(listed_ids.contains(&delegated["id"].as_str().unwrap()));
+
+    // Revoked, deleted-user, and expired invites stay rejected after restart.
+    for token in [
+        revoked["token"].as_str().unwrap(),
+        orphaned["token"].as_str().unwrap(),
+        expired_token.as_str(),
+    ] {
+        expect(
+            s.http
+                .post(format!("{base1}/auth/invite/inspect"))
+                .json(&json!({"token":token})),
+            404,
+        )
+        .await;
+    }
+
+    // Active invite survives restart and completes WebAuthn registration cleanly.
+    let inspected = value(
+        s.http
+            .post(format!("{base1}/auth/invite/inspect"))
+            .json(&json!({"token":kept["token"]})),
+    )
+    .await;
+    assert_eq!(inspected["username"], "Aaron");
+    assert_eq!(inspected["expires_at"], kept["expires_at"]);
+
+    let flow = value(
+        s.http
+            .post(format!("{base1}/auth/invite/start"))
+            .json(&json!({"token":kept["token"]})),
+    )
+    .await;
+    let (mut reg, _) = registration(&flow);
+    reg["token"] = kept["token"].clone();
+    let res = expect(
+        s.http
+            .post(format!("{base1}/auth/invite/finish"))
+            .json(&reg),
+        204,
+    )
+    .await;
+    let cookie = res.headers()["set-cookie"]
+        .to_str()
+        .unwrap()
+        .split(';')
+        .next()
+        .unwrap()
+        .to_owned();
+    assert_eq!(
+        value(
+            s.http
+                .get(format!("{base1}/Users/Me"))
+                .header("cookie", &cookie),
+        )
+        .await["Id"],
+        aaron["Id"]
+    );
+
+    // Delegated invite keeps its issuer across restart: revoking the manager blocks completion.
+    let d_flow = value(
+        s.http
+            .post(format!("{base1}/auth/invite/start"))
+            .json(&json!({"token":delegated["token"]})),
+    )
+    .await;
+    expect(
+        s.http
+            .post(format!("{base1}/account/users"))
+            .header("x-emby-token", &s.app.cfg.api_key)
+            .json(&json!({"Username":"Manager","UserId":manager["Id"],"IsUserManager":false})),
+        200,
+    )
+    .await;
+    let (mut d_reg, _) = registration(&d_flow);
+    d_reg["token"] = delegated["token"].clone();
+    expect(
+        s.http
+            .post(format!("{base1}/auth/invite/finish"))
+            .json(&d_reg),
+        403,
+    )
+    .await;
+    // Second restart: the redeemed invite cannot be replayed.
+    let base2 = restart().await;
+    expect(
+        s.http
+            .post(format!("{base2}/auth/invite/inspect"))
+            .json(&json!({"token":kept["token"]})),
+        404,
+    )
+    .await;
+}
+
+#[tokio::test]
 async fn tv_password_is_exact_native_only_and_reports_use_and_playback() {
     let s = Site::new(json!({})).await;
     let issued = s

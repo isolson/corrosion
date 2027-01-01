@@ -105,6 +105,8 @@ pub struct Db {
     pub tuner_slots: Option<usize>,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub setup_code: Option<SetupCode>,
+    #[serde(default, skip_serializing_if = "Map::is_empty")]
+    pub invites: Map<String, invites::Invite>,
     // Per-installation secret keying artwork capability tags.
     #[serde(default, skip_serializing_if = "String::is_empty")]
     pub tag_key: String,
@@ -130,11 +132,16 @@ impl Db {
                     for device in db.devices.values_mut().filter(|d| d.uid == "admin") {
                         device.uid = ADMIN.into()
                     }
+                    for invite in db.invites.values_mut().filter(|i| i.uid == "admin") {
+                        invite.uid = ADMIN.into()
+                    }
                 }
                 // Older sessions have no reliable link to their issuing credential.
                 let now = chrono::Utc::now();
                 db.devices
                     .retain(|_, d| d.has_provenance() && !d.expired(now));
+                db.invites
+                    .retain(|_, i| i.expires > now && db.users.contains_key(&i.uid));
                 if db.tag_key.is_empty() {
                     db.tag_key = id() + &id();
                     db.dirty = true;
@@ -1185,6 +1192,7 @@ fn local(a: &App, r: &Call, p: &[&str], uid: Option<&str>) -> Result {
                 db.check_target(a, r, caller, k)?;
                 db.users.remove(*k);
                 db.devices.retain(|_, d| d.uid != *k);
+                db.invites.retain(|_, i| i.uid != *k);
                 empty()
             })
         }

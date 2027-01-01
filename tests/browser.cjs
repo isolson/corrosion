@@ -1301,9 +1301,11 @@ async function crowdedPickers({ browser, origin, state }) {
     await sheet.getByRole("heading", { name: "Invite alice-901" }).waitFor();
     await sheet.locator('[data-ui="invite-copy"]:not([disabled])').waitFor();
     assert.deepEqual(seen.invites, [{ user_id: "u900" }, { user_id: "u901" }]);
+    // Switching users leaves the earlier invite active; only explicit "Cancel invite" revokes.
+    assert.deepEqual(seen.revoked, []);
     await sheet.getByRole("button", { name: "Cancel invite" }).click();
     await page.getByText("Invite cancelled.").waitFor();
-    assert.deepEqual(seen.revoked.map((u) => u.split("/").pop()), ["inv1", "inv2"]);
+    assert.deepEqual(seen.revoked.map((u) => u.split("/").pop()), ["inv2"]);
     // Cancel while the invite is still being created: it is revoked as soon as it exists.
     let finish;
     inviteGate = new Promise((resolve) => (finish = resolve));
@@ -1315,8 +1317,16 @@ async function crowdedPickers({ browser, origin, state }) {
     await sheet.waitFor({ state: "detached" });
     finish();
     inviteGate = null;
-    for (let i = 0; i < 20 && seen.revoked.length < 3; i++) await page.waitForTimeout(50);
-    assert.deepEqual(seen.revoked.map((u) => u.split("/").pop()), ["inv1", "inv2", "inv3"]);
+    for (let i = 0; i < 20 && seen.revoked.length < 2; i++) await page.waitForTimeout(50);
+    assert.deepEqual(seen.revoked.map((u) => u.split("/").pop()), ["inv2", "inv3"]);
+    // Closing with Done leaves the invite active.
+    await page.locator('[data-ui="invite-open"]').click();
+    await sheet.locator('[data-ui="user-search"]').fill("alice-903");
+    await sheet.locator('[role="option"]').filter({ hasText: "alice-903" }).click();
+    await sheet.locator('[data-ui="invite-copy"]:not([disabled])').waitFor();
+    await sheet.getByRole("button", { name: "Done" }).click();
+    await sheet.waitFor({ state: "detached" });
+    assert.deepEqual(seen.revoked.map((u) => u.split("/").pop()), ["inv2", "inv3"]);
 
     // Admin → Users: a count, a search box and pages of 25.
     await page.locator("#usersTitle").getByText("Users · 1,000").waitFor();

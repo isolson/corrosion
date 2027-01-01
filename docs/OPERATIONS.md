@@ -27,7 +27,7 @@ Set `BIN` to the Corrosion executable and `CFG` to the private configuration fil
 
 1. As administrator, send `POST /account/invites` with the existing account ID in `user_id` (or use **Invite someone with a Passkey** in `#/connect` or `#/admin`). Only the creation response includes the token and relative `url`.
 2. Add the public origin to `url` and send the link privately. The recipient opens it, checks the account name and selects **Create passkey**. The browser clears the link fragment and sends the token only in JSON request bodies. Success signs in that user; existing passkeys stay valid.
-3. Use `GET /account/invites` to list active invites and `DELETE /account/invites/{id}` to revoke one. Each link works once and expires after 24 hours or a server restart. The server accepts up to 128 active invites.
+3. Use `GET /account/invites` to list active invites and `DELETE /account/invites/{id}` to revoke one. Each link works once, lasts 24 hours across server restarts, and is revoked only when explicitly cancelled. The server accepts up to 128 active invites.
 
 ## Connect a TV
 

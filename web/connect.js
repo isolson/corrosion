@@ -580,6 +580,7 @@ async function mountInvite(opener, preselect = null) {
   const foot = h("p", { class: "invite-foot" });
   const copy = h("button", { type: "button", class: "btn primary fx", data: { ui: "invite-copy" } }, icon("copy"), "Copy link");
   const share = h("button", { type: "button", class: "btn glass fx", data: { ui: "invite-share" } }, icon("share"), "Share…");
+  const done = h("button", { type: "button", class: "btn glass fx small" }, icon("check"), "Done");
   const cancel = h("button", { type: "button", class: "btn glass fx small" }, icon("x"), "Cancel invite");
   const picker = userPicker({
     label: "Invite for",
@@ -599,25 +600,28 @@ async function mountInvite(opener, preselect = null) {
     link,
     h("div", { class: "invite-actions" }, copy, share),
     foot,
-    cancel,
+    h("div", { class: "invite-actions" }, done, cancel),
   );
   const scrim = h("div", { class: "scrim" });
   const root = h("div", { class: "sheet-layer" }, scrim, h("section", { class: "sheet-bottom glass", data: { ui: "invite" }, role: "dialog", "aria-modal": "true", "aria-labelledby": "inviteTitle" }, body));
   const url = () => location.origin + "/#invite=" + current.token;
   const revoke = () => current && api("/account/invites/" + current.id, "DELETE").catch(() => {});
-  let closed = false;
+  let closed = false,
+    active = null;
   async function make() {
+    const req = { cancelled: false };
+    active = req;
     tile.classList.add("loading");
-    const old = current;
     current = null;
-    if (old) api("/account/invites/" + old.id, "DELETE").catch(() => {});
     title.textContent = "Invite " + target.Name;
     copy.disabled = share.disabled = true;
+    cancel.disabled = false;
     const asked = target;
     try {
       const made = await api("/account/invites", "POST", { user_id: asked.Id });
-      // A newer pick replaced this one, or the sheet closed, while it was being created.
-      if (closed || asked !== target) return api("/account/invites/" + made.id, "DELETE").catch(() => {});
+      // Only an explicit "Cancel invite" revokes an invite; switching users or closing leaves it valid.
+      if (req.cancelled) return api("/account/invites/" + made.id, "DELETE").catch(() => {});
+      if (closed || active !== req) return;
       current = made;
       copy.disabled = share.disabled = false;
       tile.replaceChildren(qrSvg(url()));
@@ -626,6 +630,7 @@ async function mountInvite(opener, preselect = null) {
       const at = new Date(made.expires_at).toLocaleTimeString([], { hour: "numeric", minute: "2-digit" });
       foot.textContent = "Single-use link · expires in 24 hours (" + at + ")";
     } catch (err) {
+      if (closed || active !== req) return;
       closeSheet();
       message(err.message, true);
     }
@@ -640,7 +645,9 @@ async function mountInvite(opener, preselect = null) {
     if (navigator.share) navigator.share({ title: "Corrosion invite", text, url: url() }).catch(() => {});
     else location.href = "mailto:?subject=" + encodeURIComponent("Corrosion invite") + "&body=" + encodeURIComponent(text);
   });
+  done.addEventListener("click", closeSheet);
   cancel.addEventListener("click", async () => {
+    if (active) active.cancelled = true;
     await revoke();
     current = null;
     closeSheet();
@@ -666,7 +673,7 @@ async function mountInvite(opener, preselect = null) {
     await make();
     if (!current) return;
   } else {
-    copy.disabled = share.disabled = true;
+    copy.disabled = share.disabled = cancel.disabled = true;
     tile.replaceChildren(h("span", { class: "qr-empty", text: "Choose a user to create an invite link." }));
     link.textContent = "";
     foot.textContent = "Search " + count(usersTotal()) + " users to create a single-use invite link.";

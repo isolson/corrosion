@@ -2271,4 +2271,12 @@ async fn request_inventory_holds_on_skipped_video_or_an_empty_mount() {
     fs::rename(film, dir.path().join("unmounted.mp4")).unwrap();
     s.app.scan_now();
     expect(s.req("GET", route), 503).await;
+    let staging = movies.join(".staging");
+    symlink(dir.path(), &staging).unwrap();
+    s.app.scan_now();
+    expect(s.req("GET", route), 503).await;
+    fs::remove_file(&staging).unwrap();
+    fs::create_dir(&staging).unwrap();
+    s.app.scan_now();
+    assert_eq!(s.get(route).await["Present"], false);
 }

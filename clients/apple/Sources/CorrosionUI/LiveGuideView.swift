@@ -108,15 +108,19 @@ final class LiveModel {
     @ObservationIgnored private var gridCache: (start: Date, end: Date, epoch: Int, rows: [GuideGridRow])?
 
     /// Fetches programmes so [start, end] is covered. Refetches after five minutes so late guide edits appear.
-    func ensureGrid(from start: Date, to end: Date) async {
+    /// Returns whether the requested window is covered, including by cached listings if a refresh fails.
+    @discardableResult
+    func ensureGrid(from start: Date, to end: Date) async -> Bool {
+        let covered = gridRange.map { $0.start <= start && $0.end >= end } ?? false
         let fresh = gridFetchedAt.map { clock().timeIntervalSince($0) < 300 } ?? false
-        if fresh, let range = gridRange, range.start <= start, range.end >= end { return }
+        if fresh && covered { return true }
         let from = min(start, GuideGrid.slotStart(clock()))
         let until = max(end, start.addingTimeInterval(6 * 3600))
-        guard let list = try? await account.client.programs(overlapping: from, until: until), !Task.isCancelled else { return }
+        guard let list = try? await account.client.programs(overlapping: from, until: until), !Task.isCancelled else { return covered }
         if gridPrograms != list { gridPrograms = list }
         gridRange = (from, until)
         gridFetchedAt = clock()
+        return true
     }
 
     /// Grid rows for the filtered channels in [start, end], cached until the inputs change.

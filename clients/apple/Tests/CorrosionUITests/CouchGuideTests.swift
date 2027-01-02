@@ -553,6 +553,40 @@ import Testing
         #expect(selected(remote)?.rect == before, "focus stays on the channel")
     }
 
+    @Test func playerGuideKeepsTheChannelWhenListingsRecoverAfterASuspend() async throws {
+        let f = try fixture()
+        let model = await loadedModel(f)
+        let remote = CouchRemote()
+        remote.active = true
+        remote.couchLayout = true
+        var picked: String?
+        let guide = GuideGridView(model: model, account: f.account, startChannelId: "c2",
+                                  previewDelay: .milliseconds(10), tick: .seconds(3600)) { picked = $0.id }
+        let window = host(guide, remote: remote, session: f.session, playback: PlaybackCoordinator())
+        defer { window.contentView = nil }
+        try await waitUntil(window) { loaded(remote) && selected(remote) != nil }
+        try await press(remote, .right, window: window)
+        let before = try #require(selected(remote)).rect
+        try #require(abs(before.width - GuideGridView.channelColumn) > 1)
+
+        // Only waking the window and the prompt retry can load today's programmes before the next tick.
+        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: window)
+        try await Task.sleep(for: .milliseconds(50))
+        f.transport.respond("GET", "/LiveTv/Programs", status: 503)
+        f.transport.delay("GET", "/LiveTv/Programs", by: .milliseconds(100))
+        try await pass(20 * 3600, f, model)
+        NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        let start = Format.rfc3339(GuideGrid.slotStart(model.clock()))
+        try await waitUntil(window) { model.gridPrograms.contains { $0.startDate == start } && loaded(remote) }
+        try #require(model.gridPrograms.contains { $0.startDate == start })
+        try #require(loaded(remote))
+        try await waitUntil(window) { selected(remote)?.rect == before }
+        #expect(selected(remote)?.rect == before)
+        try await press(remote, .select, window: window)
+        #expect(picked == "c2", "Select still tunes the channel the viewer was browsing")
+        #expect(tunes(f.transport).isEmpty, "the in-player guide never opens a preview")
+    }
+
     @Test func aWindowPagedAheadStaysUntilItPasses() async throws {
         let f = try fixture()
         let model = await loadedModel(f)

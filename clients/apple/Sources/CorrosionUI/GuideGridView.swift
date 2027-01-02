@@ -124,13 +124,22 @@ struct GuideGridView: View {
         }
         .padding(.horizontal, Theme.safeInset)
         .task(id: "\(windowStart.timeIntervalSince1970)|\(model.gridEpoch)|\(inFront)") {
-            // ensureGrid refetches only when the window is uncovered or the data is five minutes old.
+            var retried = false
             while !Task.isCancelled {
                 // Listings load before the window moves, so focus lands on a programme and not a gap.
                 let start = max(windowStart, GuideGrid.slotStart(model.clock()))
-                await model.ensureGrid(from: start, to: end(of: start))
+                let covered = await model.ensureGrid(from: start, to: end(of: start))
                 guard !Task.isCancelled else { return }
-                if start > windowStart { moveWindow(to: start) }
+                if start > windowStart {
+                    if covered {
+                        moveWindow(to: start)
+                    } else if !retried {
+                        // Keep the focused block while the connection wakes up. Retry once before the next tick.
+                        retried = true
+                        try? await Task.sleep(for: min(tick, .seconds(1)))
+                        continue
+                    }
+                }
                 try? await Task.sleep(for: tick)
             }
         }

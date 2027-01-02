@@ -370,6 +370,7 @@ async fn account_writes_need_a_browser_session_and_omitted_caps_persist() {
             ("DELETE", "/account/devices/x"),
             ("DELETE", "/account/users/x"),
             ("POST", "/QuickConnect/Authorize"),
+            ("GET", "/Library/RequestFile/unavailable"),
             ("GET", "/Sessions"),
             ("POST", "/Library/Refresh"),
         ] {

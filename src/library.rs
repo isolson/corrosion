@@ -1,5 +1,7 @@
 use super::*;
 pub(crate) mod genres;
+mod inventory;
+mod request_file;
 use chrono::Datelike;
 use std::path::Path;
 use subtle::ConstantTimeEq;
@@ -481,6 +483,11 @@ fn probe(root: &Path, p: &Path, meta: &fs::Metadata, cache: &Probes) -> (Probe, 
 #[derive(Clone, Default, Serialize, Deserialize)]
 #[serde(default)]
 pub struct Nfo {
+    #[serde(
+        rename = "inventory_source_v2",
+        skip_serializing_if = "Option::is_none"
+    )]
+    source: Option<Box<request_file::Source>>,
     size: u64,
     mtime: (i64, i64),
     // First element of each name in NFO_TAGS, present even when empty.
@@ -577,11 +584,17 @@ fn join_documents(xml: &str) -> String {
     joined
 }
 // Invalid XML yields no fields, exactly as a missing NFO.
+#[cfg(test)]
 fn parse_nfo(xml: &str, size: u64, mtime: (i64, i64)) -> Nfo {
+    parse_metadata(xml, size, mtime, false)
+}
+
+fn parse_metadata(xml: &str, size: u64, mtime: (i64, i64), inventory: bool) -> Nfo {
     let mut nfo = Nfo {
         size,
         mtime,
         version: NFO_VERSION,
+        source: inventory.then(|| Box::new(request_file::Source::Unknown)),
         ..Default::default()
     };
     let joined;
@@ -606,6 +619,15 @@ fn parse_nfo(xml: &str, size: u64, mtime: (i64, i64)) -> Nfo {
         }
     }
     let first = roots[0];
+    if let Some(source) = &mut nfo.source
+        && size <= 512 * 1024
+    {
+        **source = if multiple {
+            request_file::episodes(xml, roots.len()).unwrap_or(request_file::Source::Unknown)
+        } else {
+            request_file::scanned(first)
+        };
+    }
     fn find<'a>(root: roxmltree::Node<'a, '_>, tag: &str) -> Option<&'a str> {
         let node = root.descendants().find(|n| n.has_tag_name(tag))?;
         Some(node.text().unwrap_or_default().trim())
@@ -689,6 +711,8 @@ struct Context<'a> {
     // Primary image (path, tag) -> aspect ratio from the previous catalog, so
     // unchanged artwork skips opening and reading image headers on warm scans.
     prev_aspects: Map<(&'a Path, &'a str), f64>,
+    inventory: bool,
+    missing_nfo: std::sync::atomic::AtomicBool,
     fresh: Mutex<Nfos>,
     read: std::sync::atomic::AtomicUsize,
 }
@@ -706,7 +730,12 @@ impl Context<'_> {
         use std::os::unix::fs::MetadataExt;
         let meta = fs::symlink_metadata(p).ok().filter(|m| m.is_file())?;
         let (size, mtime) = (meta.len(), (meta.mtime(), meta.mtime_nsec()));
-        let fresh = |c: &&Nfo| c.size == size && c.mtime == mtime && c.version == NFO_VERSION;
+        let fresh = |c: &&Nfo| {
+            c.size == size
+                && c.mtime == mtime
+                && c.version == NFO_VERSION
+                && (!self.inventory || c.source.is_some())
+        };
         // Fast path: check read-only previous NFO map before touching the shared mutex.
         if let Some(hit) = self.nfos.get(p).filter(fresh) {
             let mut map = self.fresh.lock().unwrap();
@@ -718,7 +747,7 @@ impl Context<'_> {
         }
         let xml = text(root, p).ok()?;
         self.read.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
-        let nfo = parse_nfo(&xml, size, mtime);
+        let nfo = parse_metadata(&xml, size, mtime, self.inventory);
         self.fresh.lock().unwrap().insert(p.into(), nfo.clone());
         Some(nfo)
     }
@@ -1150,7 +1179,14 @@ fn build(
         .into_iter()
         .flatten()
         .filter(|n| listed(n))
-        .find_map(|n| ctx.nfo(root, &n))
+        .find_map(|n| {
+            let metadata = ctx.nfo(root, &n);
+            if ctx.inventory && metadata.is_none() {
+                ctx.missing_nfo
+                    .store(true, std::sync::atomic::Ordering::Relaxed);
+            }
+            metadata
+        })
         .unwrap_or_default();
     let parse_u32 = |s: &Option<Box<str>>| s.as_deref().and_then(|v| v.parse::<u32>().ok());
     // Jellyfin stores a movie by its file or by its folder.
@@ -1476,29 +1512,49 @@ struct WalkedDir {
     subdirs: Vec<PathBuf>,
     media: Vec<(PathBuf, fs::Metadata)>,
 }
-fn walk_one(dir: &Path) -> Option<WalkedDir> {
-    let list = fs::read_dir(dir).ok()?;
+fn walk_one(dir: &Path, complete: &std::sync::atomic::AtomicBool) -> Option<WalkedDir> {
+    let failed = || complete.store(false, std::sync::atomic::Ordering::Relaxed);
+    let list = fs::read_dir(dir).inspect_err(|_| failed()).ok()?;
     // Skip hidden entries: remux temporaries, AppleDouble files, trash folders.
     let mut entries = list
-        .flatten()
+        .filter_map(|e| e.inspect_err(|_| failed()).ok())
         .filter(|e| !e.file_name().as_encoded_bytes().starts_with(b"."))
-        .filter_map(|e| Some((e.file_name(), e.file_type().ok()?, e)))
+        .filter_map(|e| {
+            Some((
+                e.file_name(),
+                e.file_type().inspect_err(|_| failed()).ok()?,
+                e,
+            ))
+        })
         .collect::<Vec<_>>();
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut files = Files::new();
     let mut subdirs = Vec::new();
     let mut media = Vec::new();
     for (name, ty, entry) in entries {
+        if ty.is_dir() && ext(&dir.join(&name)) == "nfo" {
+            failed();
+        }
         if ty.is_dir() {
             subdirs.push(dir.join(name));
         } else if ty.is_file() {
             files.insert(name.clone());
             let p = dir.join(name);
-            if MEDIA.contains(&ext(&p).as_str())
-                && let Ok(meta) = entry.metadata()
+            let suffix = ext(&p);
+            // These formats are visible to the migration audit but absent from the player.
+            if matches!(
+                suffix.as_str(),
+                "wmv" | "mpg" | "mpeg" | "m2ts" | "iso" | "vob" | "flv"
+            ) {
+                failed();
+            }
+            if MEDIA.contains(&suffix.as_str())
+                && let Ok(meta) = entry.metadata().inspect_err(|_| failed())
             {
                 media.push((p, meta));
             }
+        } else {
+            failed();
         }
     }
     Some(WalkedDir {
@@ -1510,12 +1566,17 @@ fn walk_one(dir: &Path) -> Option<WalkedDir> {
 // List each directory once across a bounded worker pool. Never follow symlinks:
 // they are neither descended nor listed, so every indexed path stays under the
 // canonical root. Return false if `root` itself cannot be listed.
-fn walk(root: &Path, dirs: &mut Dirs, media: &mut Vec<(PathBuf, fs::Metadata)>) -> bool {
+fn walk(
+    root: &Path,
+    dirs: &mut Dirs,
+    media: &mut Vec<(PathBuf, fs::Metadata)>,
+    complete: &std::sync::atomic::AtomicBool,
+) -> bool {
     let Some(WalkedDir {
         files: root_files,
         subdirs: initial_subdirs,
         media: root_media,
-    }) = walk_one(root)
+    }) = walk_one(root, complete)
     else {
         return false;
     };
@@ -1593,7 +1654,7 @@ fn walk(root: &Path, dirs: &mut Dirs, media: &mut Vec<(PathBuf, fs::Metadata)>) 
                             files,
                             subdirs,
                             media: found_media,
-                        }) = walk_one(&dir)
+                        }) = walk_one(&dir, complete)
                         {
                             local_dirs.push((dir, files));
                             local_media.extend(found_media);
@@ -1695,6 +1756,7 @@ fn release_date(
 // only the items it can return.
 #[derive(Default)]
 pub struct Catalog {
+    inventory: Option<inventory::Index>,
     items: Vec<Item>,
     // First position of each key.
     keys: Map<String, usize>,
@@ -1858,6 +1920,7 @@ impl std::ops::Deref for Catalog {
     }
 }
 pub struct Scan {
+    pub complete: bool,
     pub items: Vec<Item>,
     pub probes: Probes,
     pub nfos: Nfos,
@@ -1870,6 +1933,7 @@ pub struct Scan {
 // only NFOs whose (path, size, mtime) is not in `nfos`. A root that cannot be
 // listed, such as a mount that is not ready, keeps its items from `prev` and
 // its cache entries. A readable empty root has no items.
+#[cfg(test)]
 pub fn scan(
     movies: &[PathBuf],
     shows: &[PathBuf],
@@ -1879,7 +1943,21 @@ pub fn scan(
     imported: &Imported,
     tag_key: &str,
 ) -> Scan {
+    scan_libraries((movies, shows), cache, nfos, prev, imported, tag_key, false)
+}
+
+pub fn scan_libraries(
+    (movies, shows): (&[PathBuf], &[PathBuf]),
+    cache: &Probes,
+    nfos: &Nfos,
+    prev: &[Item],
+    imported: &Imported,
+    tag_key: &str,
+    inventory: bool,
+) -> Scan {
+    let walk_complete = std::sync::atomic::AtomicBool::new(true);
     let mut out = Scan {
+        complete: true,
         items: vec![],
         probes: Probes::new(),
         nfos: Nfos::new(),
@@ -1899,10 +1977,12 @@ pub fn scan(
         }
     }
     let ctx = Context {
+        inventory,
         imported,
         tag_key,
         nfos,
         prev_aspects,
+        missing_nfo: Default::default(),
         fresh: Default::default(),
         read: Default::default(),
     };
@@ -1917,11 +1997,13 @@ pub fn scan(
             let meta = root.symlink_metadata();
             // A root that is a symlink or a file is never indexed.
             if meta.as_ref().is_ok_and(|m| !m.is_dir()) {
+                out.complete = false;
                 continue;
             }
             let (mut dirs, mut media) = (Map::new(), vec![]);
             let found = meta.ok().and_then(|_| root.canonicalize().ok());
-            let Some(root) = found.filter(|r| walk(r, &mut dirs, &mut media)) else {
+            let Some(root) = found.filter(|r| walk(r, &mut dirs, &mut media, &walk_complete))
+            else {
                 out.unreadable += 1;
                 if let Some(root) = canonical(root) {
                     for it in prev.iter().filter(|i| i.root == root) {
@@ -1939,6 +2021,8 @@ pub fn scan(
                 }
                 continue;
             };
+            // A readable empty mount point cannot prove that titles are missing.
+            out.complete &= !media.is_empty();
             let root = &root;
             let lib = key(root);
             let lib_arc = SharedStr::from(lib.as_str());
@@ -2057,6 +2141,7 @@ pub fn scan(
                     let rel = p.strip_prefix(root).unwrap();
                     // An episode directly under the root has no series folder.
                     if rel.components().count() < 2 {
+                        out.complete = false;
                         continue;
                     }
                     let series = root.join(rel.iter().next().unwrap());
@@ -2109,6 +2194,7 @@ pub fn scan(
             cover(&mut out.items[at..], root, &ctx);
         }
     }
+    out.complete &= walk_complete.into_inner() && !ctx.missing_nfo.into_inner();
     out.nfos = ctx.fresh.into_inner().unwrap();
     out.nfo_read = ctx.read.into_inner();
     out
@@ -4226,6 +4312,27 @@ fn render_items<'a>(
         .collect())
 }
 pub async fn route(a: &App, r: &Call, p: &[&str], uid: &str) -> Result {
+    if let ["Library", "RequestFile" | "RequestInventory", ..] = p {
+        if r.method != "GET"
+            || uid != ADMIN
+            || r.public()
+            || !r.ip.is_loopback()
+            || !bool::from(
+                hash(r.field("Token"))
+                    .as_bytes()
+                    .ct_eq(hash(&a.cfg.api_key).as_bytes()),
+            )
+        {
+            return Err(DENY);
+        }
+        return match p {
+            [_, "RequestFile", id] => request_file::lookup(a, id).await,
+            [_, "RequestInventory", kind, id] if a.cfg.request_inventory => {
+                inventory::lookup(a, kind, id)
+            }
+            _ => Err(MISS),
+        };
+    }
     let p = match p {
         ["Users", _, rest @ ..] => rest,
         _ => p,

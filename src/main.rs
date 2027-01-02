@@ -102,6 +102,7 @@ struct AndroidApp {
 #[serde(default, deny_unknown_fields)]
 struct Config {
     scan_interval_seconds: u32,
+    request_inventory: bool,
     genre_rules_file: Option<PathBuf>,
     #[serde(skip)]
     genre_rules: Option<library::genres::Rules>,
@@ -367,14 +368,14 @@ impl Server {
             let prev = self.items.read().unwrap().clone();
             let imported = library::Imported::load(&self.cfg.state);
             let (movies, shows) = (&self.cfg.movies, &self.cfg.shows);
-            let mut scan = library::scan(
-                movies,
-                shows,
+            let mut scan = library::scan_libraries(
+                (movies, shows),
                 &cache,
                 &nfos,
                 &prev,
                 &imported,
                 &self.tag_key,
+                self.cfg.request_inventory,
             );
             if let Some(rules) = &self.cfg.genre_rules {
                 rules.retain_movie_genres(&mut scan.items, &prev);
@@ -386,7 +387,13 @@ impl Server {
             .err()
             .map(|e| format!("{:?}", e.kind()));
         let saved = save_err.is_none();
+        let inventory = self
+            .cfg
+            .request_inventory
+            .then(|| scan.inventory(start))
+            .flatten();
         let library::Scan {
+            complete: _,
             mut items,
             probes,
             nfos,
@@ -400,7 +407,7 @@ impl Server {
             rules.apply(&mut items);
         }
         let item_count = items.len();
-        let next = Arc::new(library::Catalog::new(items));
+        let next = Arc::new(library::Catalog::new(items).with_inventory(inventory));
         let old = {
             let mut cur = self.items.write().unwrap();
             std::mem::replace(&mut *cur, next)

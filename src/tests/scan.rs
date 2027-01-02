@@ -727,6 +727,7 @@ fn unchanged_nfos_are_not_reread_and_changes_or_symlinks_invalidate_them() {
     )
     .unwrap();
     let empty = library::Scan {
+        complete: true,
         items: vec![],
         probes: Default::default(),
         nfos: Default::default(),
@@ -1913,4 +1914,361 @@ fn genre_tag_loss_on_same_path_and_split_phrase_use_fallback() {
     fs::write(&nfo, "<movie><plot>Detective investigates</plot></movie>").unwrap();
     app.scan_now();
     check_genre(&app, "Movie", "Unclassified");
+}
+
+#[tokio::test]
+async fn request_file_limits_path_and_identity_to_local_automation() {
+    let s = Site::new(json!({})).await;
+    let path = s.app.cfg.movies[0].join("film.mkv").canonicalize().unwrap();
+    let metadata = path.with_extension("nfo");
+    let movie = s.movie().await;
+    let id = movie["Id"].as_str().unwrap();
+    let route = format!("/Library/RequestFile/{id}");
+    expect(s.public("GET", &route), 401).await;
+    expect(s.req("GET", &route).header("x-corrosion-public", "1"), 401).await;
+    expect(
+        s.public("GET", &route)
+            .header("x-emby-token", &s.app.cfg.api_key),
+        403,
+    )
+    .await;
+    expect(s.req("POST", &route), 403).await;
+    expect(s.req("GET", &route), 404).await;
+    fs::write(
+        &metadata,
+        r#"<movie><uniqueid type="tmdb">75</uniqueid></movie>"#,
+    )
+    .unwrap();
+    let response = expect(s.req("GET", &route), 200).await;
+    assert_eq!(response.headers()["cache-control"], "private, no-store");
+    let item: V = response.json().await.unwrap();
+    assert_eq!(item["ProviderIds"]["Tmdb"], "75");
+    assert_eq!(item["Path"], json!(path));
+    assert_eq!(item["MediaSources"][0]["Id"], id);
+    assert_eq!(
+        item["MediaSources"][0]["Size"],
+        fs::metadata(&path).unwrap().len()
+    );
+    assert_eq!(item["MediaSources"][0]["SupportsDirectPlay"], true);
+    let public = s.get(&format!("/Items/{id}")).await;
+    assert!(public.get("Path").is_none() && public.get("ProviderIds").is_none());
+    for malformed in [
+        "<movie><tmdbid>0</tmdbid></movie>",
+        "<movie><tmdbid>1</tmdbid><tmdbid>2</tmdbid></movie>",
+        "<movie><tmdbid>1<!-- -->2</tmdbid></movie>",
+        "<movie><tmdbid>2</tmdbid>",
+        "<tvshow><tmdbid>2</tmdbid></tvshow>",
+    ] {
+        fs::write(&metadata, malformed).unwrap();
+        expect(s.req("GET", &route), 404).await;
+    }
+    fs::write(
+        &metadata,
+        format!(
+            "<movie><tmdbid>1</tmdbid>{}</movie>",
+            " ".repeat(512 * 1024)
+        ),
+    )
+    .unwrap();
+    expect(s.req("GET", &route), 404).await;
+    fs::write(&metadata, "<movie><tmdbid>75</tmdbid></movie>").unwrap();
+    fs::write(&path, b"changed").unwrap();
+    expect(s.req("GET", &route), 404).await;
+}
+
+#[tokio::test]
+async fn request_file_checks_the_parent_and_episode_sidecars() {
+    let s = Site::new(json!({})).await;
+    let series = s.app.cfg.shows[0].join("Drama");
+    let show = series.join("tvshow.nfo");
+    let episode = series.join("Season 1/episode.nfo");
+    let items = s
+        .get("/Items?IncludeItemTypes=Episode&Recursive=true")
+        .await;
+    let id = items["Items"][0]["Id"].as_str().unwrap();
+    let route = format!("/Library/RequestFile/{id}");
+    fs::write(&episode,r#"<episodedetails><season>1</season><episode>1</episode><uniqueid type="tvdb">107</uniqueid></episodedetails>"#).unwrap();
+    expect(s.req("GET", &route), 404).await;
+    fs::write(&show, "\u{feff}<tvshow><tvdbid>42</tvdbid></tvshow>").unwrap();
+    let item = s.get(&route).await;
+    assert_eq!(item["SeriesProviderIds"]["Tvdb"], "42");
+    assert_eq!(item["ProviderIds"]["Tvdb"], "107");
+    assert_eq!(item["ParentIndexNumber"], 1);
+    assert_eq!(item["IndexNumber"], 1);
+    fs::write(&episode,"<episodedetails><season>2</season><episode>1</episode><tvdbid>107</tvdbid></episodedetails>").unwrap();
+    expect(s.req("GET", &route), 404).await;
+    let moved = episode.with_extension("other");
+    fs::rename(&episode, &moved).unwrap();
+    fs::write(&moved,"<episodedetails><season>1</season><episode>1</episode><tvdbid>107</tvdbid></episodedetails>").unwrap();
+    symlink(moved, &episode).unwrap();
+    expect(s.req("GET", &route), 404).await;
+}
+
+#[tokio::test]
+async fn request_file_only_uses_movie_nfo_for_a_matching_folder() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("movies");
+    let folder = movies.join("movie-75");
+    let film = folder.join("movie-75.mp4");
+    fixture("h264-aac.mp4", &film);
+    fixture("h264-aac.mp4", &folder.join("other.mp4"));
+    fs::write(
+        folder.join("movie.nfo"),
+        r#"<movie><uniqueid type="tmdb">75</uniqueid></movie>"#,
+    )
+    .unwrap();
+    let s = Site::new(json!({"movies":[movies]})).await;
+    let route = |path: &Path| {
+        format!(
+            "/Library/RequestFile/{}",
+            &hash(path.canonicalize().unwrap().to_str().unwrap())[..32]
+        )
+    };
+    let lookup = route(&film);
+    assert_eq!(s.get(&lookup).await["ProviderIds"]["Tmdb"], "75");
+    expect(s.req("GET", &route(&folder.join("other.mp4"))), 404).await;
+    symlink("missing", film.with_extension("nfo")).unwrap();
+    expect(s.req("GET", &lookup), 404).await;
+}
+
+#[tokio::test]
+async fn request_inventory_requires_a_complete_scan_and_coalesces_split_series() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("movies");
+    let first = dir.path().join("shows");
+    let other = dir.path().join("next");
+    let film = movies.join("movie-75/movie-75.mp4");
+    fixture("h264-aac.mp4", &film);
+    fs::write(
+        film.parent().unwrap().join("movie.nfo"),
+        "<movie><tmdbid>75</tmdbid></movie>",
+    )
+    .unwrap();
+    let put = |root: &Path, n: u32, provider: u64| {
+        let folder = root.join("show");
+        let path = folder.join(format!("Season 01/S01E{n:02}.mp4"));
+        fixture("h264-aac.mp4", &path);
+        fs::write(
+            folder.join("tvshow.nfo"),
+            "<tvshow><tvdbid>42</tvdbid></tvshow>",
+        )
+        .unwrap();
+        fs::write(path.with_extension("nfo"),format!("<episodedetails><season>1</season><episode>{n}</episode><tvdbid>{provider}</tvdbid></episodedetails>")).unwrap();
+    };
+    put(&first, 1, 107);
+    put(&other, 1, 107);
+    put(&other, 2, 108);
+    let s =
+        Site::new(json!({"movies":[movies],"shows":[first,other],"request_inventory":true})).await;
+    let route = "/Library/RequestInventory/Series/42";
+    expect(s.public("GET", route), 401).await;
+    expect(s.req("GET", route).header("x-corrosion-public", "1"), 401).await;
+    expect(s.req("POST", route), 403).await;
+    expect(
+        s.public("GET", route)
+            .header("x-emby-token", &s.app.cfg.api_key),
+        403,
+    )
+    .await;
+    for bad in ["Movie/0", "Series/0", "Episode/42"] {
+        expect(
+            s.req("GET", &format!("/Library/RequestInventory/{bad}")),
+            400,
+        )
+        .await;
+    }
+    let series = s.get(route).await;
+    assert_eq!(series["Episodes"], json!([[1, 1, 107], [1, 2, 108]]));
+    assert_eq!(series["Present"], true);
+    assert_eq!(series["Roots"].as_array().unwrap().len(), 2);
+    assert!(!series.to_string().contains(dir.path().to_str().unwrap()));
+    let absent = s.get("/Library/RequestInventory/Series/43").await;
+    assert_eq!(absent["Complete"], true);
+    assert_eq!(absent["Present"], false);
+    assert_eq!(
+        s.get("/Library/RequestInventory/Movie/75").await["Present"],
+        true
+    );
+    assert_eq!(
+        s.get("/Library/RequestInventory/Movie/76").await["Present"],
+        false
+    );
+    let guard = s.app.refresh.lock().await;
+    expect(s.req("GET", route), 503).await;
+    drop(guard);
+    s.app.scan_now();
+    assert_eq!(s.get(route).await, series);
+    let alias = film.with_extension("nfo");
+    symlink("unreadable", &alias).unwrap();
+    s.app.scan_now();
+    expect(s.req("GET", "/Library/RequestInventory/Movie/76"), 503).await;
+    fs::rename(alias, dir.path().join("removed")).unwrap();
+    put(&other, 1, 9999);
+    s.app.scan_now();
+    expect(s.req("GET", route), 503).await;
+    put(&other, 1, 107);
+    put(&other, 2, 107);
+    s.app.scan_now();
+    expect(s.req("GET", route), 503).await;
+    put(&other, 2, 108);
+    let episode = other.join("show/Season 01/S01E02.nfo");
+    let single = fs::read_to_string(&episode).unwrap();
+    fs::write(&episode, format!("{single}{single}")).unwrap();
+    s.app.scan_now();
+    expect(s.req("GET", route), 503).await;
+    fs::write(&episode, single).unwrap();
+    s.app.scan_now();
+    assert_eq!(s.get(route).await, series);
+    fs::write(first.join("show/tvshow.nfo"), "<tvshow/>").unwrap();
+    s.app.scan_now();
+    expect(s.req("GET", "/Library/RequestInventory/Series/43"), 503).await;
+    fs::rename(&first, dir.path().join("offline")).unwrap();
+    s.app.scan_now();
+    expect(s.req("GET", "/Library/RequestInventory/Movie/76"), 503).await;
+}
+
+#[tokio::test]
+async fn request_inventory_is_opt_in_and_rejects_unidentified_movies() {
+    let s = Site::new(json!({})).await;
+    let route = "/Library/RequestInventory/Movie/75";
+    expect(s.req("GET", route), 404).await;
+    let s = Site::new(json!({"request_inventory":true})).await;
+    expect(s.req("GET", route), 503).await;
+}
+
+#[tokio::test]
+async fn request_inventory_backfills_old_metadata_once_and_expires() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("films");
+    let film = movies.join("sample.mp4");
+    fixture("h264-aac.mp4", &film);
+    fs::write(
+        film.with_extension("nfo"),
+        "<movie><tmdbid>75</tmdbid></movie>",
+    )
+    .unwrap();
+    let s = Site::new(json!({"movies":[movies],"shows":[],"request_inventory":true})).await;
+    let cfg = &s.app.cfg;
+    let scan = |cache: &library::Probes, nfos: &library::Nfos, enabled| {
+        library::scan_libraries(
+            (&cfg.movies, &cfg.shows),
+            cache,
+            nfos,
+            &[],
+            &Default::default(),
+            "",
+            enabled,
+        )
+    };
+    let old = scan(&Default::default(), &Default::default(), false);
+    let initial = scan(&old.probes, &old.nfos, true);
+    assert_eq!((initial.nfo_read, initial.probed), (1, 0));
+    library::save(cfg, &initial).unwrap();
+    let (cache, nfos) = library::load_scan_caches(cfg);
+    let warm = scan(&cache, &nfos, true);
+    assert_eq!((warm.nfo_read, warm.probed), (0, 0));
+    let route = "/Library/RequestInventory/Movie/75";
+    let inventory = warm.inventory(Instant::now());
+    *s.app.items.write().unwrap() =
+        Arc::new(library::Catalog::new(warm.items).with_inventory(inventory));
+    assert_eq!(s.get(route).await["Present"], true);
+    let expired = initial.inventory(Instant::now() - Duration::from_secs(1801));
+    *s.app.items.write().unwrap() =
+        Arc::new(library::Catalog::new(initial.items).with_inventory(expired));
+    expect(s.req("GET", route), 503).await;
+}
+
+#[tokio::test]
+async fn request_inventory_tracks_each_episode_in_one_file_without_claiming_playback() {
+    let dir = tempfile::tempdir().unwrap();
+    let shows = dir.path().join("shows");
+    let show = shows.join("Test");
+    let file = show.join("Season 01/S01E02-E03.mp4");
+    fixture("h264-aac.mp4", &file);
+    fs::write(
+        show.join("tvshow.nfo"),
+        "<tvshow><tvdbid>42</tvdbid></tvshow>",
+    )
+    .unwrap();
+    let episode = |season: u32, number: u32, id: u64| {
+        format!(
+            r#"<?xml version="1.0" encoding="utf-8"?><episodedetails><season>{season}</season><episode>{number}</episode><tvdbid>{id}</tvdbid></episodedetails>"#
+        )
+    };
+    let write = |tail: &str| {
+        fs::write(
+            file.with_extension("nfo"),
+            format!("\u{feff}{}\n{tail}", episode(1, 2, 102)),
+        )
+        .unwrap()
+    };
+    write(&episode(1, 3, 103));
+    let site = Site::new(json!({"movies":[],"shows":[shows],"request_inventory":true})).await;
+    let route = "/Library/RequestInventory/Series/42";
+    for _ in 0..2 {
+        assert_eq!(
+            site.get(route).await["Episodes"],
+            json!([[1, 2, 102], [1, 3, 103]])
+        );
+        site.app.scan_now();
+    }
+    let items = site
+        .get("/Items?IncludeItemTypes=Episode&Recursive=true")
+        .await;
+    let id = items["Items"][0]["Id"].as_str().unwrap();
+    expect(site.req("GET", &format!("/Library/RequestFile/{id}")), 404).await;
+    for bad in [
+        episode(1, 3, 102),
+        episode(2, 3, 103),
+        episode(1, 4, 104),
+        episode(1, 3, 0),
+        "<movie><tmdbid>17</tmdbid></movie>".into(),
+    ] {
+        write(&bad);
+        site.app.scan_now();
+        expect(site.req("GET", route), 503).await;
+        assert_eq!(
+            site.get("/Library/RequestInventory/Series/43").await["Present"],
+            false
+        );
+    }
+}
+
+#[tokio::test]
+async fn request_inventory_holds_on_skipped_video_or_an_empty_mount() {
+    let dir = tempfile::tempdir().unwrap();
+    let movies = dir.path().join("movies");
+    let film = movies.join("nested/film.mp4");
+    fixture("h264-aac.mp4", &film);
+    fs::write(
+        film.with_extension("nfo"),
+        "<movie><tmdbid>75</tmdbid></movie>",
+    )
+    .unwrap();
+    let s = Site::new(json!({"movies":[movies],"shows":[],"request_inventory":true})).await;
+    let route = "/Library/RequestInventory/Movie/76";
+    assert_eq!(s.get(route).await["Present"], false);
+    for name in [
+        "other.WMV",
+        "other.mpg",
+        "other.m2ts",
+        "other.iso",
+        "linked-film.mp4",
+        "linked-folder",
+    ] {
+        let extra = film.with_file_name(name);
+        if name.starts_with("linked") {
+            symlink("offline", &extra).unwrap();
+        } else {
+            fs::write(&extra, b"skipped").unwrap();
+        }
+        s.app.scan_now();
+        expect(s.req("GET", route), 503).await;
+        fs::rename(&extra, dir.path().join(name)).unwrap();
+        s.app.scan_now();
+        assert_eq!(s.get(route).await["Present"], false);
+    }
+    fs::rename(film, dir.path().join("unmounted.mp4")).unwrap();
+    s.app.scan_now();
+    expect(s.req("GET", route), 503).await;
 }

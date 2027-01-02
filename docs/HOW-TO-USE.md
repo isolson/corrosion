@@ -55,6 +55,8 @@ Both settings are optional. Add either or both to the server configuration.
 
 A positive interval of at least 60 seconds enables automatic library scans. Zero disables the timer. The timer waits for the interval after each scheduled scan and skips a tick if another scan is running. Startup and explicit refreshes work independently. Put manual additions in a configured library. TV episodes need a series folder.
 
+For local request automation, set `"request_inventory": true` and use a scan interval below 30 minutes. Restart to apply. The first scan reads older NFO entries once. Send the MediaBrowser API key from loopback to `GET /Library/RequestInventory/Movie/{tmdb}` or `GET /Library/RequestInventory/Series/{tvdb}`. The response covers configured roots and gives episode positions with TVDB IDs. A running scan, incomplete evidence or a scan at least 30 minutes old returns 503. An empty configured media root, a visible symlink or an unindexed video format also blocks inventory. Hold acquisition until the next complete scan. Verify playback separately.
+
 Keep the rules file private. Restart after changing it. A missing or invalid configured file prevents startup. This example uses fictional titles.
 
 ```json

@@ -2022,7 +2022,9 @@ pub fn scan_libraries(
                 continue;
             };
             // A readable empty mount point cannot prove that titles are missing.
-            out.complete &= !media.is_empty();
+            // The import folder on the mounted disk can.
+            out.complete &= !media.is_empty()
+                || fs::symlink_metadata(root.join(".staging")).is_ok_and(|m| m.is_dir());
             let root = &root;
             let lib = key(root);
             let lib_arc = SharedStr::from(lib.as_str());

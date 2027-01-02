@@ -5,6 +5,7 @@ import SwiftUI
 /// The Apple TV guide, also shown in Mac Couch Mode: a muted live preview and the focused programme on top,
 /// channels down and half-hour slots across below. Moving past the right edge
 /// pages the window forward 30 minutes; moving past the left edge pages back, never before now.
+/// A window the clock has passed moves to now; one paged ahead stays.
 /// Inside the live player, `onPlay` tunes the player instead and the preview stays off,
 /// so the grid never takes a second lease.
 ///
@@ -17,13 +18,14 @@ struct GuideGridView: View {
     var account: SessionModel.Account
     var startChannelId: String?
     var onPlay: ((Item) -> Void)?
+    private let tick: Duration
     @Environment(SessionModel.self) private var session
     @Environment(PlaybackCoordinator.self) private var playback
     #if os(tvOS)
     @Environment(\.scenePhase) private var scenePhase
     #endif
     @State private var preview: GuidePreview
-    @State private var windowStart = GuideGrid.slotStart(Date())
+    @State private var windowStart: Date
     @State private var selection: (row: GuideGridRow, cell: GuideGridCell?)?
     @State private var previewTeardownToken: UUID?
     /// The last block focused in the rows, where closing the search returns.
@@ -57,19 +59,22 @@ struct GuideGridView: View {
     #endif
 
     init(model: LiveModel, account: SessionModel.Account, startChannelId: String? = nil,
-         previewDelay: Duration = .seconds(2), onPlay: ((Item) -> Void)? = nil) {
+         previewDelay: Duration = .seconds(2), tick: Duration = .seconds(60), onPlay: ((Item) -> Void)? = nil) {
         self.model = model
         self.account = account
         self.startChannelId = startChannelId
         self.onPlay = onPlay
+        self.tick = tick
+        _windowStart = State(initialValue: GuideGrid.slotStart(model.clock()))
         _preview = State(initialValue: GuidePreview(account: account, delay: previewDelay))
     }
 
-    private var windowEnd: Date { windowStart.addingTimeInterval(Double(Self.visibleSlots) * GuideGrid.slot) }
+    private var windowEnd: Date { end(of: windowStart) }
+    private func end(of start: Date) -> Date { start.addingTimeInterval(Double(Self.visibleSlots) * GuideGrid.slot) }
 
     var body: some View {
         let rows = model.gridRows(from: windowStart, to: windowEnd)
-        let now = Date()
+        let now = model.clock()
         let canPageBack = windowStart > GuideGrid.slotStart(now)
         // Only the preview and programme above the time axis; the categories and search sit under the programme.
         VStack(alignment: .leading, spacing: 18) {
@@ -118,11 +123,24 @@ struct GuideGridView: View {
             }
         }
         .padding(.horizontal, Theme.safeInset)
-        .task(id: "\(windowStart.timeIntervalSince1970)|\(model.gridEpoch)") {
-            // ensureGrid refetches only when the window is uncovered or the data is five minutes old.
+        .task(id: "\(windowStart.timeIntervalSince1970)|\(model.gridEpoch)|\(inFront)") {
+            var retried = false
             while !Task.isCancelled {
-                await model.ensureGrid(from: windowStart, to: windowEnd)
-                try? await Task.sleep(for: .seconds(60))
+                // Listings load before the window moves, so focus lands on a programme and not a gap.
+                let start = max(windowStart, GuideGrid.slotStart(model.clock()))
+                let covered = await model.ensureGrid(from: start, to: end(of: start))
+                guard !Task.isCancelled else { return }
+                if start > windowStart {
+                    if covered {
+                        moveWindow(to: start)
+                    } else if !retried {
+                        // Keep the focused block while the connection wakes up. Retry once before the next tick.
+                        retried = true
+                        try? await Task.sleep(for: min(tick, .seconds(1)))
+                        continue
+                    }
+                }
+                try? await Task.sleep(for: tick)
             }
         }
         .onChange(of: focused) { _, id in focusChanged(id, rows: rows) }
@@ -289,7 +307,7 @@ struct GuideGridView: View {
         let rows = model.gridRows(from: windowStart, to: windowEnd)
         if let last = lastGridFocus, rows.contains(where: { last.hasPrefix($0.id + "|") }) {
             setFocus(last)
-        } else if let row = rows.first, let cell = GuideGrid.cell(in: row, at: Date()) {
+        } else if let row = rows.first, let cell = GuideGrid.cell(in: row, at: model.clock()) {
             setFocus("\(row.id)|\(cell.id)")
         }
     }
@@ -353,7 +371,7 @@ struct GuideGridView: View {
         case "edge": pageForward(row: row.id)
         case "back": pageBack(row: row.id)
         case "channel":
-            selection = (row, GuideGrid.cell(in: row, at: Date()))
+            selection = (row, GuideGrid.cell(in: row, at: model.clock()))
             if previewAllowed { preview.focus(row.channel) }
         default:
             selection = (row, row.cells.first { $0.id == key })
@@ -371,8 +389,33 @@ struct GuideGridView: View {
     /// Pages back toward now, never before it, and lands on the programme before the old left edge.
     private func pageBack(row id: String) {
         let edge = windowStart.addingTimeInterval(-1)
-        windowStart = max(GuideGrid.slotStart(Date()), windowStart.addingTimeInterval(-GuideGrid.slot))
+        windowStart = max(GuideGrid.slotStart(model.clock()), windowStart.addingTimeInterval(-GuideGrid.slot))
         refocus(row: id, at: edge)
+    }
+
+    /// Moves a past window to `start`. Focus stays on its block, or goes to the programme on now if that block is gone.
+    private func moveWindow(to start: Date) {
+        let inGrid = gridFocused
+        windowStart = start
+        guard let last = lastGridFocus,
+              let row = model.gridRows(from: start, to: end(of: start)).first(where: { last.hasPrefix($0.id + "|") }) else { return }
+        let key = String(last.dropFirst(row.id.count + 1))
+        let airing = GuideGrid.cell(in: row, at: model.clock())
+        let kept = row.cells.first { $0.id == key }
+        selection = (row, kept ?? airing)
+        guard key != "channel", kept == nil, let airing else { return }
+        let id = "\(row.id)|\(airing.id)"
+        lastGridFocus = id
+        if inGrid { Task { @MainActor in setFocus(id) } }
+    }
+
+    /// Focus is on a block in the rows, not on the header, the tab bar or another page.
+    private var gridFocused: Bool {
+        #if os(macOS)
+        // `focused` keeps its value when the remote leaves the guide. Only guide blocks steer.
+        guard remote?.targets.allObjects.contains(where: { $0.id == remote?.selection && $0.steer != nil }) == true else { return false }
+        #endif
+        return focused != nil && focused == lastGridFocus
     }
 
     private func refocus(row id: String, at date: Date) {
@@ -400,7 +443,7 @@ struct GuideGridView: View {
         guard let index = rows.firstIndex(where: { id.hasPrefix($0.id + "|") }) else {
             // Down from the search field or a category enters the rows at the programme on now.
             guard direction == .down, id == Self.searchID || id.hasPrefix("pill|"), let row = rows.first,
-                  let cell = GuideGrid.cell(in: row, at: Date()) else { return false }
+                  let cell = GuideGrid.cell(in: row, at: model.clock()) else { return false }
             setFocus("\(row.id)|\(cell.id)")
             return true
         }
@@ -431,7 +474,7 @@ struct GuideGridView: View {
             guard let column else { return true }
             if column > 0 {
                 setFocus("\(row.id)|\(row.cells[column - 1].id)")
-            } else if windowStart > GuideGrid.slotStart(Date()) {
+            } else if windowStart > GuideGrid.slotStart(model.clock()) {
                 pageBack(row: row.id)
             } else {
                 setFocus("\(row.id)|channel")
@@ -452,8 +495,9 @@ struct GuideGridView: View {
     #endif
 
     /// The preview runs only on the Live TV page, with no player open, while the scene and window are in front.
-    private var previewAllowed: Bool {
-        guard onPlay == nil, playback.screen == nil else { return false }
+    private var previewAllowed: Bool { onPlay == nil && playback.screen == nil && inFront }
+
+    private var inFront: Bool {
         #if os(macOS)
         return windowPresent
         #else
@@ -467,7 +511,7 @@ struct GuideGridView: View {
     }
 
     private func choose(_ cell: GuideGridCell, in row: GuideGridRow) async {
-        if let program = cell.program, let start = Format.date(program.startDate), start > Date() {
+        if let program = cell.program, let start = Format.date(program.startDate), start > model.clock() {
             session.toast = Toast("\(program.name) starts at \(Format.time(start)).")
             return
         }

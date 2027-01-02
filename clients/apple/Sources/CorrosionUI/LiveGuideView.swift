@@ -93,6 +93,9 @@ final class LiveModel {
 
     // MARK: Time grid
 
+    /// The time grid's clock. Tests move it.
+    @ObservationIgnored var clock: () -> Date = { Date() }
+
     /// Programmes for the time grid, any channel, covering `gridRange`.
     private(set) var gridPrograms: [Item] = [] {
         didSet { gridCache = nil }
@@ -101,23 +104,23 @@ final class LiveModel {
     private(set) var gridEpoch = 0
     @ObservationIgnored private var gridRange: (start: Date, end: Date)?
     @ObservationIgnored private var gridFetchedAt: Date?
-    @ObservationIgnored private var gridLoading = false
     /// Written while views read it, so changes must not notify observers.
     @ObservationIgnored private var gridCache: (start: Date, end: Date, epoch: Int, rows: [GuideGridRow])?
 
     /// Fetches programmes so [start, end] is covered. Refetches after five minutes so late guide edits appear.
-    func ensureGrid(from start: Date, to end: Date) async {
-        let fresh = gridFetchedAt.map { Date().timeIntervalSince($0) < 300 } ?? false
-        if fresh, let range = gridRange, range.start <= start, range.end >= end { return }
-        guard !gridLoading else { return }
-        gridLoading = true
-        defer { gridLoading = false }
-        let from = min(start, GuideGrid.slotStart(Date()))
+    /// Returns whether the requested window is covered, including by cached listings if a refresh fails.
+    @discardableResult
+    func ensureGrid(from start: Date, to end: Date) async -> Bool {
+        let covered = gridRange.map { $0.start <= start && $0.end >= end } ?? false
+        let fresh = gridFetchedAt.map { clock().timeIntervalSince($0) < 300 } ?? false
+        if fresh && covered { return true }
+        let from = min(start, GuideGrid.slotStart(clock()))
         let until = max(end, start.addingTimeInterval(6 * 3600))
-        guard let list = try? await account.client.programs(overlapping: from, until: until) else { return }
+        guard let list = try? await account.client.programs(overlapping: from, until: until), !Task.isCancelled else { return covered }
         if gridPrograms != list { gridPrograms = list }
         gridRange = (from, until)
-        gridFetchedAt = Date()
+        gridFetchedAt = clock()
+        return true
     }
 
     /// Grid rows for the filtered channels in [start, end], cached until the inputs change.

@@ -13,6 +13,8 @@ Defines required outcomes, hard constraints, and automated verification criteria
 - Serve target Jellyfin clients:
   - **Apple TV / iOS / Android / Desktop:** Swiftfin, Infuse, Neptune, Channels, TellyFlip, Moonfin, Jellyfin iOS, Jellyfin Android TV, Findroid, Streamyfin, Jellyfin Media Player, Jellyfin Web.
   - Roku: HEVC-capable Jellyfin Roku client.
+  - Optional request inventory uses the same service access rules. It combines provider IDs and episode positions across configured roots. Incomplete, stale or conflicting evidence must hold acquisition. Inventory cannot prove playback.
+  - Request verification uses `GET /Library/RequestFile/{id}` with the loopback MediaBrowser API key. Return the indexed path, size, local video source and NFO provider IDs. Episodes require matching season, episode and series evidence. Missing or conflicting evidence returns 404. Client item responses keep paths private.
   - Automation: `GET /Sessions`, `POST /Library/Refresh`, `POST /Library/Media/Updated`, `POST /Items/{id}/Refresh`, `GET /System/Info`, `GET /health`.
 - Implement v10 and v12 Jellyfin browse/discovery routes:
   - `/Users/{id}/Views`, `/UserViews`, `/Users/{id}/Items`, `/Items`, `/Users/{id}/Items/{id}`, `/Items/{id}`, `/Items/Latest`, `/Users/{id}/Items/Latest`, `/UserItems/Resume`, `/Users/{id}/Items/Resume`, `/Shows/NextUp`, `/Shows/{id}/Seasons`, `/Shows/{id}/Episodes`, `/Items/{id}/Similar`, `/Movies/Recommendations`, `/Genres`, `/Items/Filters`, `/Items/Counts`, `/Search/Hints`.

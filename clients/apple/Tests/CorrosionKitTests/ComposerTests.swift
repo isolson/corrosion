@@ -167,6 +167,29 @@ import Testing
         #expect(EpisodeOrder.entryPoint(seriesId: "s", resume: [], nextUp: [], episodes: episodes)?.id == "a")
     }
 
+    @Test func upNextCueLeadsWithCreditsChapterElseTwentySecondsBeforeEnd() {
+        let duration = 2_700.0
+        let chapters = [
+            Chapter(startTicks: 0, name: "Opening Credits"),
+            Chapter(startTicks: Ticks(seconds: 600), name: "Act 1"),
+            Chapter(startTicks: Ticks(seconds: 2_580), name: "End Credits"),
+        ]
+        #expect(UpNextCue.start(duration: duration, chapters: chapters) == 2_580)
+        #expect(UpNextCue.start(duration: duration, chapters: Array(chapters.prefix(2))) == 2_680, "opening credits never count")
+        #expect(UpNextCue.start(duration: duration, chapters: [Chapter(startTicks: Ticks(seconds: 2_698), name: "Credits")]) == 2_680,
+                "a credits chapter in the last seconds is too late to use")
+        #expect(UpNextCue.start(duration: duration, chapters: [Chapter(startTicks: Ticks(seconds: 2_400), name: "Outro")]) == 2_400)
+        #expect(UpNextCue.start(duration: 12, chapters: []) == 0)
+        #expect(UpNextCue.start(duration: 0, chapters: chapters) == nil)
+        #expect(UpNextCue.start(duration: .nan, chapters: []) == nil)
+    }
+
+    @Test func upNextCountdownIsFifteenSecondsOrWhatIsLeft() {
+        #expect(UpNextCue.seconds(position: 2_580, duration: 2_700) == 15)
+        #expect(UpNextCue.seconds(position: 2_692, duration: 2_700) == 8)
+        #expect(UpNextCue.seconds(position: 2_700, duration: 2_700) == 1)
+    }
+
     @Test func reportScheduleFiresEveryFifteenSeconds() {
         var schedule = ReportSchedule(interval: 15)
         let t0 = Date(timeIntervalSince1970: 1000)

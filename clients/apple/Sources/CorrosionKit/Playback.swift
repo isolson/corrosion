@@ -381,6 +381,30 @@ public enum EpisodeOrder {
     }
 }
 
+/// When the next episode's card comes up over the credits, and how long it counts down.
+public enum UpNextCue {
+    /// Lead before the end when the file has no credits chapter.
+    public static let lead: Double = 20
+    public static let countdown: Double = 15
+
+    /// The start of a credits chapter in the last quarter, else `lead` seconds before the end.
+    public static func start(duration: Double, chapters: [Chapter]) -> Double? {
+        guard duration.isFinite, duration > 0 else { return nil }
+        let credits = chapters.first { chapter in
+            let name = chapter.name?.lowercased() ?? ""
+            let at = chapter.startTicks.seconds
+            // The last quarter keeps "Opening Credits" out.
+            return (name.contains("credit") || name.contains("outro")) && at >= duration * 0.75 && at < duration - 5
+        }
+        return credits?.startTicks.seconds ?? max(0, duration - lead)
+    }
+
+    /// Seconds to count down from `position`: `countdown`, cut short by the end of the episode.
+    public static func seconds(position: Double, duration: Double) -> Double {
+        max(1, min(countdown, duration - position))
+    }
+}
+
 /// What the system player shows for a title: the line above the timeline and the Info tab.
 public struct PlayerInfo: Equatable, Sendable {
     public var title: String

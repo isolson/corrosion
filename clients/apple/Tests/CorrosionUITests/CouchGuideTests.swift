@@ -27,29 +27,49 @@ import Testing
         let account = try #require(session.account)
         let lengths = (0..<channelCount).map { [60, 30, 120][$0 % 3] }
         var channels: [String] = []
-        var programs: [String] = []
-        let origin = GuideGrid.slotStart(Date()).addingTimeInterval(-3600)
-        for (n, minutes) in lengths.enumerated() {
+        for n in lengths.indices {
             let id = "c\(n + 1)"
             let group = n % 2 == 0 ? "Sports" : "News"
             channels.append(#"{"Id":"\#(id)","Name":"Channel \#(n + 1)","Type":"TvChannel","Number":"\#(n + 1)","Tags":["\#(group)"]}"#)
-            var start = origin
-            var index = 0
-            while start < origin.addingTimeInterval(6 * 3600) {
-                let end = start.addingTimeInterval(Double(minutes) * 60)
-                programs.append(#"{"Id":"\#(id)-p\#(index)","Name":"Show \#(index)","Type":"Program","ChannelId":"\#(id)","StartDate":"\#(Format.rfc3339(start))","EndDate":"\#(Format.rfc3339(end))"}"#)
-                start = end
-                index += 1
-            }
             t.respond("POST", "/Items/\(id)/PlaybackInfo", body: """
             {"PlaySessionId":"lease-\(id)","MediaSources":[{"Id":"\(id)","LiveStreamId":"lease-\(id)","Path":"/Videos/\(id)/live.m3u8?LiveStreamId=lease-\(id)"}]}
             """)
         }
         t.respond("GET", "/LiveTv/Channels", body: #"{"Items":[\#(channels.joined(separator: ","))],"TotalRecordCount":\#(channels.count)}"#)
-        t.respond("GET", "/LiveTv/Programs", body: #"{"Items":[\#(programs.joined(separator: ","))],"TotalRecordCount":\#(programs.count)}"#)
+        t.respond("GET", "/LiveTv/Programs", body: programsBody(lengths: lengths, around: Date()))
         t.respond("POST", "/LiveStreams/Close", status: 204, body: "")
         let items = try channels.map { try JSONDecoder().decode(Item.self, from: Data($0.utf8)) }
         return Fixture(transport: t, session: session, account: account, channels: items)
+    }
+
+    func programsBody(lengths: [Int], around now: Date) -> String {
+        var programs: [String] = []
+        let origin = GuideGrid.slotStart(now).addingTimeInterval(-3600)
+        for (n, minutes) in lengths.enumerated() {
+            let id = "c\(n + 1)"
+            var start = origin
+            while start < origin.addingTimeInterval(6 * 3600) {
+                let end = start.addingTimeInterval(Double(minutes) * 60)
+                programs.append(#"{"Id":"\#(id)-\#(Int(start.timeIntervalSince1970))","Name":"Show","Type":"Program","ChannelId":"\#(id)","StartDate":"\#(Format.rfc3339(start))","EndDate":"\#(Format.rfc3339(end))"}"#)
+                start = end
+            }
+        }
+        return #"{"Items":[\#(programs.joined(separator: ","))],"TotalRecordCount":\#(programs.count)}"#
+    }
+
+    /// Moves the guide's clock, and the listings the server now has, by `interval`.
+    func pass(_ interval: TimeInterval, _ f: Fixture, _ model: LiveModel) async throws {
+        f.transport.respond("GET", "/LiveTv/Programs", body: programsBody(lengths: [60, 30, 120], around: Date().addingTimeInterval(interval)))
+        // The transport repeats its last reply once; this request uses up the old listings.
+        _ = try await f.account.client.airingPrograms()
+        model.clock = { Date().addingTimeInterval(interval) }
+    }
+
+    /// The window of the last programme request that had one.
+    func lastWindow(_ t: ScriptedTransport) -> (from: String?, until: String?) {
+        let call = t.snapshotCalls().last { $0.hasPrefix("GET /LiveTv/Programs") && $0.contains("MinEndDate") && $0.contains("MaxStartDate") }
+        let items = URLComponents(string: String(call?.dropFirst(4) ?? ""))?.queryItems
+        return (items?.first { $0.name == "MinEndDate" }?.value, items?.first { $0.name == "MaxStartDate" }?.value)
     }
 
     func host(_ view: some View, remote: CouchRemote, session: SessionModel, playback: PlaybackCoordinator) -> NSWindow {
@@ -478,6 +498,103 @@ import Testing
         #expect(gridTargets(remote).isEmpty)
         #expect(remote.field?.wrappedValue == "Library search")
         #expect(!remote.keyboard, "player navigation no longer goes to the guide keyboard")
+    }
+
+    @Test func guideReturnsToNowAfterANightAway() async throws {
+        let f = try fixture()
+        let model = await loadedModel(f)
+        let remote = CouchRemote()
+        remote.active = true
+        remote.couchLayout = true
+        // The tick never fires here: only coming back can move the window.
+        let window = host(GuideGridView(model: model, account: f.account, tick: .seconds(3600)),
+                          remote: remote, session: f.session, playback: PlaybackCoordinator())
+        defer { window.contentView = nil }
+        try await waitUntil(window) { loaded(remote) }
+        remote.focusDefault()
+        try await press(remote, .down, window: window)
+        let before = try #require(selected(remote)).rect
+
+        NotificationCenter.default.post(name: NSWindow.didMiniaturizeNotification, object: window)
+        try await Task.sleep(for: .milliseconds(50))
+        let night: TimeInterval = 20 * 3600
+        try await pass(night, f, model)
+        NotificationCenter.default.post(name: NSWindow.didDeminiaturizeNotification, object: window)
+        let today = GuideGrid.slotStart(Date().addingTimeInterval(night))
+        try await waitUntil(window) { lastWindow(f.transport).from == Format.rfc3339(today) && loaded(remote) }
+        #expect(lastWindow(f.transport).from == Format.rfc3339(today), "the grid asks for listings from now")
+        #expect(lastWindow(f.transport).until == Format.rfc3339(today.addingTimeInterval(6 * 3600)))
+        #expect(loaded(remote), "current programmes fill the grid")
+        try await waitUntil(window) { selected(remote)?.rect == before }
+        #expect(selected(remote)?.rect == before, "the remote is on the same channel's programme on now")
+    }
+
+    @Test func openGuideFollowsTheClock() async throws {
+        let f = try fixture()
+        let model = await loadedModel(f)
+        let remote = CouchRemote()
+        remote.active = true
+        remote.couchLayout = true
+        let window = host(GuideGridView(model: model, account: f.account, tick: .milliseconds(30)),
+                          remote: remote, session: f.session, playback: PlaybackCoordinator())
+        defer { window.contentView = nil }
+        try await waitUntil(window) { loaded(remote) }
+        remote.focusDefault()
+        try await press(remote, .down, window: window)
+        let before = try #require(selected(remote)).rect
+
+        let day: TimeInterval = 24 * 3600
+        try await pass(day, f, model)
+        let today = GuideGrid.slotStart(Date().addingTimeInterval(day))
+        try await waitUntil(window) { lastWindow(f.transport).from == Format.rfc3339(today) && loaded(remote) }
+        #expect(lastWindow(f.transport).from == Format.rfc3339(today))
+        #expect(loaded(remote), "a guide left open shows current programmes")
+        try await waitUntil(window) { selected(remote)?.rect == before }
+        #expect(selected(remote)?.rect == before, "focus stays on the channel")
+    }
+
+    @Test func aWindowPagedAheadStaysUntilItPasses() async throws {
+        let f = try fixture()
+        let model = await loadedModel(f)
+        let remote = CouchRemote()
+        remote.active = true
+        remote.couchLayout = true
+        let start = GuideGrid.slotStart(Date())
+        let window = host(GuideGridView(model: model, account: f.account, tick: .milliseconds(30)),
+                          remote: remote, session: f.session, playback: PlaybackCoordinator())
+        defer { window.contentView = nil }
+        try await waitUntil(window) { loaded(remote) }
+        remote.focusDefault()
+        // Channel 2 has half-hour blocks: three rights reach the edge, two more page an hour ahead.
+        try await press(remote, .down, window: window)
+        for _ in 0..<5 { try await press(remote, .right, window: window) }
+        let ahead = try #require(selected(remote)).rect
+
+        // Half an hour later the window still starts after now.
+        try await pass(1800, f, model)
+        let kept = Format.rfc3339(start.addingTimeInterval(7 * 3600))
+        try await waitUntil(window) { lastWindow(f.transport).until == kept }
+        try await Task.sleep(for: .milliseconds(150))
+        #expect(lastWindow(f.transport).until == kept, "the grid still loads the window paged to")
+        #expect(selected(remote)?.rect == ahead, "focus has not moved")
+
+        // Two hours later it has passed.
+        try await pass(7200, f, model)
+        let now = Format.rfc3339(start.addingTimeInterval(8 * 3600))
+        try await waitUntil(window) { lastWindow(f.transport).until == now }
+        #expect(lastWindow(f.transport).until == now, "a window in the past moves to now")
+    }
+
+    @Test func aCancelledGridLoadDoesNotBlockTheNext() async throws {
+        let f = try fixture()
+        let model = LiveModel(account: f.account)
+        let start = GuideGrid.slotStart(Date())
+        f.transport.delay("GET", "/LiveTv/Programs", by: .milliseconds(200))
+        let old = Task { await model.ensureGrid(from: start.addingTimeInterval(-72000), to: start.addingTimeInterval(-64800)) }
+        try await Task.sleep(for: .milliseconds(30))
+        old.cancel()
+        await model.ensureGrid(from: start, to: start.addingTimeInterval(7200))
+        #expect(!model.gridPrograms.isEmpty)
     }
 
     @Test func rowsScrollInsideAClippedView() async throws {
